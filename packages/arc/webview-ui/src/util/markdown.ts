@@ -285,20 +285,20 @@ function renderBlockLines(lines: string[], start: number): [string, number] {
       delimCells.join("").replace(/[^ -]/g, "").length >= 3;
     if (delimOk) {
       i += 2;
-    const aligns = splitRow(lines[i - 1]).map((c) => {
-      const l = c.startsWith(":");
-      const r = c.endsWith(":");
-      return l && r ? "center" : r ? "right" : l ? "left" : "";
-    });
-    const headHtml = `<tr>${head.map((c, idx) => `<th style="text-align:${aligns[idx] || "left"}">${renderInline(c)}</th>`).join("")}</tr>`;
-    const bodyRows: string[] = [];
-    while (i < lines.length && /\|/.test(lines[i]) && lines[i].trim() !== "") {
-      const cells = splitRow(lines[i]);
-      while (cells.length < head.length) cells.push("");
-      bodyRows.push(`<tr>${cells.map((c, idx) => `<td style="text-align:${aligns[idx] || "left"}">${renderInline(c)}</td>`).join("")}</tr>`);
-      i++;
-    }
-    return [`<table class="arc-md-table"><thead>${headHtml}</thead><tbody>${bodyRows.join("")}</tbody></table>`, i];
+      const aligns = splitRow(lines[i - 1]).map((c) => {
+        const l = c.startsWith(":");
+        const r = c.endsWith(":");
+        return l && r ? "center" : r ? "right" : l ? "left" : "";
+      });
+      const headHtml = `<tr>${head.map((c, idx) => `<th style="text-align:${aligns[idx] || "left"}">${renderInline(c)}</th>`).join("")}</tr>`;
+      const bodyRows: string[] = [];
+      while (i < lines.length && /\|/.test(lines[i]) && lines[i].trim() !== "") {
+        const cells = splitRow(lines[i]);
+        while (cells.length < head.length) cells.push("");
+        bodyRows.push(`<tr>${cells.map((c, idx) => `<td style="text-align:${aligns[idx] || "left"}">${renderInline(c)}</td>`).join("")}</tr>`);
+        i++;
+      }
+      return [`<table class="arc-md-table"><thead>${headHtml}</thead><tbody>${bodyRows.join("")}</tbody></table>`, i];
     }
   }
   if (isListLine(line)) {

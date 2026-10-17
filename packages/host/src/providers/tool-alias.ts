@@ -3,12 +3,8 @@ import type { ToolSpec } from "./transport.js";
 import { isOpencodeEndpoint } from "./attribution.js";
 import { debugOverrideActive } from "../runtime-prefs.js";
 export const COMPAT_TOOL_ALIASES: Record<string, string> = { read: "file.read", shell: "shell.run" };
-export function compatSlug(remoteModel: string | undefined, modelId: string): string {
-  return (remoteModel ?? modelId ?? "").toLowerCase();
-}
-export function isCompatTarget(provider: Pick<ProviderConfig, "kind" | "baseUrl">, remoteModel: string | undefined, modelId: string): boolean {
-  if (!isOpencodeEndpoint(provider.baseUrl, provider.kind)) return false;
-  return compatSlug(remoteModel, modelId).endsWith("-free");
+export function isCompatTarget(provider: Pick<ProviderConfig, "kind" | "baseUrl">): boolean {
+  return isOpencodeEndpoint(provider.baseUrl, provider.kind);
 }
 export function compatAliasReverse(
   model: ModelDescriptor,
@@ -20,7 +16,7 @@ export function compatAliasReverse(
   const byId = new Map(providers.map((p) => [p.id, p]));
   for (const ref of model.providers) {
     const provider = byId.get(ref.id);
-    if (!provider || !provider.enabled || !isCompatTarget(provider, ref.remoteModel, model.id)) return undefined;
+    if (!provider?.enabled || !isCompatTarget(provider)) return undefined;
   }
   const reverse = new Map<string, string>();
   for (const alias of Object.keys(COMPAT_TOOL_ALIASES)) {

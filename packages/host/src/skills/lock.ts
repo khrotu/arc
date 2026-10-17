@@ -31,7 +31,7 @@ export async function pinSkill(
     const skillMd = path.join(getWorkspaceArcDir(workspaceRoot), "skills", name, "SKILL.md");
     const raw = await fs.readFile(skillMd, "utf-8");
     hash = createHash("sha256").update(raw).digest("hex");
-  } catch {}
+  } catch { }
   lock[name] = hash ? { source, version, revision, hash } : { source, version, revision };
   await saveSkillsLock(workspaceRoot, lock);
 }

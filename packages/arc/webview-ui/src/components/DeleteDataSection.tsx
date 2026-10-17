@@ -50,7 +50,7 @@ function DeleteDataSection({ client }: { client: RpcClient }) {
     });
   };
   return (
-    <section className="arc-section">
+    <section className="arc-section" data-section-slug="delete-user-data">
       <div className="arc-row-main" style={{ marginBottom: 8 }}>
         <span className="arc-row-label">Delete user data</span>
         <span className="arc-spacer" />

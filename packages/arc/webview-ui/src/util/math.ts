@@ -248,7 +248,7 @@ class MathParser {
     const mtrs = rows.map((r) => `<span class="mtr">${r.map((c) => `<span class="mtd">${c}</span>`).join("")}</span>`).join("");
     const inner = `<span class="mtable">${mtrs}</span>`;
     const open = m?.open ? atom(`${MOPEN} delimcenter is-big`, esc(m.open)) : "";
-    const close = m?.open ? atom(`${MCLOSE} delimcenter is-big`, esc(m.close)) : "";
+    const close = m?.close ? atom(`${MCLOSE} delimcenter is-big`, esc(m.close)) : "";
     return atom(MINNER, `${open}${inner}${close}`);
   }
 }

@@ -18,9 +18,13 @@ export async function appendNote(workspaceRoot: string, text: string): Promise<{
   try {
     const raw = await fs.readFile(p, "utf-8");
     lines = raw.split(/\r?\n/).filter(Boolean);
-  } catch {}
+  } catch { }
   const line = `- [${formatStamp(new Date())}] ${clean}`;
-  if (lines.length > 0 && lines[lines.length - 1].slice(5) === line.slice(5)) {
+  const textOf = (l: string): string => {
+    const i = l.indexOf("] ");
+    return i === -1 ? l : l.slice(i + 2);
+  };
+  if (lines.length > 0 && textOf(lines[lines.length - 1]) === textOf(line)) {
     return { index: lines.length - 1, total: lines.length };
   }
   lines.push(line);
@@ -43,5 +47,5 @@ export async function loadNotes(workspaceRoot: string, maxChars: number = MAX_IN
 export async function clearNotes(workspaceRoot: string): Promise<void> {
   try {
     await fs.unlink(notesPath(workspaceRoot));
-  } catch {}
+  } catch { }
 }

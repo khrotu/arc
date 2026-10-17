@@ -1,6 +1,6 @@
 {
-  "typescript.tsdk": "node_modules/typescript/lib",
-  "typescript.enablePromptUseWorkspaceTsdk": true,
+  "js/ts.tsdk.path": "node_modules/typescript/lib",
+  "js/ts.tsdk.promptToUseWorkspaceVersion": true,
   "search.exclude": {
     "**/node_modules": true,
     "**/dist": true,
@@ -12,13 +12,14 @@
     "**/node_modules": true,
     "**/dist": true,
     "**/out": true,
-    "**/.reference": true,
     "**/coverage": true
   },
   "editor.formatOnSave": false,
   "editor.tabSize": 2,
   "files.eol": "\n",
   "markdownlint.config": {
-    "MD033": false
+    "MD028": false,
+    "MD033": false,
+    "MD041": false
   }
 }

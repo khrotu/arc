@@ -12,7 +12,7 @@ function looksJson(text: string): boolean {
     try {
       JSON.parse(text);
       return true;
-    } catch {}
+    } catch { }
   }
   const keyColons = (text.match(/":/g) ?? []).length;
   if (keyColons > text.length / 500) return true;

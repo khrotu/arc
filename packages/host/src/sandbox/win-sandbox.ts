@@ -249,7 +249,7 @@ function resolveWindowsExe(executable: string, root: string): string {
       const p = path.join(d, executable + e);
       try {
         if (fs.existsSync(p) && fs.statSync(p).isFile()) return p;
-      } catch {}
+      } catch { }
     }
   }
   return executable;

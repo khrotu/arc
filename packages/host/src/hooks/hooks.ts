@@ -143,6 +143,10 @@ export async function runHooks(ctx: HookEventContext): Promise<HookDecision[]> {
           decisions.push(d);
           return decisions;
         }
+        if (d.decision !== "ask" && d.decision !== "allow") {
+          decisions.push({ decision: "deny", message: `Hook ${hook.event} returned unknown decision '${String((d as { decision?: unknown }).decision)}'` });
+          return decisions;
+        }
         if (d.decision === "ask" || (d.decision === "allow" && d.modifiedArgs) || d.contextMessage) decisions.push(d);
       } catch {
         decisions.push({ decision: "deny", message: `Hook ${hook.event} returned invalid JSON: ${trimmed.slice(0, 200)}` });
@@ -177,13 +181,13 @@ export async function runPreWriteHooks(filePath: string, content: string, worksp
     if (hook.type === "secret-scan" || (!hook.type && !hook.command)) {
       const patterns = hook.pattern
         ? (() => {
-            const compiled = compileUserPattern(hook.pattern);
-            if (!compiled) {
-              warnings.push("Invalid custom secret-scan pattern (invalid regex / >500 chars); skipped");
-              return [] as { pattern: RegExp; label: string }[];
-            }
-            return [{ pattern: compiled, label: "custom pattern" }];
-          })()
+          const compiled = compileUserPattern(hook.pattern);
+          if (!compiled) {
+            warnings.push("Invalid custom secret-scan pattern (invalid regex / >500 chars); skipped");
+            return [] as { pattern: RegExp; label: string }[];
+          }
+          return [{ pattern: compiled, label: "custom pattern" }];
+        })()
         : SECRET_PATTERNS;
       for (const p of patterns) {
         const matches = content.match(p.pattern);

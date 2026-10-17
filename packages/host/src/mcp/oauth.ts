@@ -69,7 +69,7 @@ function wellKnownCandidates(issuer: string): string[] {
   out.push(`${origin}/.well-known/openid-configuration`);
   return out;
 }
-export async function discoverAuthorizationServer(serverUrl: string, wwwAuthenticate?: string): Promise<{ metadata: AuthServerMetadata; issuer: string } | undefined> {
+export async function discoverAuthorizationServer(serverUrl: string, wwwAuthenticate?: string): Promise<{ metadata: AuthServerMetadata; issuer: string; resourceScopes?: string[] } | undefined> {
   let issuer: string | undefined;
   let resourceScopes: string[] | undefined;
   if (wwwAuthenticate) {
@@ -98,7 +98,7 @@ export async function discoverAuthorizationServer(serverUrl: string, wwwAuthenti
       } catch {
         continue;
       }
-      return { metadata: { ...metadata, scopes_supported: resourceScopes ?? metadata.scopes_supported }, issuer };
+      return { metadata, issuer, ...(resourceScopes ? { resourceScopes } : {}) };
     }
   }
   return undefined;
@@ -128,10 +128,13 @@ export function pkce(): { verifier: string; challenge: string } {
   const challenge = base64Url(crypto.createHash("sha256").update(verifier).digest());
   return { verifier, challenge };
 }
+export function selectOAuthScopes(explicit?: string[], resourceScopes?: string[]): string[] | undefined {
+  return explicit ?? resourceScopes;
+}
 export async function runAuthorizationFlow(opts: OAuthFlowOptions): Promise<OAuthFlowResult> {
   const discovered = await discoverAuthorizationServer(opts.serverUrl, opts.wwwAuthenticate);
   if (!discovered) throw new Error("Could not discover OAuth authorization server metadata for this MCP server.");
-  const { metadata } = discovered;
+  const { metadata, resourceScopes } = discovered;
   const server: http.Server = http.createServer();
   const port = await new Promise<number>((resolve, reject) => {
     server.once("error", reject);
@@ -160,7 +163,7 @@ export async function runAuthorizationFlow(opts: OAuthFlowOptions): Promise<OAut
   const state = base64Url(crypto.randomBytes(16));
   const { verifier, challenge } = pkce();
   const resource = new URL(opts.serverUrl).origin;
-  const scopes = opts.scopes ?? metadata.scopes_supported;
+  const scopes = selectOAuthScopes(opts.scopes, resourceScopes);
   const authUrl = new URL(metadata.authorization_endpoint!);
   authUrl.searchParams.set("response_type", "code");
   authUrl.searchParams.set("client_id", client.clientId);
@@ -186,12 +189,13 @@ export async function runAuthorizationFlow(opts: OAuthFlowOptions): Promise<OAut
       }
       const code = url.searchParams.get("code");
       const error = url.searchParams.get("error");
+      const errorDesc = url.searchParams.get("error_description");
       const esc = (s: string): string => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
       res.writeHead(200, { "content-type": "text/html" });
-      res.end(`<!doctype html><html><body style="font-family:sans-serif;background:#1e1e1e;color:#ccc;display:flex;align-items:center;justify-content:center;height:100vh"><p>${error ? `Authorization failed: ${esc(error)}` : "Authorization complete. You can close this tab."}</p></body></html>`);
+      res.end(`<!doctype html><html><body style="font-family:sans-serif;background:#1e1e1e;color:#ccc;display:flex;align-items:center;justify-content:center;height:100vh"><p>${error ? `Authorization failed: ${esc(error)}${errorDesc ? ` (${esc(errorDesc)})` : ""}` : "Authorization complete. You can close this tab."}</p></body></html>`);
       if (error) {
         settled = true;
-        reject(new Error(`Authorization failed: ${error} (${url.searchParams.get("error_description") ?? ""})`));
+        reject(new Error(`Authorization failed: ${error} (${errorDesc ?? ""})`));
       } else if (url.searchParams.get("state") !== state) {
         settled = true;
         reject(new Error("OAuth state mismatch."));

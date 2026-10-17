@@ -1,0 +1,2142 @@
+{
+  "v": 1,
+  "providers": [
+    {
+      "kind": "302ai",
+      "label": "302.AI",
+      "defaultBaseUrl": "https://api.302.ai/v1",
+      "tags": []
+    },
+    {
+      "kind": "abacus",
+      "label": "Abacus",
+      "defaultBaseUrl": "https://routellm.abacus.ai/v1",
+      "tags": []
+    },
+    {
+      "kind": "abliteration-ai",
+      "label": "abliteration.ai",
+      "defaultBaseUrl": "https://api.abliteration.ai/v1",
+      "tags": []
+    },
+    {
+      "kind": "above",
+      "label": "above.dev",
+      "defaultBaseUrl": "https://api.above.dev/v1",
+      "tags": []
+    },
+    {
+      "kind": "agentrouter",
+      "label": "AgentRouter",
+      "defaultBaseUrl": "https://agentrouter.org/v1",
+      "tags": [
+        "router"
+      ]
+    },
+    {
+      "kind": "agnes",
+      "label": "Agnes AI",
+      "defaultBaseUrl": "https://apihub.agnes-ai.com/v1",
+      "tags": []
+    },
+    {
+      "kind": "ai-router",
+      "label": "AI-ROUTER",
+      "defaultBaseUrl": "https://api.ai-router.dev/v1",
+      "tags": []
+    },
+    {
+      "kind": "ai21",
+      "label": "AI21 Labs",
+      "defaultBaseUrl": "https://api.ai21.com/studio/v1",
+      "tags": [
+        "jamba"
+      ]
+    },
+    {
+      "kind": "aiand",
+      "label": "ai&",
+      "defaultBaseUrl": "https://api.aiand.com/v1",
+      "tags": []
+    },
+    {
+      "kind": "aibadgr",
+      "label": "AI Badgr",
+      "defaultBaseUrl": "https://aibadgr.com/api/v1",
+      "tags": []
+    },
+    {
+      "kind": "aihubmix",
+      "label": "AIHubMix",
+      "tags": []
+    },
+    {
+      "kind": "aiml-api",
+      "label": "AI/ML API",
+      "defaultBaseUrl": "https://api.aimlapi.com/v1",
+      "tags": []
+    },
+    {
+      "kind": "ainetcafe",
+      "label": "ainetcafe",
+      "defaultBaseUrl": "https://microquickjs.com/v1",
+      "tags": []
+    },
+    {
+      "kind": "aixy",
+      "label": "Aixy",
+      "defaultBaseUrl": "https://api.aixy-gateway.com/v1",
+      "tags": [
+        "router"
+      ]
+    },
+    {
+      "kind": "aki-io",
+      "label": "AKI.IO",
+      "defaultBaseUrl": "https://aki.io/v1",
+      "tags": []
+    },
+    {
+      "kind": "aleph-alpha",
+      "label": "Aleph Alpha",
+      "defaultBaseUrl": "https://api.aleph-alpha.com/v1",
+      "tags": [
+        "pharia",
+        "luminous"
+      ]
+    },
+    {
+      "kind": "alibaba",
+      "label": "Alibaba",
+      "defaultBaseUrl": "https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
+      "tags": [
+        "qwen",
+        "qwq"
+      ]
+    },
+    {
+      "kind": "alibaba-coding-plan",
+      "label": "Alibaba Coding Plan",
+      "defaultBaseUrl": "https://coding-intl.dashscope.aliyuncs.com/v1",
+      "tags": [
+        "qwen",
+        "qwq"
+      ]
+    },
+    {
+      "kind": "alibaba-coding-plan-cn",
+      "label": "Alibaba Coding Plan (China)",
+      "defaultBaseUrl": "https://coding.dashscope.aliyuncs.com/v1",
+      "tags": [
+        "qwen",
+        "qwq"
+      ]
+    },
+    {
+      "kind": "alibaba-token-plan",
+      "label": "Alibaba Token Plan",
+      "defaultBaseUrl": "https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1",
+      "tags": [
+        "qwen",
+        "qwq"
+      ]
+    },
+    {
+      "kind": "alibaba-token-plan-cn",
+      "label": "Alibaba Token Plan (China)",
+      "defaultBaseUrl": "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1",
+      "tags": [
+        "qwen",
+        "qwq"
+      ]
+    },
+    {
+      "kind": "ambient",
+      "label": "Ambient",
+      "defaultBaseUrl": "https://api.ambient.xyz/v1",
+      "tags": []
+    },
+    {
+      "kind": "amd",
+      "label": "AMD",
+      "defaultBaseUrl": "https://developer.amd.com.cn/radeon/api/v1",
+      "tags": []
+    },
+    {
+      "kind": "anthropic",
+      "label": "Anthropic",
+      "defaultBaseUrl": "https://api.anthropic.com/v1",
+      "tags": [
+        "claude",
+        "fable",
+        "opus",
+        "sonnet",
+        "haiku"
+      ]
+    },
+    {
+      "kind": "any-llm",
+      "label": "Any-LLM Control Plane",
+      "defaultBaseUrl": "https://api.any-llm.com/v1",
+      "tags": []
+    },
+    {
+      "kind": "anyapi",
+      "label": "AnyAPI",
+      "defaultBaseUrl": "https://api.anyapi.ai/v1",
+      "tags": []
+    },
+    {
+      "kind": "anyscale",
+      "label": "Anyscale Endpoints",
+      "defaultBaseUrl": "https://api.endpoints.anyscale.com/v1",
+      "tags": []
+    },
+    {
+      "kind": "apexit",
+      "label": "Apertis AI",
+      "defaultBaseUrl": "https://api.apertis.ai/v1",
+      "tags": []
+    },
+    {
+      "kind": "aphrodite",
+      "label": "Aphrodite Engine",
+      "defaultBaseUrl": "http://127.0.0.1:2242/v1",
+      "tags": [
+        "local"
+      ]
+    },
+    {
+      "kind": "apiyi",
+      "label": "APIYI",
+      "defaultBaseUrl": "https://api.apiyi.com/v1",
+      "tags": []
+    },
+    {
+      "kind": "arcee",
+      "label": "Arcee",
+      "defaultBaseUrl": "https://api.arcee.ai/api/v1",
+      "tags": []
+    },
+    {
+      "kind": "atomic-chat",
+      "label": "Atomic Chat",
+      "defaultBaseUrl": "http://127.0.0.1:1337/v1",
+      "tags": [
+        "local"
+      ]
+    },
+    {
+      "kind": "auriko",
+      "label": "Auriko",
+      "defaultBaseUrl": "https://api.auriko.ai/v1",
+      "tags": []
+    },
+    {
+      "kind": "aws-bedrock",
+      "label": "Amazon Bedrock",
+      "defaultBaseUrl": "https://bedrock-runtime.{region}.amazonaws.com/openai/v1",
+      "tags": []
+    },
+    {
+      "kind": "aws-bedrock-mantle",
+      "label": "Amazon Bedrock (Mantle)",
+      "defaultBaseUrl": "https://bedrock-mantle.{region}.api.aws/openai/v1",
+      "tags": []
+    },
+    {
+      "kind": "azure-foundry",
+      "label": "Azure AI Foundry",
+      "defaultBaseUrl": "https://{resourceName}.services.ai.azure.com/openai/v1",
+      "tags": []
+    },
+    {
+      "kind": "azure-openai",
+      "label": "Azure OpenAI",
+      "defaultBaseUrl": "https://{resourceName}.openai.azure.com/openai/v1",
+      "tags": []
+    },
+    {
+      "kind": "b-ai",
+      "label": "B.AI",
+      "defaultBaseUrl": "https://api.b.ai/v1",
+      "tags": []
+    },
+    {
+      "kind": "baichuan",
+      "label": "Baichuan AI",
+      "defaultBaseUrl": "https://api.baichuan-ai.com/v1",
+      "tags": []
+    },
+    {
+      "kind": "baidu-qianfan",
+      "label": "Baidu Qianfan",
+      "defaultBaseUrl": "https://qianfan.baidubce.com/v2",
+      "tags": [
+        "ernie"
+      ]
+    },
+    {
+      "kind": "baidu-qianfan-ai",
+      "label": "Baidu Qianfan AI",
+      "defaultBaseUrl": "https://api.baiduqianfan.ai/v1",
+      "tags": [
+        "ernie"
+      ]
+    },
+    {
+      "kind": "bailing",
+      "label": "Bailing",
+      "defaultBaseUrl": "https://api.tbox.cn/api/llm/v1/chat/completions",
+      "tags": [
+        "ling",
+        "ring"
+      ]
+    },
+    {
+      "kind": "baseten",
+      "label": "Baseten (Model APIs)",
+      "defaultBaseUrl": "https://inference.baseten.co/v1",
+      "tags": []
+    },
+    {
+      "kind": "bee",
+      "label": "Bee by HEOSSI",
+      "defaultBaseUrl": "https://api.bee.heossi.com/bee",
+      "tags": []
+    },
+    {
+      "kind": "berget",
+      "label": "Berget.AI",
+      "defaultBaseUrl": "https://api.berget.ai/v1",
+      "tags": []
+    },
+    {
+      "kind": "bfl",
+      "label": "Black Forest Labs",
+      "defaultBaseUrl": "https://api.bfl.ai/v1",
+      "tags": []
+    },
+    {
+      "kind": "bifrost",
+      "label": "Bifrost AI",
+      "defaultBaseUrl": "https://api.bifrost.ai/v1",
+      "tags": []
+    },
+    {
+      "kind": "blueclaw",
+      "label": "Blue Claw",
+      "defaultBaseUrl": "https://openai.blueclaw.network/v1",
+      "tags": []
+    },
+    {
+      "kind": "bothub",
+      "label": "Bothub",
+      "defaultBaseUrl": "https://openai.bothub.ru/v1",
+      "tags": []
+    },
+    {
+      "kind": "braintrust",
+      "label": "Braintrust Gateway",
+      "defaultBaseUrl": "https://api.braintrust.dev/v1",
+      "tags": [
+        "router"
+      ]
+    },
+    {
+      "kind": "byteplus",
+      "label": "Byteplus ModelArk",
+      "defaultBaseUrl": "https://ark.ap-southeast-bytepluses.com/api/v3",
+      "tags": [
+        "doubao"
+      ]
+    },
+    {
+      "kind": "bytez",
+      "label": "Bytez",
+      "defaultBaseUrl": "https://api.bytez.com/v1",
+      "tags": []
+    },
+    {
+      "kind": "cerebras",
+      "label": "Cerebras",
+      "defaultBaseUrl": "https://api.cerebras.ai/v1",
+      "tags": []
+    },
+    {
+      "kind": "chutes",
+      "label": "Chutes AI",
+      "defaultBaseUrl": "https://api.chutes.ai/v1",
+      "tags": []
+    },
+    {
+      "kind": "clarifai",
+      "label": "Clarifai",
+      "defaultBaseUrl": "https://api.clarifai.com/v2/ext/openai/v1",
+      "tags": []
+    },
+    {
+      "kind": "claudinio",
+      "label": "Claudinio",
+      "defaultBaseUrl": "https://api.claudin.io/v1",
+      "tags": []
+    },
+    {
+      "kind": "cline-pass",
+      "label": "ClinePass",
+      "defaultBaseUrl": "https://api.cline.bot/api/v1",
+      "tags": []
+    },
+    {
+      "kind": "cloudferro-sherlock",
+      "label": "CloudFerro Sherlock",
+      "defaultBaseUrl": "https://api-sherlock.cloudferro.com/openai/v1",
+      "tags": []
+    },
+    {
+      "kind": "cloudflare-ai-gateway",
+      "label": "Cloudflare AI Gateway",
+      "tags": [
+        "router"
+      ]
+    },
+    {
+      "kind": "cloudflare-workers-ai",
+      "label": "Cloudflare Workers AI",
+      "defaultBaseUrl": "https://api.cloudflare.com/client/v4/accounts/{accountId}/ai/v1",
+      "tags": []
+    },
+    {
+      "kind": "cohere",
+      "label": "Cohere",
+      "defaultBaseUrl": "https://api.cohere.ai/compatibility/v1",
+      "tags": [
+        "aya",
+        "command"
+      ]
+    },
+    {
+      "kind": "comet-api",
+      "label": "Comet API",
+      "defaultBaseUrl": "https://api.comet.com/v1",
+      "tags": []
+    },
+    {
+      "kind": "compactifai",
+      "label": "CompactifAI",
+      "defaultBaseUrl": "https://api.compactif.ai/v1",
+      "tags": []
+    },
+    {
+      "kind": "coralbricks",
+      "label": "CoralBricks",
+      "defaultBaseUrl": "https://inference.coralbricks.ai/v1",
+      "tags": []
+    },
+    {
+      "kind": "cortecs",
+      "label": "Cortecs",
+      "defaultBaseUrl": "https://api.cortecs.ai/v1",
+      "tags": []
+    },
+    {
+      "kind": "crof",
+      "label": "CrofAI",
+      "defaultBaseUrl": "https://crof.ai/v1",
+      "tags": []
+    },
+    {
+      "kind": "crossmodel",
+      "label": "CrossModel",
+      "defaultBaseUrl": "https://api.crossmodel.ai/v1",
+      "tags": []
+    },
+    {
+      "kind": "crusoe",
+      "label": "Crusoe",
+      "defaultBaseUrl": "https://api.inference.crusoecloud.com/v1",
+      "tags": []
+    },
+    {
+      "kind": "daoxe",
+      "label": "DaoXE",
+      "defaultBaseUrl": "https://daoxe.com/v1",
+      "tags": []
+    },
+    {
+      "kind": "dashscope",
+      "label": "Alibaba DashScope (Qwen)",
+      "defaultBaseUrl": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+      "tags": [
+        "qwen",
+        "qwq"
+      ]
+    },
+    {
+      "kind": "databricks",
+      "label": "Databricks Model Serving",
+      "defaultBaseUrl": "https://{workspace-url}/serving-endpoints",
+      "tags": [
+        "dbrx"
+      ]
+    },
+    {
+      "kind": "datarobot",
+      "label": "DataRobot",
+      "defaultBaseUrl": "https://app.datarobot.com/api/v1",
+      "tags": []
+    },
+    {
+      "kind": "decart",
+      "label": "Decart AI",
+      "defaultBaseUrl": "https://api.decart.ai/v1",
+      "tags": []
+    },
+    {
+      "kind": "deepgram",
+      "label": "Deepgram (Text)",
+      "defaultBaseUrl": "https://api.deepgram.com/v1",
+      "tags": []
+    },
+    {
+      "kind": "deepinfra",
+      "label": "DeepInfra",
+      "defaultBaseUrl": "https://api.deepinfra.com/v1/openai",
+      "tags": []
+    },
+    {
+      "kind": "deepseek",
+      "label": "DeepSeek",
+      "defaultBaseUrl": "https://api.deepseek.com/v1",
+      "tags": []
+    },
+    {
+      "kind": "digitalocean",
+      "label": "DigitalOcean",
+      "defaultBaseUrl": "https://inference.do-ai.run/v1",
+      "tags": []
+    },
+    {
+      "kind": "dinference",
+      "label": "DInference",
+      "defaultBaseUrl": "https://api.dinference.com/v1",
+      "tags": []
+    },
+    {
+      "kind": "drun",
+      "label": "D.Run (China)",
+      "defaultBaseUrl": "https://chat.d.run/v1",
+      "tags": []
+    },
+    {
+      "kind": "ebcloud",
+      "label": "EBCloud",
+      "defaultBaseUrl": "https://maas-api.ebcloud.com/v1",
+      "tags": []
+    },
+    {
+      "kind": "echo",
+      "label": "Echo",
+      "defaultBaseUrl": "https://echo.tracerml.ai/v1",
+      "tags": []
+    },
+    {
+      "kind": "edenai",
+      "label": "Eden AI",
+      "defaultBaseUrl": "https://api.edenai.run/v2",
+      "tags": []
+    },
+    {
+      "kind": "elevenlabs",
+      "label": "ElevenLabs (Text)",
+      "defaultBaseUrl": "https://api.elevenlabs.io/v1",
+      "tags": []
+    },
+    {
+      "kind": "empiriolabs",
+      "label": "EmpirioLabs AI",
+      "defaultBaseUrl": "https://api.empiriolabs.ai/v1",
+      "tags": []
+    },
+    {
+      "kind": "engy",
+      "label": "engy",
+      "defaultBaseUrl": "https://api.engy.ai/v1",
+      "tags": []
+    },
+    {
+      "kind": "evroc",
+      "label": "evroc",
+      "defaultBaseUrl": "https://models.think.evroc.com/v1",
+      "tags": []
+    },
+    {
+      "kind": "fal",
+      "label": "Fal.ai",
+      "defaultBaseUrl": "https://queue.fal.run",
+      "tags": []
+    },
+    {
+      "kind": "fastrouter",
+      "label": "FastRouter",
+      "defaultBaseUrl": "https://go.fastrouter.ai/api/v1",
+      "tags": [
+        "router"
+      ]
+    },
+    {
+      "kind": "featherless",
+      "label": "Featherless AI",
+      "defaultBaseUrl": "https://api.featherless.ai/v1",
+      "tags": []
+    },
+    {
+      "kind": "fireworks",
+      "label": "Fireworks AI",
+      "defaultBaseUrl": "https://api.fireworks.ai/inference/v1",
+      "tags": []
+    },
+    {
+      "kind": "freemodel",
+      "label": "FreeModel",
+      "defaultBaseUrl": "https://cc.freemodel.dev/v1",
+      "tags": []
+    },
+    {
+      "kind": "freetheai",
+      "label": "FreeTheAI",
+      "defaultBaseUrl": "https://api.freetheai.org/v1",
+      "tags": [
+        "router"
+      ]
+    },
+    {
+      "kind": "friendli",
+      "label": "FriendliAI",
+      "defaultBaseUrl": "https://api.friendli.ai/v1",
+      "tags": []
+    },
+    {
+      "kind": "frogbot",
+      "label": "FrogBot",
+      "defaultBaseUrl": "https://app.frogbot.ai/api/v1",
+      "tags": []
+    },
+    {
+      "kind": "galadriel",
+      "label": "Galadriel",
+      "defaultBaseUrl": "https://api.galadriel.com/v1",
+      "tags": []
+    },
+    {
+      "kind": "gcp-vertex",
+      "label": "Google Cloud Vertex AI",
+      "defaultBaseUrl": "https://{region}-aiplatform.googleapis.com/v1/projects/{project_id}/locations/{location}/endpoints/openapi",
+      "tags": []
+    },
+    {
+      "kind": "github-copilot",
+      "label": "GitHub Copilot",
+      "defaultBaseUrl": "https://api.githubcopilot.com",
+      "tags": []
+    },
+    {
+      "kind": "gitlab",
+      "label": "GitLab Duo",
+      "tags": []
+    },
+    {
+      "kind": "gmi-cloud",
+      "label": "GMI Cloud",
+      "defaultBaseUrl": "https://api.gmicloud.ai/v1",
+      "tags": []
+    },
+    {
+      "kind": "google",
+      "label": "Google AI",
+      "defaultBaseUrl": "https://generativelanguage.googleapis.com/v1beta/openai",
+      "tags": [
+        "deepmind",
+        "gemini",
+        "gemma"
+      ]
+    },
+    {
+      "kind": "gpt4all",
+      "label": "GPT4All",
+      "defaultBaseUrl": "http://127.0.0.1:4891/v1",
+      "tags": [
+        "local"
+      ]
+    },
+    {
+      "kind": "gpt4free",
+      "label": "GPT4Free",
+      "defaultBaseUrl": "http://127.0.0.1:1337/v1",
+      "tags": [
+        "local"
+      ]
+    },
+    {
+      "kind": "gradientai",
+      "label": "Gradient AI",
+      "defaultBaseUrl": "https://api.gradient.ai/v1",
+      "tags": []
+    },
+    {
+      "kind": "greenpt",
+      "label": "GreenPT",
+      "defaultBaseUrl": "https://api.greenpt.ai/v1",
+      "tags": []
+    },
+    {
+      "kind": "groq",
+      "label": "Groq",
+      "defaultBaseUrl": "https://api.groq.com/openai/v1",
+      "tags": []
+    },
+    {
+      "kind": "helicone",
+      "label": "Helicone",
+      "defaultBaseUrl": "https://gateway.helicone.ai/v1",
+      "tags": [
+        "router"
+      ]
+    },
+    {
+      "kind": "heroku",
+      "label": "Heroku AI",
+      "defaultBaseUrl": "https://api.heroku.com/ai/v1",
+      "tags": []
+    },
+    {
+      "kind": "hetzner",
+      "label": "Hetzner",
+      "defaultBaseUrl": "https://inference.hetzner.com/api/v1",
+      "tags": []
+    },
+    {
+      "kind": "hpc-ai",
+      "label": "HPC-AI",
+      "defaultBaseUrl": "https://api.hpc-ai.com/inference/v1",
+      "tags": []
+    },
+    {
+      "kind": "huggingface",
+      "label": "Hugging Face Inference",
+      "defaultBaseUrl": "https://router.huggingface.co/v1",
+      "tags": [
+        "hf",
+        "router"
+      ]
+    },
+    {
+      "kind": "hyper",
+      "label": "Charm Hyper",
+      "defaultBaseUrl": "https://hyper.charm.land/v1",
+      "tags": []
+    },
+    {
+      "kind": "hyperbolic",
+      "label": "Hyperbolic AI",
+      "defaultBaseUrl": "https://api.hyperbolic.xyz/v1",
+      "tags": []
+    },
+    {
+      "kind": "ibm-watsonx",
+      "label": "IBM watsonx.ai",
+      "defaultBaseUrl": "https://{region}.ml.cloud.ibm.com/ml/v1",
+      "tags": [
+        "granite"
+      ]
+    },
+    {
+      "kind": "iflowcn",
+      "label": "iFlow",
+      "defaultBaseUrl": "https://apis.iflow.cn/v1",
+      "tags": []
+    },
+    {
+      "kind": "impossibl",
+      "label": "Impossibl",
+      "defaultBaseUrl": "https://api.impossibl.com/v1",
+      "tags": []
+    },
+    {
+      "kind": "inception",
+      "label": "Inception AI",
+      "defaultBaseUrl": "https://api.inception.ai/v1",
+      "tags": [
+        "mercury"
+      ]
+    },
+    {
+      "kind": "inceptron",
+      "label": "Inceptron",
+      "defaultBaseUrl": "https://api.inceptron.io/v1",
+      "tags": []
+    },
+    {
+      "kind": "inco",
+      "label": "Inco",
+      "defaultBaseUrl": "https://api.inco.ai/v1",
+      "tags": []
+    },
+    {
+      "kind": "infer",
+      "label": "Infer by Flow7",
+      "defaultBaseUrl": "https://infer.flow7.org/v1",
+      "tags": []
+    },
+    {
+      "kind": "inference",
+      "label": "Inference",
+      "defaultBaseUrl": "https://inference.net/v1",
+      "tags": []
+    },
+    {
+      "kind": "inferx",
+      "label": "InferX",
+      "defaultBaseUrl": "https://model.inferx.net/endpoints/v1",
+      "tags": []
+    },
+    {
+      "kind": "infomaniak",
+      "label": "Infomaniak",
+      "defaultBaseUrl": "https://api.infomaniak.com/2/ai/${INFOMANIAK_PRODUCT_ID}/openai/v1",
+      "tags": []
+    },
+    {
+      "kind": "io-net",
+      "label": "IO.NET",
+      "defaultBaseUrl": "https://api.intelligence.io.solutions/api/v1",
+      "tags": []
+    },
+    {
+      "kind": "iteracompute",
+      "label": "IteraCompute",
+      "defaultBaseUrl": "https://api.iteracompute.com/v1",
+      "tags": []
+    },
+    {
+      "kind": "jalapeno",
+      "label": "Jalapeno Cloud",
+      "defaultBaseUrl": "https://api.jalapeno-cloud.ai/v1",
+      "tags": []
+    },
+    {
+      "kind": "jan",
+      "label": "Jan (Local)",
+      "defaultBaseUrl": "http://127.0.0.1:1337/v1",
+      "tags": []
+    },
+    {
+      "kind": "jiekou",
+      "label": "Jiekou.AI",
+      "defaultBaseUrl": "https://api.jiekou.ai/openai",
+      "tags": []
+    },
+    {
+      "kind": "jina",
+      "label": "Jina AI",
+      "defaultBaseUrl": "https://api.jina.ai/v1",
+      "tags": []
+    },
+    {
+      "kind": "kenari",
+      "label": "Kenari",
+      "defaultBaseUrl": "https://kenari.id/v1",
+      "tags": []
+    },
+    {
+      "kind": "kilo-gateway",
+      "label": "Kilo Gateway",
+      "defaultBaseUrl": "https://api.kilo.ai/api/gateway",
+      "tags": [
+        "router"
+      ]
+    },
+    {
+      "kind": "kimi",
+      "label": "Kimi",
+      "defaultBaseUrl": "https://api.moonshot.ai/v1",
+      "tags": [
+        "moonshot"
+      ]
+    },
+    {
+      "kind": "kimi-cn",
+      "label": "Kimi (CN)",
+      "defaultBaseUrl": "https://api.moonshot.cn/v1",
+      "tags": [
+        "moonshot"
+      ]
+    },
+    {
+      "kind": "kimi-code-plan-global",
+      "label": "Kimi For Coding (kimi.ai)",
+      "defaultBaseUrl": "https://api.kimi.ai/coding/v1",
+      "tags": [
+        "moonshot"
+      ]
+    },
+    {
+      "kind": "kimi-for-coding",
+      "label": "Kimi For Coding",
+      "defaultBaseUrl": "https://api.kimi.com/coding/v1",
+      "tags": [
+        "moonshot"
+      ]
+    },
+    {
+      "kind": "klokintegration",
+      "label": "klokintegration.se",
+      "defaultBaseUrl": "https://api-gw.klok.ipaas.se/proxy/kloker-key/v1",
+      "tags": [
+        "router"
+      ]
+    },
+    {
+      "kind": "kluster-ai",
+      "label": "Kluster AI",
+      "defaultBaseUrl": "https://api.kluster.ai/v1",
+      "tags": []
+    },
+    {
+      "kind": "koboldcpp",
+      "label": "KoboldCPP",
+      "defaultBaseUrl": "http://127.0.0.1:5001/v1",
+      "tags": [
+        "local"
+      ]
+    },
+    {
+      "kind": "kosmik",
+      "label": "Kosmik Compute",
+      "defaultBaseUrl": "https://api.koscompute.com/v1",
+      "tags": []
+    },
+    {
+      "kind": "kuae-cloud-coding-plan",
+      "label": "KUAE Cloud Coding Plan",
+      "defaultBaseUrl": "https://coding-plan-endpoint.kuaecloud.net/v1",
+      "tags": []
+    },
+    {
+      "kind": "lambda-ai",
+      "label": "Lambda AI",
+      "defaultBaseUrl": "https://api.lambda.ai/v1",
+      "tags": []
+    },
+    {
+      "kind": "laozhang",
+      "label": "LaoZhang API",
+      "defaultBaseUrl": "https://api.laozhang.ai/v1",
+      "tags": []
+    },
+    {
+      "kind": "lemonade",
+      "label": "Lemonade Server",
+      "defaultBaseUrl": "http://127.0.0.1:8080/v1",
+      "tags": [
+        "local"
+      ]
+    },
+    {
+      "kind": "lepton",
+      "label": "Lepton AI",
+      "defaultBaseUrl": "https://api.lepton.ai/api/v1",
+      "tags": []
+    },
+    {
+      "kind": "lilac",
+      "label": "Lilac",
+      "defaultBaseUrl": "https://api.getlilac.com/v1",
+      "tags": []
+    },
+    {
+      "kind": "litellm-proxy",
+      "label": "LiteLLM Proxy",
+      "defaultBaseUrl": "http://127.0.0.1:4000/v1",
+      "tags": [
+        "local",
+        "router"
+      ]
+    },
+    {
+      "kind": "llama-api",
+      "label": "Llama API",
+      "defaultBaseUrl": "https://api.llama.com/compat/v1",
+      "tags": []
+    },
+    {
+      "kind": "llama-cpp",
+      "label": "llama.cpp / llama-server",
+      "defaultBaseUrl": "http://127.0.0.1:8080/v1",
+      "tags": [
+        "local"
+      ]
+    },
+    {
+      "kind": "llamafile",
+      "label": "Llamafile",
+      "defaultBaseUrl": "http://127.0.0.1:8080/v1",
+      "tags": [
+        "local"
+      ]
+    },
+    {
+      "kind": "llamagate",
+      "label": "LlamaGate",
+      "defaultBaseUrl": "https://api.llamagate.com/v1",
+      "tags": []
+    },
+    {
+      "kind": "llmgateway",
+      "label": "LLM Gateway",
+      "defaultBaseUrl": "https://api.llmgateway.io/v1",
+      "tags": [
+        "router"
+      ]
+    },
+    {
+      "kind": "llmhub",
+      "label": "T-Systems LLMhub",
+      "defaultBaseUrl": "https://llm-server.llmhub.t-systems.net/v2",
+      "tags": []
+    },
+    {
+      "kind": "llmtech",
+      "label": "LLM Tech",
+      "defaultBaseUrl": "https://api.llmtech.eu/v1",
+      "tags": []
+    },
+    {
+      "kind": "llmtr",
+      "label": "LLMTR",
+      "defaultBaseUrl": "https://llmtr.com/v1",
+      "tags": []
+    },
+    {
+      "kind": "lm-studio",
+      "label": "LM Studio (Local)",
+      "defaultBaseUrl": "http://127.0.0.1:1234/v1",
+      "tags": []
+    },
+    {
+      "kind": "localai",
+      "label": "LocalAI",
+      "defaultBaseUrl": "http://127.0.0.1:8080/v1",
+      "tags": []
+    },
+    {
+      "kind": "logfare",
+      "label": "Logfare",
+      "defaultBaseUrl": "https://logfare.ai/v1",
+      "tags": []
+    },
+    {
+      "kind": "longcat",
+      "label": "LongCat",
+      "defaultBaseUrl": "https://api.longcat.chat/openai",
+      "tags": []
+    },
+    {
+      "kind": "lowrouter",
+      "label": "LowRouter",
+      "defaultBaseUrl": "https://api.lowrouter.ai/v1",
+      "tags": [
+        "router"
+      ]
+    },
+    {
+      "kind": "lucidquery",
+      "label": "LucidQuery",
+      "defaultBaseUrl": "https://api.lucidquery.com/v1",
+      "tags": []
+    },
+    {
+      "kind": "lucky-cat-api",
+      "label": "lucky-cat-api",
+      "defaultBaseUrl": "http://127.0.0.1:8000/v1",
+      "tags": [
+        "local",
+        "lumo",
+        "proton"
+      ]
+    },
+    {
+      "kind": "lynkr",
+      "label": "Lynkr",
+      "defaultBaseUrl": "http://127.0.0.1:8081/v1",
+      "tags": [
+        "local"
+      ]
+    },
+    {
+      "kind": "manus",
+      "label": "Manus AI",
+      "defaultBaseUrl": "https://api.manus.ai/v1",
+      "tags": []
+    },
+    {
+      "kind": "martian",
+      "label": "Martian",
+      "defaultBaseUrl": "https://api.withmartian.com/v1",
+      "tags": []
+    },
+    {
+      "kind": "meganova",
+      "label": "Meganova",
+      "defaultBaseUrl": "https://api.meganova.ai/v1",
+      "tags": []
+    },
+    {
+      "kind": "melious",
+      "label": "Melious",
+      "defaultBaseUrl": "https://api.melious.ai/v1",
+      "tags": []
+    },
+    {
+      "kind": "merge-gateway",
+      "label": "Merge Gateway",
+      "defaultBaseUrl": "https://api-gateway.merge.dev/v1/ai-sdk",
+      "tags": [
+        "router"
+      ]
+    },
+    {
+      "kind": "meta",
+      "label": "Meta",
+      "defaultBaseUrl": "https://api.meta.ai/v1",
+      "tags": [
+        "llama"
+      ]
+    },
+    {
+      "kind": "minimax",
+      "label": "MiniMax",
+      "defaultBaseUrl": "https://api.minimax.io/v1",
+      "tags": []
+    },
+    {
+      "kind": "minimax-cn",
+      "label": "MiniMax (CN)",
+      "defaultBaseUrl": "https://api.minimaxi.com/v1",
+      "tags": []
+    },
+    {
+      "kind": "minimax-cn-coding-plan",
+      "label": "MiniMax Token Plan (minimaxi.com)",
+      "defaultBaseUrl": "https://api.minimaxi.com/anthropic/v1",
+      "tags": [
+        "token-plan"
+      ]
+    },
+    {
+      "kind": "minimax-coding-plan",
+      "label": "MiniMax Token Plan (minimax.io)",
+      "defaultBaseUrl": "https://api.minimax.io/anthropic/v1",
+      "tags": [
+        "token-plan"
+      ]
+    },
+    {
+      "kind": "mistral",
+      "label": "Mistral",
+      "defaultBaseUrl": "https://api.mistral.ai/v1",
+      "tags": [
+        "codestral",
+        "devstral",
+        "mixtral",
+        "ministral"
+      ]
+    },
+    {
+      "kind": "mix-b-ai",
+      "label": "Mix (B.AI)",
+      "defaultBaseUrl": "https://api.b.ai/v1",
+      "tags": []
+    },
+    {
+      "kind": "mixlayer",
+      "label": "Mixlayer",
+      "defaultBaseUrl": "https://models.mixlayer.ai/v1",
+      "tags": []
+    },
+    {
+      "kind": "moark",
+      "label": "Moark",
+      "defaultBaseUrl": "https://moark.com/v1",
+      "tags": []
+    },
+    {
+      "kind": "modal",
+      "label": "Modal",
+      "defaultBaseUrl": "https://inference.us-west.modal.direct/v1",
+      "tags": []
+    },
+    {
+      "kind": "model-oracle-ai",
+      "label": "Model Oracle AI",
+      "defaultBaseUrl": "https://api.modeloracle.com/api/v1",
+      "tags": []
+    },
+    {
+      "kind": "modelis",
+      "label": "Modelis",
+      "defaultBaseUrl": "https://modelishub.com/v1",
+      "tags": []
+    },
+    {
+      "kind": "modelscope",
+      "label": "ModelScope",
+      "defaultBaseUrl": "https://api-inference.modelscope.cn/v1",
+      "tags": []
+    },
+    {
+      "kind": "modelslab",
+      "label": "ModelsLab",
+      "defaultBaseUrl": "https://modelslab.com/api/v1",
+      "tags": []
+    },
+    {
+      "kind": "morph",
+      "label": "Morph Chat",
+      "defaultBaseUrl": "https://api.morph.chat/v1",
+      "tags": []
+    },
+    {
+      "kind": "nan",
+      "label": "NaN",
+      "defaultBaseUrl": "https://api.nan.builders/v1",
+      "tags": []
+    },
+    {
+      "kind": "nanogpt",
+      "label": "NanoGPT",
+      "defaultBaseUrl": "https://nano-gpt.com/api/v1",
+      "tags": []
+    },
+    {
+      "kind": "near-ai",
+      "label": "NEAR AI Cloud",
+      "defaultBaseUrl": "https://api.near.ai/v1",
+      "tags": []
+    },
+    {
+      "kind": "nebius",
+      "label": "Nebius Token Factory",
+      "defaultBaseUrl": "https://api.tokenfactory.nebius.com/v1",
+      "tags": []
+    },
+    {
+      "kind": "nebula-b-ai",
+      "label": "Nebula (B.AI)",
+      "defaultBaseUrl": "https://api.b.ai/v1",
+      "tags": []
+    },
+    {
+      "kind": "neon",
+      "label": "Neon",
+      "defaultBaseUrl": "${NEON_AI_GATEWAY_BASE_URL}/v1",
+      "tags": [
+        "router"
+      ]
+    },
+    {
+      "kind": "neosmith",
+      "label": "NeoSmith",
+      "defaultBaseUrl": "https://router.neosmith.ai/v1",
+      "tags": [
+        "router"
+      ]
+    },
+    {
+      "kind": "neuralwatt",
+      "label": "Neuralwatt",
+      "defaultBaseUrl": "https://api.neuralwatt.com/v1",
+      "tags": []
+    },
+    {
+      "kind": "new-api",
+      "label": "New API",
+      "defaultBaseUrl": "http://127.0.0.1:3000/v1",
+      "tags": [
+        "local"
+      ]
+    },
+    {
+      "kind": "nlp-cloud",
+      "label": "NLP Cloud",
+      "defaultBaseUrl": "https://api.nlpcloud.com/v1",
+      "tags": []
+    },
+    {
+      "kind": "nova",
+      "label": "Nova",
+      "defaultBaseUrl": "https://api.nova.amazon.com/v1",
+      "tags": []
+    },
+    {
+      "kind": "novita",
+      "label": "Novita AI",
+      "defaultBaseUrl": "https://api.novita.ai/v1",
+      "tags": []
+    },
+    {
+      "kind": "nscale",
+      "label": "Nscale",
+      "defaultBaseUrl": "https://api.nscale.com/v1",
+      "tags": []
+    },
+    {
+      "kind": "nvidia",
+      "label": "NVIDIA API Catalog",
+      "defaultBaseUrl": "https://integrate.api.nvidia.com/v1",
+      "tags": [
+        "nim",
+        "nemotron"
+      ]
+    },
+    {
+      "kind": "oci",
+      "label": "OCI Generative AI",
+      "defaultBaseUrl": "https://inference.generativeai.us-chicago-1.oci.oraclecloud.com/openai/v1",
+      "tags": []
+    },
+    {
+      "kind": "ofox",
+      "label": "Ofox",
+      "defaultBaseUrl": "https://api.ofox.ai/v1",
+      "tags": []
+    },
+    {
+      "kind": "ol-station-b-ai",
+      "label": "OL Station (B.AI)",
+      "defaultBaseUrl": "https://api.b.ai/v1",
+      "tags": []
+    },
+    {
+      "kind": "ollama",
+      "label": "Ollama",
+      "defaultBaseUrl": "http://127.0.0.1:11434",
+      "tags": [
+        "local"
+      ]
+    },
+    {
+      "kind": "ollama-cloud",
+      "label": "Ollama Cloud",
+      "defaultBaseUrl": "https://ollama.com/v1",
+      "tags": []
+    },
+    {
+      "kind": "one-api",
+      "label": "One API",
+      "defaultBaseUrl": "http://127.0.0.1:3000/v1",
+      "tags": [
+        "local"
+      ]
+    },
+    {
+      "kind": "openai",
+      "label": "OpenAI",
+      "defaultBaseUrl": "https://api.openai.com/v1",
+      "tags": [
+        "gpt",
+        "chatgpt"
+      ]
+    },
+    {
+      "kind": "openai-compatible",
+      "label": "OpenAI-compatible",
+      "tags": [
+        "generic",
+        "custom"
+      ]
+    },
+    {
+      "kind": "opencode",
+      "label": "OpenCode Zen",
+      "defaultBaseUrl": "https://opencode.ai/zen/v1",
+      "tags": []
+    },
+    {
+      "kind": "opencode-go",
+      "label": "OpenCode Go",
+      "defaultBaseUrl": "https://opencode.ai/zen/go/v1",
+      "tags": []
+    },
+    {
+      "kind": "openreason",
+      "label": "OpenReason",
+      "defaultBaseUrl": "https://api.openreason.app/v1",
+      "tags": []
+    },
+    {
+      "kind": "openrouter",
+      "label": "OpenRouter",
+      "defaultBaseUrl": "https://openrouter.ai/api/v1",
+      "tags": [
+        "router"
+      ]
+    },
+    {
+      "kind": "opper",
+      "label": "Opper",
+      "defaultBaseUrl": "https://api.opper.ai/v3/compat",
+      "tags": []
+    },
+    {
+      "kind": "oracle-oci",
+      "label": "Oracle Cloud Infrastructure GenAI",
+      "defaultBaseUrl": "https://generativeai.oci.oraclecloud.com",
+      "tags": []
+    },
+    {
+      "kind": "orcarouter",
+      "label": "OrcaRouter",
+      "defaultBaseUrl": "https://api.orcarouter.ai/v1",
+      "tags": [
+        "router"
+      ]
+    },
+    {
+      "kind": "orq",
+      "label": "Orq.ai",
+      "defaultBaseUrl": "https://api.orq.ai/v1",
+      "tags": []
+    },
+    {
+      "kind": "ovhcloud",
+      "label": "OVHcloud AI Endpoints",
+      "defaultBaseUrl": "https://oai.endpoints.kepler.ai.cloud.ovh.net/v1",
+      "tags": []
+    },
+    {
+      "kind": "pareto",
+      "label": "Pareto Inference",
+      "defaultBaseUrl": "https://api.paretoinference.com/v1",
+      "tags": []
+    },
+    {
+      "kind": "pendra",
+      "label": "Pendra",
+      "defaultBaseUrl": "https://api.pendra.ai/api/v1",
+      "tags": []
+    },
+    {
+      "kind": "perplexity",
+      "label": "Perplexity",
+      "defaultBaseUrl": "https://api.perplexity.ai",
+      "tags": []
+    },
+    {
+      "kind": "perplexity-agent",
+      "label": "Perplexity Agent",
+      "defaultBaseUrl": "https://api.perplexity.ai/v1",
+      "tags": []
+    },
+    {
+      "kind": "petals",
+      "label": "Petals",
+      "defaultBaseUrl": "http://127.0.0.1:8080",
+      "tags": [
+        "local"
+      ]
+    },
+    {
+      "kind": "pioneer",
+      "label": "Pioneer",
+      "defaultBaseUrl": "https://api.pioneer.ai/v1",
+      "tags": []
+    },
+    {
+      "kind": "poe",
+      "label": "Poe",
+      "defaultBaseUrl": "https://api.poe.com/v1",
+      "tags": []
+    },
+    {
+      "kind": "pointy-arrow-api",
+      "label": "pointy-arrow-api",
+      "defaultBaseUrl": "http://127.0.0.1:8001/v1",
+      "tags": [
+        "local"
+      ]
+    },
+    {
+      "kind": "poolside",
+      "label": "Poolside",
+      "defaultBaseUrl": "https://inference.poolside.ai/v1",
+      "tags": []
+    },
+    {
+      "kind": "portkey",
+      "label": "Portkey",
+      "defaultBaseUrl": "https://api.portkey.ai/v1",
+      "tags": []
+    },
+    {
+      "kind": "predibase",
+      "label": "Predibase",
+      "defaultBaseUrl": "https://serving.app.predibase.com",
+      "tags": []
+    },
+    {
+      "kind": "privatemode-ai",
+      "label": "Privatemode AI",
+      "defaultBaseUrl": "http://127.0.0.1:8080/v1",
+      "tags": [
+        "local"
+      ]
+    },
+    {
+      "kind": "publicai",
+      "label": "PublicAI",
+      "defaultBaseUrl": "https://api.publicai.com/v1",
+      "tags": []
+    },
+    {
+      "kind": "qihang-ai",
+      "label": "QiHang",
+      "defaultBaseUrl": "https://api.qhaigc.net/v1",
+      "tags": []
+    },
+    {
+      "kind": "qiniu-ai",
+      "label": "Qiniu",
+      "defaultBaseUrl": "https://api.qnaigc.com/v1",
+      "tags": []
+    },
+    {
+      "kind": "qvac",
+      "label": "QVAC",
+      "tags": []
+    },
+    {
+      "kind": "radio-house-api",
+      "label": "radio-house-api",
+      "defaultBaseUrl": "http://127.0.0.1:8002/v1",
+      "tags": [
+        "local",
+        "tryingopen"
+      ]
+    },
+    {
+      "kind": "recraft",
+      "label": "Recraft",
+      "defaultBaseUrl": "https://api.recraft.ai/v1",
+      "tags": []
+    },
+    {
+      "kind": "regolo-ai",
+      "label": "Regolo AI",
+      "defaultBaseUrl": "https://api.regolo.ai/v1",
+      "tags": []
+    },
+    {
+      "kind": "replicate",
+      "label": "Replicate",
+      "defaultBaseUrl": "https://api.replicate.com/v1",
+      "tags": []
+    },
+    {
+      "kind": "requesty",
+      "label": "Requesty",
+      "defaultBaseUrl": "https://api.requesty.ai/v1",
+      "tags": []
+    },
+    {
+      "kind": "routing-run",
+      "label": "routing.run",
+      "defaultBaseUrl": "https://api.routing.run/v1",
+      "tags": []
+    },
+    {
+      "kind": "runinfra",
+      "label": "RunInfra",
+      "defaultBaseUrl": "https://api.runinfra.ai/v1",
+      "tags": []
+    },
+    {
+      "kind": "runwayml",
+      "label": "RunwayML",
+      "defaultBaseUrl": "https://api.runwayml.com/v1",
+      "tags": []
+    },
+    {
+      "kind": "sakana",
+      "label": "Sakana AI",
+      "defaultBaseUrl": "https://api.sakana.ai/v1",
+      "tags": []
+    },
+    {
+      "kind": "salad-cloud",
+      "label": "SaladCloud AI Gateway",
+      "tags": [
+        "router"
+      ]
+    },
+    {
+      "kind": "sambanova",
+      "label": "SambaNova Cloud",
+      "defaultBaseUrl": "https://api.sambanova.ai/v1",
+      "tags": []
+    },
+    {
+      "kind": "sap-ai-core",
+      "label": "SAP AI Core",
+      "tags": []
+    },
+    {
+      "kind": "sarvam",
+      "label": "Sarvam AI",
+      "defaultBaseUrl": "https://api.sarvam.ai",
+      "tags": []
+    },
+    {
+      "kind": "scaleway",
+      "label": "Scaleway Generative APIs",
+      "defaultBaseUrl": "https://api.scaleway.ai/v1",
+      "tags": []
+    },
+    {
+      "kind": "scnet-token-plan",
+      "label": "SCNet Token Plan",
+      "defaultBaseUrl": "https://api.scnet.cn/api/llm/v1",
+      "tags": [
+        "token-plan"
+      ]
+    },
+    {
+      "kind": "scx",
+      "label": "SCX.ai",
+      "defaultBaseUrl": "https://api.scx.ai/v1",
+      "tags": []
+    },
+    {
+      "kind": "sensenova",
+      "label": "SenseNova",
+      "defaultBaseUrl": "https://api.sensenova.cn/v1",
+      "tags": [
+        "sensechat"
+      ]
+    },
+    {
+      "kind": "sglang",
+      "label": "SGLang",
+      "defaultBaseUrl": "http://127.0.0.1:30000/v1",
+      "tags": [
+        "local"
+      ]
+    },
+    {
+      "kind": "shareai",
+      "label": "ShareAI",
+      "defaultBaseUrl": "https://api.shareai.now/v1",
+      "tags": []
+    },
+    {
+      "kind": "siliconflow",
+      "label": "SiliconFlow",
+      "defaultBaseUrl": "https://api.siliconflow.cn/v1",
+      "tags": []
+    },
+    {
+      "kind": "siliconflow-cn",
+      "label": "SiliconFlow (China)",
+      "defaultBaseUrl": "https://api.siliconflow.cn/v1",
+      "tags": []
+    },
+    {
+      "kind": "snowflake-cortex",
+      "label": "Snowflake Cortex",
+      "defaultBaseUrl": "https://{account-identifier}.snowflakecomputing.com/api/v1",
+      "tags": [
+        "arctic"
+      ]
+    },
+    {
+      "kind": "sonar",
+      "label": "Sonar",
+      "defaultBaseUrl": "http://127.0.0.1:2242/v1",
+      "tags": [
+        "local"
+      ]
+    },
+    {
+      "kind": "spheron",
+      "label": "Spheron Network",
+      "defaultBaseUrl": "https://api.spheron.network/v1",
+      "tags": []
+    },
+    {
+      "kind": "stability-ai",
+      "label": "Stability AI",
+      "defaultBaseUrl": "https://api.stability.ai/v1",
+      "tags": []
+    },
+    {
+      "kind": "stackit",
+      "label": "STACKIT",
+      "defaultBaseUrl": "https://api.openai-compat.model-serving.eu01.onstackit.cloud/v1",
+      "tags": []
+    },
+    {
+      "kind": "standardcompute",
+      "label": "Standard Compute",
+      "defaultBaseUrl": "https://api.stdcmpt.com/v1",
+      "tags": []
+    },
+    {
+      "kind": "stepfun",
+      "label": "StepFun",
+      "defaultBaseUrl": "https://api.stepfun.com/v1",
+      "tags": []
+    },
+    {
+      "kind": "stepfun-ai",
+      "label": "StepFun (Global)",
+      "defaultBaseUrl": "https://api.stepfun.ai/v1",
+      "tags": [
+        "step"
+      ]
+    },
+    {
+      "kind": "stepfun-ai-step-plan",
+      "label": "StepFun Step Plan (Global)",
+      "defaultBaseUrl": "https://api.stepfun.ai/step_plan/v1",
+      "tags": []
+    },
+    {
+      "kind": "stepfun-step-plan",
+      "label": "StepFun Step Plan (China)",
+      "defaultBaseUrl": "https://api.stepfun.com/step_plan/v1",
+      "tags": []
+    },
+    {
+      "kind": "subconscious",
+      "label": "Subconscious",
+      "defaultBaseUrl": "https://api.subconscious.dev/v1",
+      "tags": []
+    },
+    {
+      "kind": "submodel",
+      "label": "submodel",
+      "defaultBaseUrl": "https://llm.submodel.ai/v1",
+      "tags": []
+    },
+    {
+      "kind": "synthetic",
+      "label": "Synthetic",
+      "defaultBaseUrl": "https://api.synthetic.ai/v1",
+      "tags": []
+    },
+    {
+      "kind": "tabby",
+      "label": "Tabby Coding Assistant",
+      "defaultBaseUrl": "http://127.0.0.1:8080/v1",
+      "tags": [
+        "local"
+      ]
+    },
+    {
+      "kind": "telnyx",
+      "label": "Telnyx Inference",
+      "defaultBaseUrl": "https://api.telnyx.com/v2/ai",
+      "tags": []
+    },
+    {
+      "kind": "tempr",
+      "label": "Tempr Gateway",
+      "defaultBaseUrl": "https://api.temprhq.io/v1",
+      "tags": [
+        "router"
+      ]
+    },
+    {
+      "kind": "tencent-cloud",
+      "label": "Tencent Cloud Hunyuan",
+      "defaultBaseUrl": "https://api.hunyuan.cloud.tencent.com/v1",
+      "tags": []
+    },
+    {
+      "kind": "tencent-coding-plan",
+      "label": "Tencent Coding Plan (China)",
+      "defaultBaseUrl": "https://api.lkeap.cloud.tencent.com/coding/v3",
+      "tags": [
+        "hunyuan"
+      ]
+    },
+    {
+      "kind": "tencent-token-plan",
+      "label": "Tencent Token Plan",
+      "defaultBaseUrl": "https://api.lkeap.cloud.tencent.com/plan/v3",
+      "tags": [
+        "hunyuan"
+      ]
+    },
+    {
+      "kind": "tencent-tokenhub",
+      "label": "Tencent TokenHub",
+      "defaultBaseUrl": "https://tokenhub.tencentmaas.com/v1",
+      "tags": [
+        "hunyuan"
+      ]
+    },
+    {
+      "kind": "tensormesh",
+      "label": "TensorMesh",
+      "defaultBaseUrl": "https://api.tensormesh.ai/v1",
+      "tags": []
+    },
+    {
+      "kind": "tensorx",
+      "label": "TensorX",
+      "defaultBaseUrl": "https://api.tensorx.ai/v1",
+      "tags": []
+    },
+    {
+      "kind": "tgi",
+      "label": "Text Generation Inference (TGI)",
+      "defaultBaseUrl": "http://127.0.0.1:8080/v1",
+      "tags": [
+        "local"
+      ]
+    },
+    {
+      "kind": "the-grid-ai",
+      "label": "The Grid AI",
+      "defaultBaseUrl": "https://api.thegrid.ai/v1",
+      "tags": []
+    },
+    {
+      "kind": "thinkingmachines",
+      "label": "Thinking Machines",
+      "defaultBaseUrl": "https://tinker.thinkingmachines.dev/services/tinker-prod/anthropic/api/v1",
+      "tags": [
+        "inkling"
+      ]
+    },
+    {
+      "kind": "tinfoil",
+      "label": "Tinfoil",
+      "defaultBaseUrl": "https://inference.tinfoil.sh/v1",
+      "tags": []
+    },
+    {
+      "kind": "together",
+      "label": "Together AI",
+      "defaultBaseUrl": "https://api.together.xyz/v1",
+      "tags": []
+    },
+    {
+      "kind": "tokengo",
+      "label": "TokenGo",
+      "defaultBaseUrl": "https://api.tokengo.com/v1",
+      "tags": []
+    },
+    {
+      "kind": "tokenrouter",
+      "label": "TokenRouter",
+      "defaultBaseUrl": "https://api.tokenrouter.com/v1",
+      "tags": [
+        "router"
+      ]
+    },
+    {
+      "kind": "topaz",
+      "label": "Topaz AI",
+      "defaultBaseUrl": "https://api.topaz.ai/v1",
+      "tags": []
+    },
+    {
+      "kind": "triton-inference",
+      "label": "Triton Inference Server",
+      "defaultBaseUrl": "http://127.0.0.1:8000/v1",
+      "tags": [
+        "local"
+      ]
+    },
+    {
+      "kind": "trustedrouter",
+      "label": "TrustedRouter",
+      "defaultBaseUrl": "https://api.trustedrouter.com/v1",
+      "tags": [
+        "router"
+      ]
+    },
+    {
+      "kind": "umans-ai",
+      "label": "Umans AI",
+      "defaultBaseUrl": "https://api.code.umans.ai/v1",
+      "tags": []
+    },
+    {
+      "kind": "umans-ai-coding-plan",
+      "label": "Umans AI Coding Plan",
+      "defaultBaseUrl": "https://api.code.umans.ai/v1",
+      "tags": []
+    },
+    {
+      "kind": "unify-ai",
+      "label": "Unify AI",
+      "defaultBaseUrl": "https://api.unify.ai/v1",
+      "tags": []
+    },
+    {
+      "kind": "unorouter",
+      "label": "UnoRouter",
+      "defaultBaseUrl": "https://api.unorouter.com/v1",
+      "tags": [
+        "router"
+      ]
+    },
+    {
+      "kind": "upstage",
+      "label": "Upstage AI",
+      "defaultBaseUrl": "https://api.upstage.ai/v1",
+      "tags": [
+        "solar"
+      ]
+    },
+    {
+      "kind": "v0",
+      "label": "Vercel v0",
+      "defaultBaseUrl": "https://api.v0.dev/v1",
+      "tags": []
+    },
+    {
+      "kind": "vancine",
+      "label": "Vancine",
+      "defaultBaseUrl": "https://vancine.com/v1",
+      "tags": []
+    },
+    {
+      "kind": "venice",
+      "label": "Venice.ai",
+      "defaultBaseUrl": "https://api.venice.ai/api/v1",
+      "tags": []
+    },
+    {
+      "kind": "vercel",
+      "label": "Vercel AI Gateway",
+      "defaultBaseUrl": "https://ai-gateway.vercel.sh/v1",
+      "tags": [
+        "router"
+      ]
+    },
+    {
+      "kind": "vispark",
+      "label": "Vispark",
+      "defaultBaseUrl": "https://api.lab.vispark.in/v1",
+      "tags": []
+    },
+    {
+      "kind": "vivgrid",
+      "label": "Vivgrid",
+      "defaultBaseUrl": "https://api.vivgrid.com/v1",
+      "tags": []
+    },
+    {
+      "kind": "vllm",
+      "label": "vLLM",
+      "defaultBaseUrl": "http://127.0.0.1:8000/v1",
+      "tags": [
+        "local"
+      ]
+    },
+    {
+      "kind": "volcengine",
+      "label": "Volcengine (Doubao / Ark)",
+      "defaultBaseUrl": "https://ark.cn-beijing.volces.com/api/v3",
+      "tags": []
+    },
+    {
+      "kind": "volcengine-coding-plan",
+      "label": "Volcengine Ark Coding Plan",
+      "defaultBaseUrl": "https://ark.cn-beijing.volces.com/api/coding/v3",
+      "tags": [
+        "doubao"
+      ]
+    },
+    {
+      "kind": "voyage",
+      "label": "Voyage AI",
+      "defaultBaseUrl": "https://api.voyageai.com/v1",
+      "tags": []
+    },
+    {
+      "kind": "vscode-lm",
+      "label": "VS Code Language Models",
+      "tags": [
+        "local"
+      ]
+    },
+    {
+      "kind": "vultr",
+      "label": "Vultr",
+      "defaultBaseUrl": "https://api.vultrinference.com/v1",
+      "tags": []
+    },
+    {
+      "kind": "wafer.ai",
+      "label": "Wafer",
+      "defaultBaseUrl": "https://pass.wafer.ai/v1",
+      "tags": []
+    },
+    {
+      "kind": "wallaby",
+      "label": "Wallaby",
+      "defaultBaseUrl": "https://api.wallabytoken.com/v1",
+      "tags": []
+    },
+    {
+      "kind": "wandb",
+      "label": "CoreWeave",
+      "defaultBaseUrl": "https://api.inference.wandb.ai/v1",
+      "tags": []
+    },
+    {
+      "kind": "wandb-inference",
+      "label": "Weights & Biases Inference",
+      "defaultBaseUrl": "https://api.wandb.ai/v1",
+      "tags": []
+    },
+    {
+      "kind": "wavespeed",
+      "label": "WaveSpeed LLM",
+      "defaultBaseUrl": "https://api.wavespeed.ai/v1",
+      "tags": []
+    },
+    {
+      "kind": "writer",
+      "label": "Writer API",
+      "defaultBaseUrl": "https://api.writer.com/v1",
+      "tags": [
+        "palmyra"
+      ]
+    },
+    {
+      "kind": "xai",
+      "label": "xAI",
+      "defaultBaseUrl": "https://api.x.ai/v1",
+      "tags": [
+        "grok"
+      ]
+    },
+    {
+      "kind": "xiaomi",
+      "label": "Xiaomi",
+      "defaultBaseUrl": "https://api.xiaomimimo.com/v1",
+      "tags": [
+        "mimo"
+      ]
+    },
+    {
+      "kind": "xiaomi-mimo",
+      "label": "Xiaomi MiMo",
+      "defaultBaseUrl": "https://platform.xiaomimimo.com/api/v1",
+      "tags": []
+    },
+    {
+      "kind": "xiaomi-token-plan-ams",
+      "label": "Xiaomi Token Plan (Europe)",
+      "defaultBaseUrl": "https://token-plan-ams.xiaomimimo.com/v1",
+      "tags": [
+        "mimo"
+      ]
+    },
+    {
+      "kind": "xiaomi-token-plan-cn",
+      "label": "Xiaomi Token Plan (China)",
+      "defaultBaseUrl": "https://token-plan-cn.xiaomimimo.com/v1",
+      "tags": [
+        "mimo"
+      ]
+    },
+    {
+      "kind": "xiaomi-token-plan-sgp",
+      "label": "Xiaomi Token Plan (Singapore)",
+      "defaultBaseUrl": "https://token-plan-sgp.xiaomimimo.com/v1",
+      "tags": [
+        "mimo"
+      ]
+    },
+    {
+      "kind": "xinference",
+      "label": "Xinference",
+      "defaultBaseUrl": "http://127.0.0.1:9997/v1",
+      "tags": [
+        "local"
+      ]
+    },
+    {
+      "kind": "xpersona",
+      "label": "Xpersona",
+      "defaultBaseUrl": "https://www.xpersona.co/v1",
+      "tags": []
+    },
+    {
+      "kind": "z-ai",
+      "label": "Z.ai",
+      "defaultBaseUrl": "https://api.z.ai/api/paas/v4",
+      "tags": [
+        "glm",
+        "zhipu"
+      ]
+    },
+    {
+      "kind": "z-ai-cn",
+      "label": "Z.ai (CN)",
+      "defaultBaseUrl": "https://open.bigmodel.cn/api/paas/v4",
+      "tags": [
+        "glm",
+        "zhipu"
+      ]
+    },
+    {
+      "kind": "zai-coding-plan",
+      "label": "Z.AI Coding Plan",
+      "defaultBaseUrl": "https://api.z.ai/api/coding/paas/v4",
+      "tags": [
+        "glm",
+        "zhipu"
+      ]
+    },
+    {
+      "kind": "zeldoc",
+      "label": "Zeldoc",
+      "defaultBaseUrl": "https://api.zeldoc.ai/v1",
+      "tags": []
+    },
+    {
+      "kind": "zenifra",
+      "label": "Zenifra",
+      "defaultBaseUrl": "https://ai.zenifra.com/v1",
+      "tags": []
+    },
+    {
+      "kind": "zenmux",
+      "label": "ZenMux",
+      "defaultBaseUrl": "https://api.zenmux.com/v1",
+      "tags": []
+    },
+    {
+      "kind": "zeroone",
+      "label": "01.AI (Yi)",
+      "defaultBaseUrl": "https://api.01.ai/v1",
+      "tags": []
+    },
+    {
+      "kind": "zhipuai-coding-plan",
+      "label": "Zhipu AI Coding Plan",
+      "defaultBaseUrl": "https://open.bigmodel.cn/api/coding/paas/v4",
+      "tags": [
+        "glm"
+      ]
+    }
+  ]
+}

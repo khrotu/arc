@@ -7,9 +7,16 @@ type ImportAgentSummaryPreview = {
   chats: number;
   messages: number;
   credentials: { key: string; provider: string; label: string; baseUrl?: string; kind: ProviderKind; keyPreview: string }[];
+  mcpServers: { name: string; transport: string; enabled: boolean }[];
+  skills: { name: string; description: string }[];
+  memories: { category: string; preview: string }[];
+  rules: { name: string; preview: string }[];
+  modes: { slug: string; name: string }[];
+  prompts: { name: string; preview: string }[];
 };
 type ImportStatus = { kind: "idle" | "scanning" | "importing" | "done" | "error"; text?: string; pct?: number };
-type ImportItem = { id: string; kind: "chats" | "cred"; label: string; meta: string; key?: string };
+type ExtraKind = "mcp" | "skill" | "memory" | "rule" | "mode" | "prompt";
+type ImportItem = { id: string; kind: "chats" | "cred" | ExtraKind; label: string; meta: string; key?: string; extraKey?: string };
 function ImportSection({ client }: { client: RpcClient }) {
   const [agents, setAgents] = useState<ImportAgentSummaryPreview[] | undefined>(undefined);
   const [selected, setSelected] = useState("");
@@ -19,7 +26,7 @@ function ImportSection({ client }: { client: RpcClient }) {
   useEffect(() => {
     const off = client.on((e: HostEvent) => {
       if (e.type === "import/scanResult") {
-        setAgents(e.agents);
+        setAgents(e.agents as unknown as ImportAgentSummaryPreview[]);
         setStatus({ kind: "idle" });
       } else if (e.type === "import/chatProgress") {
         const pct = e.total > 0 ? Math.round((e.done / e.total) * 100) : 0;
@@ -28,6 +35,11 @@ function ImportSection({ client }: { client: RpcClient }) {
         setStatus(e.error
           ? { kind: "error", text: e.error }
           : { kind: "done", text: `Imported ${e.chats} chat${e.chats === 1 ? "" : "s"} (${e.messages} message${e.messages === 1 ? "" : "s"})`, pct: 100 });
+      } else if ((e as { type: string }).type === "import/extrasDone") {
+        const ex = e as unknown as { error?: string; kind: string; count: number };
+        setStatus(ex.error
+          ? { kind: "error", text: ex.error }
+          : { kind: "done", text: `Imported ${ex.count} ${ex.kind}${ex.count === 1 ? "" : "s"}`, pct: 100 });
       }
     });
     return off;
@@ -39,9 +51,15 @@ function ImportSection({ client }: { client: RpcClient }) {
   const agent = agents?.find((a) => a.agent === selected);
   const items: ImportItem[] = agent
     ? [
-        ...(agent.chats > 0 ? [{ id: `${agent.agent}|chats`, kind: "chats" as const, label: "chat history", meta: `(${agent.chats} chat${agent.chats === 1 ? "" : "s"}, ${agent.messages} message${agent.messages === 1 ? "" : "s"})` }] : []),
-        ...agent.credentials.map((c) => ({ id: `${agent.agent}|${c.key}`, kind: "cred" as const, label: c.label, meta: `[${c.keyPreview}]`, key: c.key })),
-      ]
+      ...(agent.chats > 0 ? [{ id: `${agent.agent}|chats`, kind: "chats" as const, label: "chat history", meta: `(${agent.chats} chat${agent.chats === 1 ? "" : "s"}, ${agent.messages} message${agent.messages === 1 ? "" : "s"})` }] : []),
+      ...agent.credentials.map((c) => ({ id: `${agent.agent}|${c.key}`, kind: "cred" as const, label: c.label, meta: `[${c.keyPreview}]`, key: c.key })),
+      ...(agent.mcpServers ?? []).map((m) => ({ id: `${agent.agent}|mcp:${m.name}`, kind: "mcp" as const, label: `MCP ${m.name}`, meta: `[${m.transport}${m.enabled ? "" : ", disabled"}]`, extraKey: `mcp:${m.name}` })),
+      ...(agent.skills ?? []).map((m) => ({ id: `${agent.agent}|skill:${m.name}`, kind: "skill" as const, label: `Skill ${m.name}`, meta: `(${m.description.slice(0, 60)})`, extraKey: `skill:${m.name}` })),
+      ...(agent.modes ?? []).map((m) => ({ id: `${agent.agent}|mode:${m.slug}`, kind: "mode" as const, label: `Mode ${m.slug}`, meta: `(${m.name})`, extraKey: `mode:${m.slug}` })),
+      ...(agent.rules ?? []).map((m) => ({ id: `${agent.agent}|rule:${m.name}`, kind: "rule" as const, label: `Rule ${m.name}`, meta: `(${m.preview.slice(0, 60)})`, extraKey: `rule:${m.name}` })),
+      ...(agent.prompts ?? []).map((m) => ({ id: `${agent.agent}|prompt:${m.name}`, kind: "prompt" as const, label: `Prompt ${m.name}`, meta: `(${m.preview.slice(0, 60)})`, extraKey: `prompt:${m.name}` })),
+      ...(agent.memories ?? []).map((m, i) => ({ id: `${agent.agent}|memory:${i}:${m.category}`, kind: "memory" as const, label: `Memory ${m.category}`, meta: `(${m.preview.slice(0, 60)})`, extraKey: `memory:${i}:${m.category}` })),
+    ]
     : [];
   const toggle = (id: string) => {
     const next = new Set(checked);
@@ -53,22 +71,43 @@ function ImportSection({ client }: { client: RpcClient }) {
     if (!agent) return;
     const wantChats = checked.has(`${agent.agent}|chats`);
     const keys = agent.credentials.filter((c) => checked.has(`${agent.agent}|${c.key}`) && !importedKeys.has(`${agent.agent}|${c.key}`)).map((c) => c.key);
-    if (wantChats && keys.length) {
-      setStatus({ kind: "importing", text: "Starting import", pct: 0 });
+    const extrasByKind = new Map<ExtraKind, string[]>();
+    for (const item of items) {
+      if (item.kind === "chats" || item.kind === "cred" || !item.extraKey) continue;
+      if (!checked.has(item.id) || importedKeys.has(item.id)) continue;
+      const list = extrasByKind.get(item.kind) ?? [];
+      list.push(item.extraKey);
+      extrasByKind.set(item.kind, list);
+    }
+    let started = false;
+    if (keys.length) {
       client.send({ type: "import/credentials", agent: agent.agent, keys });
-      client.send({ type: "import/chats", agent: agent.agent });
-    } else if (wantChats) {
-      setStatus({ kind: "importing", text: "Starting chat import", pct: 0 });
-      client.send({ type: "import/chats", agent: agent.agent });
-    } else if (keys.length) {
-      client.send({ type: "import/credentials", agent: agent.agent, keys });
-      setStatus({ kind: "done", text: `Imported ${keys.length} credential${keys.length === 1 ? "" : "s"}` });
       setImportedKeys((prev) => {
         const next = new Set(prev);
         for (const k of keys) next.add(`${agent.agent}|${k}`);
         return next;
       });
+      started = true;
     }
+    if (wantChats) {
+      setStatus({ kind: "importing", text: "Starting chat import", pct: 0 });
+      client.send({ type: "import/chats", agent: agent.agent });
+      started = true;
+    }
+    for (const [kind, klist] of extrasByKind) {
+      client.send({ type: "import/extras", agent: agent.agent, kind, keys: klist });
+      setImportedKeys((prev) => {
+        const next = new Set(prev);
+        for (const k of klist) {
+          const item = items.find((i) => i.kind === kind && i.extraKey === k);
+          if (item) next.add(item.id);
+        }
+        return next;
+      });
+      started = true;
+    }
+    if (started && !wantChats) setStatus({ kind: "done", text: "Import requested" });
+    else if (!started) return;
   };
   const pending = items.filter((i) => i.kind === "chats" || !importedKeys.has(i.id));
   const allSelected = pending.length > 0 && pending.every((i) => checked.has(i.id));
@@ -84,7 +123,7 @@ function ImportSection({ client }: { client: RpcClient }) {
     });
   };
   return (
-    <section className="arc-section">
+    <section className="arc-section" data-section-slug="import-data">
       {status.kind === "scanning" && <p className="arc-section-desc">Scanning for other agentic extensions...</p>}
       {status.kind === "error" && <p className="arc-section-desc" style={{ color: "var(--vscode-errorForeground)" }}>{status.text}</p>}
       {agents?.length === 0 && <p className="arc-section-desc">No other agentic extension data found on this machine.</p>}

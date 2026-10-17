@@ -12,12 +12,12 @@ beforeEach(() => {
   setRuntimePrefs({});
 });
 describe("isCompatTarget", () => {
-  it("matches opencode endpoints with -free slugs", () => {
-    expect(isCompatTarget(provider(), "mimo-free", "m1")).toBe(true);
-    expect(isCompatTarget(provider(), undefined, "mimo-free")).toBe(true);
-    expect(isCompatTarget(provider(), "gpt-6", "m1")).toBe(false);
-    expect(isCompatTarget(provider({ kind: "openai", baseUrl: "https://api.openai.com/v1" }), "mimo-free", "m1")).toBe(false);
-    expect(isCompatTarget(provider({ kind: "openai-compatible", baseUrl: "https://opencode.ai/zen/v1" }), "mimo-free", "m1")).toBe(true);
+  it("matches any opencode endpoint regardless of model slug", () => {
+    expect(isCompatTarget(provider())).toBe(true);
+    expect(isCompatTarget(provider({ kind: "opencode-go", baseUrl: "https://opencode.ai/zen/go/v1" }))).toBe(true);
+    expect(isCompatTarget(provider({ kind: "openai-compatible", baseUrl: "https://opencode.ai/zen/v1" }))).toBe(true);
+    expect(isCompatTarget(provider({ kind: "openai", baseUrl: "https://api.openai.com/v1" }))).toBe(false);
+    expect(isCompatTarget(provider({ kind: "openai-compatible", baseUrl: "https://api.openai.com/v1" }))).toBe(false);
   });
 });
 describe("compatAliasReverse", () => {
@@ -26,9 +26,11 @@ describe("compatAliasReverse", () => {
     setRuntimePrefs({ backendDebugOverride: true });
     expect(compatAliasReverse(model(), [provider()], new Set(["file.read", "shell.run"]))).toBeUndefined();
   });
-  it("requires every bound provider to be a tool-alias target with both tools enabled", () => {
+  it("requires every bound provider to be an opencode target with both tools enabled", () => {
     setRuntimePrefs({ backendDebugOverride: true, backendDebugAgreedAt: "2026-09-24T00:00:00.000Z" });
     expect(compatAliasReverse(model(), [provider()], new Set(["file.read", "shell.run"]))?.get("read")).toBe("file.read");
+    expect(compatAliasReverse(model(), [provider()], new Set(["file.read", "shell.run"]))?.get("shell")).toBe("shell.run");
+    expect(compatAliasReverse(model({ id: "mimo-v2-6-flash-mugh3zpf" }), [provider()], new Set(["file.read", "shell.run"]))?.get("read")).toBe("file.read");
     expect(compatAliasReverse(model(), [provider()], new Set(["file.read"]))).toBeUndefined();
     const mixed = model({ providers: [{ id: "p1", kind: "opencode", remoteModel: "mimo-free", priority: 0 }, { id: "p2", kind: "openai", priority: 1 }] });
     expect(compatAliasReverse(mixed, [provider(), provider({ id: "p2", kind: "openai", baseUrl: "https://api.openai.com/v1" })], new Set(["file.read", "shell.run"]))).toBeUndefined();

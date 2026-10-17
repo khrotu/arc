@@ -126,7 +126,7 @@ function toApiMessages(
         for (const img of m.images) {
           try {
             parts.push(opts.dataParts.image(Buffer.from(img.base64, "base64"), img.mimeType));
-          } catch {}
+          } catch { }
         }
         if (!parts.length) continue;
         out.push(vscode.LanguageModelChatMessage.User(parts as UserContent));
@@ -183,7 +183,7 @@ async function streamViaVscodeLm(req: StreamRequest, opts: { warmupMs?: number }
   const onAbort = (): void => {
     try {
       cts.cancel();
-    } catch {}
+    } catch { }
   };
   req.signal?.addEventListener("abort", onAbort, { once: true });
   let response: vscode.LanguageModelChatResponse;
@@ -197,7 +197,7 @@ async function streamViaVscodeLm(req: StreamRequest, opts: { warmupMs?: number }
     req.signal?.removeEventListener("abort", onAbort);
     try {
       cts.dispose();
-    } catch {}
+    } catch { }
     throw new Error(classifyVscodeLmError(e).message);
   }
   let aborted = false;
@@ -229,19 +229,19 @@ async function streamViaVscodeLm(req: StreamRequest, opts: { warmupMs?: number }
       req.signal?.removeEventListener("abort", onAbort);
       try {
         cts.dispose();
-      } catch {}
+      } catch { }
     }
     let prompt = 0;
     let completion = 0;
     for (const m of apiMessages) {
       try {
         prompt += await model.countTokens(m);
-      } catch {}
+      } catch { }
     }
     if (text) {
       try {
         completion = await model.countTokens(text);
-      } catch {}
+      } catch { }
     }
     yield { type: "usage", usage: { prompt, completion, thinking: 0, cost: 0 } };
     yield { type: "done" };

@@ -96,7 +96,7 @@ export function detectKind(text: string): ContentKind {
         const v = JSON.parse(text);
         if (Array.isArray(v)) return "json-array";
         if (v !== null && typeof v === "object") return "json-object";
-      } catch {}
+      } catch { }
     }
   }
   const lines = text.split(/\r?\n/);
@@ -230,7 +230,7 @@ export async function compressForContext(text: string, toolName: string, workspa
   if (text.length <= MAX_STORE_BYTES) {
     try {
       id = await saveBlob(workspaceRoot, toolName, text);
-    } catch {}
+    } catch { }
   }
   if (id) cachePut(key, compressed, id, kind);
   const finalOut = withRetrievalNote(compressed, id);

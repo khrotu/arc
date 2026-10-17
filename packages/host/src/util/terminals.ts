@@ -1,16 +1,13 @@
 import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { findOnPath, type ShellInvocation, type ShellKind } from "./process.js";
+import { findOnPath, type ShellKind } from "./process.js";
 export interface TerminalDescriptor {
   id: string;
   name: string;
   executable: string;
   args: string[];
   kind: ShellKind;
-}
-export function terminalInvocation(terminal: TerminalDescriptor, command: string): ShellInvocation {
-  return { executable: terminal.executable, args: [...terminal.args, command], kind: terminal.kind };
 }
 const PS_ARGS = ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command"];
 const SH_LC = ["-lc"];

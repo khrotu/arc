@@ -88,7 +88,7 @@ describe("routeWithFailover", () => {
   it("tracks stalls in performance", async () => {
     const r = new ModelRegistry();
     r.load({ models: [makeModel()], providers: [makeProvider({ id: "p1" }), makeProvider({ id: "p2" })] });
-    try { await routeWithFailover(r, r.get("m1")!, async () => { throw new StallError("stalled", "p1", 5000); }); } catch {}
+    try { await routeWithFailover(r, r.get("m1")!, async () => { throw new StallError("stalled", "p1", 5000); }); } catch { }
     expect(perf.score("p1", "m1")).toBeLessThan(90);
   });
 });

@@ -147,7 +147,7 @@ const DiffView = memo(({ hunks, filePath, onOpenFile, onOpenFullscreenDiff }: { 
         <div className="arc-diff-file">
           <span className="arc-diff-file-icon">+</span>
           <span className="arc-diff-file-name">{filePath}</span>
-                    {onOpenFile && (
+          {onOpenFile && (
             <button className="arc-diff-file-open" title="Open file" aria-label={`Open ${filePath}`} onClick={(e) => { e.stopPropagation(); onOpenFile(filePath!); }}>
               <ExternalLink size={12} />
             </button>
@@ -168,7 +168,7 @@ const DiffView = memo(({ hunks, filePath, onOpenFile, onOpenFullscreenDiff }: { 
               : `··· ${item.count} unchanged lines ···`;
             return (
               <button key={item.key} className="arc-diff-skip" onClick={(e) => { e.stopPropagation(); toggleSkip(item.key); }} title="Click to expand unchanged lines">
-                {expanded.has(item.key) ? "Collapse" : label}
+                {label}
               </button>
             );
           }
@@ -216,7 +216,7 @@ const TodoListBlock = memo(({ todos }: { todos: TodoItem[] }) => (
       const active = todo.state === "in_progress";
       const done = todo.state === "done";
       return (
-          <li key={todo.id} className={`arc-proc-todo arc-proc-todo-${todo.state}`}>
+        <li key={todo.id} className={`arc-proc-todo arc-proc-todo-${todo.state}`}>
           <span className="arc-proc-todo-mark">
             {done ? (
               <ScaleIn>
@@ -544,71 +544,71 @@ const ProcessNode = memo(({ step, isActive, onToggle, onOpenFile, onOpenFullscre
       </button>
       <Expand open={isActive && hasDetails}>
         <div className="arc-proc-detail">
-              {step.modelLabel && (
-                <div className="arc-proc-model-line">{step.modelLabel}</div>
-              )}
-              {step.content && step.type !== "clarification" && (
-                <div className={`arc-proc-text ${step.type === "result" ? "is-result" : ""}`}>
-                  {step.content}
-                </div>
-              )}
-              {step.command && (
-                <div className="arc-proc-block">
-                  <span className="arc-proc-block-label">{step.toolName === "browser.runCode" || step.toolName === "browser.evaluate" ? "Code" : "Command"}</span>
-                  <div className="arc-code"><Code text={step.command} /></div>
-                </div>
-              )}
-              {hasDiff && (!step.diffHunks || step.diffHunks.length === 0) && step.pending && (
-                <div className="arc-proc-block">
-                  <span className="arc-proc-block-label">Diff</span>
-                  <div className="arc-proc-text" style={{ color: "var(--vscode-descriptionForeground)", fontStyle: "italic" }}>Writing<span className="arc-working-dots" /></div>
-                </div>
-              )}
-              {hasDiff && step.diffHunks && step.diffHunks.length > 0 && (
-                <div className="arc-proc-block">
-                  <span className="arc-proc-block-label">Diff</span>
-                  <DiffView
-                    hunks={step.diffHunks}
-                    filePath={step.filePath}
-                    onOpenFile={onOpenFile}
-                    onOpenFullscreenDiff={onOpenFullscreenDiff}
-                  />
-                </div>
-              )}
-              {!hasDiff && step.output && (
-                <div className="arc-proc-block">
-                  <span className="arc-proc-block-label">Output</span>
-                  <ExpandableCode text={step.output} isOutput isErr={step.type === "error"} />
-                </div>
-              )}
-              {hasDiff && step.output && (
-                <div className="arc-proc-text is-result">{step.output}</div>
-              )}
-              {step.runAfterCommand && (
-                <div className="arc-proc-block">
-                  <span className="arc-proc-block-label">Run After</span>
-                  <div className="arc-code"><Code text={step.runAfterCommand} /></div>
-                </div>
-              )}
-              {step.runAfterOutput && (
-                <div className="arc-proc-block">
-                  <span className="arc-proc-block-label">Output</span>
-                  <ExpandableCode text={step.runAfterOutput} isOutput />
-                </div>
-              )}
-              {step.type === "handoff" && <HandoffBlock from={step.fromModel} to={step.toModel} reason={step.reason} />}
-              {step.type === "todo_list" && step.todos && <TodoListBlock todos={step.todos} />}
-              {step.type === "clarification" && <ClarificationBlock question={step.content} options={step.options} />}
-              {hasChildren && step.children && (
-                <div className="arc-proc-block">
-                  <span className="arc-proc-block-label">Process</span>
-                  <div className="arc-proc-children" style={{ marginLeft: 0, paddingLeft: 16 }}>
-                    <span className="arc-proc-treeline" />
-                    <StepList steps={step.children} onOpenFile={onOpenFile} onOpenFullscreenDiff={onOpenFullscreenDiff} toolTreeMode={toolTreeMode} />
-                  </div>
-                </div>
-              )}
+          {step.modelLabel && (
+            <div className="arc-proc-model-line">{step.modelLabel}</div>
+          )}
+          {step.content && step.type !== "clarification" && (
+            <div className={`arc-proc-text ${step.type === "result" ? "is-result" : ""}`}>
+              {step.content}
             </div>
+          )}
+          {step.command && (
+            <div className="arc-proc-block">
+              <span className="arc-proc-block-label">{step.toolName === "browser.runCode" || step.toolName === "browser.evaluate" ? "Code" : "Command"}</span>
+              <div className="arc-code"><Code text={step.command} /></div>
+            </div>
+          )}
+          {hasDiff && (!step.diffHunks || step.diffHunks.length === 0) && step.pending && (
+            <div className="arc-proc-block">
+              <span className="arc-proc-block-label">Diff</span>
+              <div className="arc-proc-text" style={{ color: "var(--vscode-descriptionForeground)", fontStyle: "italic" }}>Writing<span className="arc-working-dots" /></div>
+            </div>
+          )}
+          {hasDiff && step.diffHunks && step.diffHunks.length > 0 && (
+            <div className="arc-proc-block">
+              <span className="arc-proc-block-label">Diff</span>
+              <DiffView
+                hunks={step.diffHunks}
+                filePath={step.filePath}
+                onOpenFile={onOpenFile}
+                onOpenFullscreenDiff={onOpenFullscreenDiff}
+              />
+            </div>
+          )}
+          {!hasDiff && step.output && (
+            <div className="arc-proc-block">
+              <span className="arc-proc-block-label">Output</span>
+              <ExpandableCode text={step.output} isOutput isErr={step.type === "error"} />
+            </div>
+          )}
+          {hasDiff && step.output && (
+            <div className="arc-proc-text is-result">{step.output}</div>
+          )}
+          {step.runAfterCommand && (
+            <div className="arc-proc-block">
+              <span className="arc-proc-block-label">Run After</span>
+              <div className="arc-code"><Code text={step.runAfterCommand} /></div>
+            </div>
+          )}
+          {step.runAfterOutput && (
+            <div className="arc-proc-block">
+              <span className="arc-proc-block-label">Output</span>
+              <ExpandableCode text={step.runAfterOutput} isOutput />
+            </div>
+          )}
+          {step.type === "handoff" && <HandoffBlock from={step.fromModel} to={step.toModel} reason={step.reason} />}
+          {step.type === "todo_list" && step.todos && <TodoListBlock todos={step.todos} />}
+          {step.type === "clarification" && <ClarificationBlock question={step.content} options={step.options} />}
+          {hasChildren && step.children && (
+            <div className="arc-proc-block">
+              <span className="arc-proc-block-label">Process</span>
+              <div className="arc-proc-children" style={{ marginLeft: 0, paddingLeft: 16 }}>
+                <span className="arc-proc-treeline" />
+                <StepList steps={step.children} onOpenFile={onOpenFile} onOpenFullscreenDiff={onOpenFullscreenDiff} toolTreeMode={toolTreeMode} />
+              </div>
+            </div>
+          )}
+        </div>
       </Expand>
     </FadeSlideIn>
   );

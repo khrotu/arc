@@ -75,12 +75,15 @@ export default function ModelPicker({ models, currentModelId, onSelect, compact 
         break;
       case "Enter":
         e.preventDefault();
-        if (activeIdx === autoActiveIdx) {
-          onSelect(AUTO_MODEL_ID);
-          reset();
-        } else if (filtered[activeIdx - modelStartIdx]) {
-          onSelect(filtered[activeIdx - modelStartIdx].id);
-          reset();
+        {
+          const idx = activeIdx < 0 ? autoActiveIdx : activeIdx;
+          if (idx === autoActiveIdx && showAuto) {
+            onSelect(AUTO_MODEL_ID);
+            reset();
+          } else if (filtered[idx - modelStartIdx]) {
+            onSelect(filtered[idx - modelStartIdx].id);
+            reset();
+          }
         }
         break;
       case "Escape":

@@ -1,26 +1,23 @@
 {
   "app": {
     "name": "Arc Agent Playground",
-    "version": "0.5.0",
+    "version": "0.7.5",
     "debug": true
   },
   "features": {
     "tools": [
       "file.read", "file.edit", "file.write", "file.grep", "file.glob",
-      "file.semanticSearch",
       "shell.run", "shell.backgroundRun", "shell.check", "shell.write",
-      "shell.customRun", "shell.editCustomRun", "shell.runCustomRun",
-      "test.run",
-      "lsp.problems", "lsp.problemsFor",
+      "shell.kill",
+      "lsp", "syms.context",
       "todo.write",
       "web.fetch", "web.search",
-      "browser.navigate", "browser.readDom", "browser.click", "browser.type",
-      "browser.screenshot", "browser.evaluate", "browser.close",
-      "browser.drag", "browser.dialog", "browser.runCode", "browser.readPage",
+      "browser.navigate", "browser.readDom", "browser.readPage", "browser.click",
+      "browser.type", "browser.screenshot", "browser.evaluate", "browser.close",
+      "browser.tab", "browser.drag", "browser.dialog", "browser.runCode",
       "browser.hover", "browser.scroll", "browser.waitFor",
       "browser.console", "browser.network", "browser.domSnapshot",
-      "browser.newTab", "browser.switchTab", "browser.closeTab",
-      "browser.listTabs", "browser.intercept", "browser.unintercept",
+      "browser.intercept", "browser.unintercept",
       "mcp.call", "mcp.create", "mcp.remove", "mcp.toggle",
       "mcp.resources/list", "mcp.resources/read",
       "mcp.prompts/list", "mcp.prompts/get",
@@ -28,20 +25,35 @@
       "handoff", "clarification.askUser",
       "checkpoint.revert", "checkpoint.list", "checkpoint.compare",
       "mode.switch",
-      "skill.read", "skill.use",
-      "memory.add", "memory.list", "memory.edit", "memory.delete",
-      "rule.list", "rule.read", "rule.create",
-      "git.diffStaged", "git.diffUnstaged", "git.changedFiles",
-      "git.branchDiff", "git.commitMessage",
+      "skill",
+      "memory",
+      "hooks.list", "hooks.create", "hooks.update", "hooks.delete",
       "notebook.read", "notebook.editCell", "notebook.addCell",
       "notebook.deleteCell", "notebook.execute",
-      "session.exportTrace"
+      "context.retrieve", "session.exportTrace", "tool.search"
+    ],
+    "removedTools": [
+      "file.semanticSearch",
+      "shell.customRun", "shell.editCustomRun", "shell.runCustomRun",
+      "test.run",
+      "wait.for", "wait.until", "wait.forProcess", "wait.forCommand",
+      "git.changedFiles", "git.diffUnstaged", "git.diffStaged",
+      "git.branchDiff", "git.commitMessage", "git.stage", "git.commit",
+      "git.push", "git.branch", "git.pr",
+      "rule.list", "rule.read", "rule.create",
+      "lsp.problems", "lsp.problemsFor",
+      "skill.read", "skill.use",
+      "memory.add", "memory.list", "memory.edit", "memory.delete", "memory.note",
+      "browser.newTab", "browser.switchTab", "browser.closeTab", "browser.listTabs"
     ],
     "tiers": ["free", "light", "default", "heavy"],
     "newParams": [
       "timeout", "runAfter", "offset", "limit", "include",
       "batch", "rules", "blockedCommands", "requireApproval",
-      "overwrite", "mode", "category", "scope"
+      "untilSuccess", "interval", "waitForExit",
+      "action", "cellIndex", "cellType", "index",
+      "inputEscaped", "maxNodes", "includeCode",
+      "count", "query", "slug", "category"
     ]
   },
   "subagent": {

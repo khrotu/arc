@@ -99,23 +99,6 @@ async function resolveAndCheck(url: URL, policy: UrlPolicy): Promise<string[]> {
   }
   return literal;
 }
-function pinnedDispatcher(addresses: string[]): unknown {
-  try {
-    const { Agent } = require("undici") as { Agent?: new (opts: unknown) => unknown };
-    if (typeof Agent !== "function") return undefined;
-    const lookup = (_hostname: string, opts: { all?: boolean }, cb: (err: null, address: string | { address: string; family: number }[], family?: number) => void): void => {
-      if (opts?.all) {
-        cb(null, addresses.map((address) => ({ address, family: net.isIP(address) })));
-        return;
-      }
-      const pick = addresses[0];
-      cb(null, pick, net.isIP(pick) === 6 ? 6 : 4);
-    };
-    return new Agent({ connect: { lookup } });
-  } catch {
-    return undefined;
-  }
-}
 export async function safeFetch(raw: string | URL, init: RequestInit = {}, policy: UrlPolicy = {}): Promise<Response> {
   let url = raw instanceof URL ? new URL(raw.toString()) : new URL(raw);
   let addresses = await resolveAndCheck(url, policy);
@@ -149,8 +132,6 @@ function pinnedLookup(addresses: string[]): (hostname: string, opts: { all?: boo
   };
 }
 async function pinnedRequest(url: URL, init: RequestInit, addresses: string[]): Promise<Response> {
-  const dispatcher = pinnedDispatcher(addresses);
-  if (dispatcher) return fetch(url, { ...init, redirect: "manual", dispatcher } as RequestInit);
   const headers: Record<string, string> = {};
   new Headers(init.headers).forEach((value, key) => {
     headers[key] = value;

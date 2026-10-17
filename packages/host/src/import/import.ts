@@ -3,6 +3,7 @@ import * as fsp from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import { PROVIDERS } from "../providers/catalog.js";
+import { splitFrontmatter, parseFlatFrontmatter } from "../util/frontmatter.js";
 import { prettyToolTitle } from "../agent/agent.js";
 import type { ProviderKind } from "../protocol/protocol.js";
 export interface ImportCredential {
@@ -22,12 +23,80 @@ export interface ImportCredentialPreview {
   kind: ProviderKind;
   keyPreview: string;
 }
+export interface ImportMcpServer {
+  name: string;
+  transport: { type: "stdio"; command: string; args?: string[]; env?: Record<string, string>; cwd?: string } | { type: "http" | "sse"; url: string; headers?: Record<string, string> };
+  enabled: boolean;
+  source: string;
+}
+export interface ImportMcpPreview {
+  name: string;
+  transport: string;
+  enabled: boolean;
+}
+export interface ImportSkill {
+  name: string;
+  description: string;
+  content: string;
+  source: string;
+}
+export interface ImportSkillPreview {
+  name: string;
+  description: string;
+}
+export interface ImportMemory {
+  category: string;
+  content: string;
+  source: string;
+}
+export interface ImportMemoryPreview {
+  category: string;
+  preview: string;
+}
+export interface ImportRule {
+  name: string;
+  body: string;
+  source: string;
+}
+export interface ImportRulePreview {
+  name: string;
+  preview: string;
+}
+export interface ImportMode {
+  slug: string;
+  name: string;
+  roleDefinition: string;
+  description: string;
+  whenToUse: string;
+  customInstructions?: string;
+  groups: string[];
+  source: string;
+}
+export interface ImportModePreview {
+  slug: string;
+  name: string;
+}
+export interface ImportPrompt {
+  name: string;
+  content: string;
+  source: string;
+}
+export interface ImportPromptPreview {
+  name: string;
+  preview: string;
+}
 export interface ImportAgentSummary {
   agent: string;
   via: string;
   chats: number;
   messages: number;
   credentials: ImportCredential[];
+  mcpServers: ImportMcpServer[];
+  skills: ImportSkill[];
+  memories: ImportMemory[];
+  rules: ImportRule[];
+  modes: ImportMode[];
+  prompts: ImportPrompt[];
 }
 export interface ImportAgentSummaryPreview {
   agent: string;
@@ -35,6 +104,12 @@ export interface ImportAgentSummaryPreview {
   chats: number;
   messages: number;
   credentials: ImportCredentialPreview[];
+  mcpServers: ImportMcpPreview[];
+  skills: ImportSkillPreview[];
+  memories: ImportMemoryPreview[];
+  rules: ImportRulePreview[];
+  modes: ImportModePreview[];
+  prompts: ImportPromptPreview[];
 }
 export interface ImportedMessage {
   role: "user" | "assistant" | "tool";
@@ -201,16 +276,51 @@ function openSqlite(dbPath: string): { db: SqliteDb; dispose: () => Promise<void
 }
 function homePaths(home: string) {
   const appData = path.join(home, "AppData", "Roaming");
+  const codeBases = [path.join(appData, "Code"), path.join(appData, "Code - Insiders")];
+  const rooTasks = codeBases.map((b) => path.join(b, "User", "globalStorage", "rooveterinaryinc.roo-cline", "tasks"));
+  const rooBases = codeBases.map((b) => path.join(b, "User", "globalStorage", "rooveterinaryinc.roo-cline"));
+  const kiloBases = codeBases.map((b) => path.join(b, "User", "globalStorage", "kilocode.kilo-code"));
   return {
     clineSecrets: path.join(home, ".cline", "data", "secrets.json"),
     clineTasks: [path.join(appData, "Code", "User", "globalStorage", "saoudrizwan.claude-dev", "tasks"), path.join(appData, "Code - Insiders", "User", "globalStorage", "saoudrizwan.claude-dev", "tasks")],
+    clineMcp: [
+      path.join(home, ".cline", "data", "settings", "cline_mcp_settings.json"),
+      path.join(appData, "Code", "User", "globalStorage", "saoudrizwan.claude-dev", "settings", "cline_mcp_settings.json"),
+    ],
+    clineSkills: [path.join(home, ".cline", "skills"), path.join(home, ".agents", "skills")],
+    clineWorkflows: [path.join(home, ".cline", "workflows")],
+    clineRules: [path.join(home, ".cline", "rules")],
     kiloDb: path.join(home, ".local", "share", "kilo", "kilo.db"),
+    kiloMemoryDir: path.join(home, ".local", "share", "kilo", "memory"),
+    kiloMcp: kiloBases.map((b) => path.join(b, "settings", "mcp_settings.json")),
+    kiloModes: kiloBases.map((b) => path.join(b, "settings", "custom_modes.yaml")),
+    kiloSkills: [path.join(home, ".kilo", "skills"), path.join(home, ".kilocode", "skills")],
+    kiloWorkflows: [path.join(home, ".kilo", "workflows"), path.join(home, ".kilocode", "workflows")],
+    kiloRules: [path.join(home, ".kilo", "rules"), path.join(home, ".kilocode", "rules")],
+    rooTasks,
+    rooBases,
+    rooSecrets: rooBases.map((b) => path.join(b, "secrets.json")),
+    rooState: rooBases.map((b) => path.join(b, "global-state.json")),
+    rooMcp: rooBases.map((b) => path.join(b, "settings", "mcp_settings.json")),
+    rooModes: rooBases.map((b) => path.join(b, "settings", "custom_modes.yaml")),
+    rooSkills: [path.join(home, ".roo", "skills"), path.join(home, ".agents", "skills")],
+    rooCommands: [path.join(home, ".roo", "commands")],
+    rooRules: [path.join(home, ".roo", "rules")],
     opencodeDb: path.join(home, ".local", "share", "opencode", "opencode.db"),
     opencodeAuth: path.join(home, ".local", "share", "opencode", "auth.json"),
+    opencodeConfig: path.join(home, ".config", "opencode", "opencode.json"),
+    opencodeSkills: [path.join(home, ".config", "opencode", "skill"), path.join(home, ".config", "opencode", "skills")],
+    opencodeCommands: [path.join(home, ".config", "opencode", "command"), path.join(home, ".config", "opencode", "commands")],
+    opencodeAgents: [path.join(home, ".config", "opencode", "agent"), path.join(home, ".config", "opencode", "agents")],
     zcodeDb: path.join(home, ".zcode", "cli", "db", "db.sqlite"),
     zcodeConfig: path.join(home, ".zcode", "v2", "config.json"),
+    zcodeCliConfig: path.join(home, ".zcode", "cli", "config.json"),
+    zcodeSkills: [path.join(home, ".zcode", "skills"), path.join(home, ".agents", "skills")],
     continueSessions: path.join(home, ".continue", "sessions"),
     continueConfig: path.join(home, ".continue", "config.yaml"),
+    continueMcpDir: path.join(home, ".continue", "mcpServers"),
+    continuePrompts: path.join(home, ".continue", "prompts"),
+    continueRules: path.join(home, ".continue", "rules"),
   };
 }
 function readJson(p: string): unknown {
@@ -313,26 +423,344 @@ function parseContinueYaml(text: string): { provider: string; model: string; bas
   flush();
   return out;
 }
+const MAX_EXTRA_BYTES = 256 * 1024;
+function readTextCapped(p: string, cap = MAX_EXTRA_BYTES): string | undefined {
+  try {
+    const stat = fs.statSync(p);
+    if (stat.size > cap * 4) return undefined;
+    const raw = fs.readFileSync(p, "utf8");
+    return raw.length > cap * 4 ? raw.slice(0, cap * 4) : raw;
+  } catch { return undefined; }
+}
+function parseSimpleFrontmatter(raw: string): { data: Record<string, string>; body: string } {
+  const block = splitFrontmatter(raw, ["---", "..."]);
+  return { data: parseFlatFrontmatter(block.front, true), body: block.body };
+}
+function normalizeMcpServers(root: unknown, source: string): ImportMcpServer[] {
+  const out: ImportMcpServer[] = [];
+  if (!root || typeof root !== "object") return out;
+  const rec = root as Record<string, unknown>;
+  const mcpObj = rec.mcp && typeof rec.mcp === "object" ? rec.mcp as Record<string, unknown> : undefined;
+  const container = (rec.mcpServers && typeof rec.mcpServers === "object" ? rec.mcpServers : mcpObj?.servers && typeof mcpObj.servers === "object" ? mcpObj.servers : mcpObj && Object.keys(mcpObj).length && Object.values(mcpObj).every((v) => v && typeof v === "object") ? mcpObj : undefined) as Record<string, unknown> | undefined;
+  const servers = container ?? (rec.servers && typeof rec.servers === "object" ? rec.servers as Record<string, unknown> : undefined);
+  if (!servers || typeof servers !== "object") return out;
+  for (const [name, v] of Object.entries(servers)) {
+    if (!v || typeof v !== "object") continue;
+    const o = v as Record<string, unknown>;
+    const enabled = o.disabled === true ? false : o.enabled === false ? false : true;
+    const transportType = typeof o.type === "string" ? o.type.toLowerCase() : typeof o.transportType === "string" ? String(o.transportType).toLowerCase() : undefined;
+    const nested = o.transport && typeof o.transport === "object" ? o.transport as Record<string, unknown> : undefined;
+    const getStr = (k: string): string | undefined => typeof o[k] === "string" && (o[k] as string) ? o[k] as string : nested && typeof nested[k] === "string" ? nested[k] as string : undefined;
+    const getCmd = (): { command: string; args?: string[] } | undefined => {
+      const direct = o.command ?? nested?.command;
+      if (typeof direct === "string" && direct) return { command: direct };
+      if (Array.isArray(direct) && direct.length) return { command: String(direct[0]), args: direct.slice(1).map(String) };
+      return undefined;
+    };
+    const cmd = getCmd();
+    const command = cmd?.command;
+    const url = getStr("url");
+    if (command) {
+      const rawArgs = (o.args ?? nested?.args) as unknown;
+      const args = cmd?.args ?? (Array.isArray(rawArgs) ? rawArgs.map(String) : typeof rawArgs === "string" ? [rawArgs] : undefined);
+      const rawEnv = (o.env ?? o.environment ?? nested?.env ?? nested?.environment) as unknown;
+      const env: Record<string, string> | undefined = rawEnv && typeof rawEnv === "object" ? Object.fromEntries(Object.entries(rawEnv as Record<string, unknown>).filter(([, vv]) => typeof vv === "string").map(([kk, vv]) => [kk, vv as string])) : undefined;
+      const cwd = getStr("cwd");
+      out.push({ name, transport: { type: "stdio", command, ...(args ? { args } : {}), ...(env ? { env } : {}), ...(cwd ? { cwd } : {}) }, enabled, source });
+    } else if (url) {
+      const rawHeaders = (o.headers ?? nested?.headers) as unknown;
+      const headers: Record<string, string> | undefined = rawHeaders && typeof rawHeaders === "object" ? Object.fromEntries(Object.entries(rawHeaders as Record<string, unknown>).filter(([, vv]) => typeof vv === "string").map(([kk, vv]) => [kk, vv as string])) : undefined;
+      const t = transportType === "sse" ? "sse" as const : "http" as const;
+      out.push({ name, transport: { type: t, url, ...(headers ? { headers } : {}) }, enabled, source });
+    }
+  }
+  return out;
+}
+function collectMcpFile(out: ImportMcpServer[], filePath: string) {
+  const root = readJson(filePath);
+  if (!root) return;
+  for (const s of normalizeMcpServers(root, filePath)) {
+    if (!out.some((e) => e.name === s.name && JSON.stringify(e.transport) === JSON.stringify(s.transport))) out.push(s);
+  }
+}
+function collectContinueMcpDir(out: ImportMcpServer[], dir: string) {
+  let entries: string[] = [];
+  try { entries = fs.readdirSync(dir).filter((e) => e.endsWith(".yaml") || e.endsWith(".yml") || e.endsWith(".json")).slice(0, 200); } catch { return; }
+  for (const e of entries) {
+    const full = path.join(dir, e);
+    if (e.endsWith(".json")) { collectMcpFile(out, full); continue; }
+    const raw = readTextCapped(full, 64 * 1024);
+    if (!raw) continue;
+    const blocks = raw.split(/^\s*-\s+/m);
+    for (const b of blocks) {
+      const name = /^\s*name\s*:\s*(.+)$/m.exec(b)?.[1]?.replace(/["']/g, "").trim();
+      const command = /^\s*command\s*:\s*(.+)$/m.exec(b)?.[1]?.replace(/["']/g, "").trim();
+      const url = /^\s*url\s*:\s*(.+)$/m.exec(b)?.[1]?.replace(/["']/g, "").trim();
+      if (!name) continue;
+      if (command && !out.some((s) => s.name === name)) {
+        const argsM = /^\s*args\s*:\s*\[(.*)\]/m.exec(b)?.[1];
+        const args = argsM ? argsM.split(",").map((s) => s.trim().replace(/["']/g, "")).filter(Boolean) : undefined;
+        out.push({ name, transport: { type: "stdio", command, ...(args?.length ? { args } : {}) }, enabled: true, source: full });
+      } else if (url && !out.some((s) => s.name === name)) {
+        out.push({ name, transport: { type: "http", url }, enabled: true, source: full });
+      }
+    }
+    try { const asJson = JSON.parse(raw); for (const s of normalizeMcpServers(asJson, full)) if (!out.some((e) => e.name === s.name)) out.push(s); } catch { }
+  }
+}
+function parseContinueMcpYaml(text: string): ImportMcpServer[] {
+  const out: ImportMcpServer[] = [];
+  const lines = text.split(/\r?\n/);
+  let inMcp = false;
+  let current: { name?: string; command?: string; url?: string; args?: string[] } | null = null;
+  const flush = () => {
+    if (current?.name && (current.command || current.url)) {
+      out.push(current.url && !current.command
+        ? { name: current.name, transport: { type: "http", url: current.url }, enabled: true, source: "config.yaml" }
+        : { name: current.name!, transport: { type: "stdio", command: current.command!, ...(current.args?.length ? { args: current.args } : {}) }, enabled: true, source: "config.yaml" });
+    }
+    current = null;
+  };
+  for (const raw of lines) {
+    if (!raw.trim() || raw.trim().startsWith("#")) continue;
+    const indent = raw.length - raw.trimStart().length;
+    const line = raw.trim();
+    if (indent === 0) { flush(); inMcp = /^mcpServers\s*:/.test(line); continue; }
+    if (!inMcp) continue;
+    if (line.startsWith("- ")) {
+      flush(); current = {};
+      const m = /^-\s*(\w+)\s*:\s*(.*)$/.exec(line);
+      if (m && current) (current as Record<string, unknown>)[m[1]] = m[2].replace(/^["']|["']$/g, "");
+      continue;
+    }
+    const kv = /^(\w+)\s*:\s*(.*)$/.exec(line);
+    if (kv && current) {
+      const v = kv[2].replace(/^["']|["']$/g, "").trim();
+      if (kv[1] === "name" || kv[1] === "command" || kv[1] === "url") (current as Record<string, unknown>)[kv[1]] = v;
+      else if (kv[1] === "args") current.args = v.replace(/^\[|\]$/g, "").split(",").map((s) => s.trim().replace(/^["']|["']$/g, "")).filter(Boolean);
+    }
+  }
+  flush();
+  return out;
+}
+async function scanMdFiles<T>(dirs: string[], cap: number, suffixes: string[], map: (file: string, raw: string) => T | undefined, keyOf: (item: T) => string): Promise<T[]> {
+  const out: T[] = [];
+  for (const dir of dirs) {
+    let entries: string[] = [];
+    try { entries = (await fsp.readdir(dir, { withFileTypes: true })).filter((e) => e.isFile() && suffixes.some((s) => e.name.endsWith(s))).map((e) => e.name).slice(0, cap); } catch { continue; }
+    for (const file of entries) {
+      const full = path.join(dir, file);
+      const raw = readTextCapped(full);
+      if (!raw) continue;
+      const item = map(full, raw);
+      if (!item || out.some((s) => keyOf(s) === keyOf(item))) continue;
+      out.push(item);
+      if (out.length >= cap) return out;
+    }
+  }
+  return out;
+}
+async function scanSkillsDir(dirs: string[], cap = 100): Promise<ImportSkill[]> {
+  const out: ImportSkill[] = [];
+  for (const dir of dirs) {
+    let entries: string[] = [];
+    try { entries = (await fsp.readdir(dir, { withFileTypes: true })).filter((e) => e.isDirectory()).map((e) => e.name).slice(0, cap); } catch { continue; }
+    for (const name of entries) {
+      const md = path.join(dir, name, "SKILL.md");
+      const raw = readTextCapped(md);
+      if (!raw) continue;
+      const { data, body } = parseSimpleFrontmatter(raw);
+      const skillName = (data.name || name).trim();
+      if (!/^[a-z0-9-]+$/.test(skillName)) continue;
+      const description = (data.description || body.split("\n")[0] || "").slice(0, 500);
+      if (!description) continue;
+      if (out.some((s) => s.name === skillName)) continue;
+      out.push({ name: skillName, description, content: raw.slice(0, MAX_EXTRA_BYTES), source: md });
+      if (out.length >= cap) return out;
+    }
+  }
+  return out;
+}
+async function scanWorkflowsDir(dirs: string[], cap = 100): Promise<ImportPrompt[]> {
+  return scanMdFiles(dirs, cap, [".md"], (full, raw) => ({ name: path.basename(full, ".md"), content: raw.slice(0, MAX_EXTRA_BYTES), source: full }), (s) => s.name);
+}
+async function scanRulesDir(dirs: string[], cap = 100): Promise<ImportRule[]> {
+  return scanMdFiles(dirs, cap, [".md"], (full, raw) => {
+    if (!raw.trim()) return undefined;
+    return { name: path.basename(full, ".md"), body: raw.slice(0, MAX_EXTRA_BYTES), source: full };
+  }, (s) => s.name);
+}
+async function scanPromptsDir(dirs: string[], cap = 100): Promise<ImportPrompt[]> {
+  return scanMdFiles(dirs, cap, [".md", ".prompt"], (full, raw) => {
+    if (!raw.trim()) return undefined;
+    const { data: promptFm } = parseSimpleFrontmatter(raw);
+    if (promptFm.invokable === "false") return undefined;
+    const name = (promptFm.name || path.basename(full).replace(/\.(md|prompt)$/, "")).trim();
+    if (!name) return undefined;
+    return { name, content: raw.slice(0, MAX_EXTRA_BYTES), source: full };
+  }, (s) => s.name);
+}
+function parseCustomModesYaml(text: string): ImportMode[] {
+  const out: ImportMode[] = [];
+  try {
+    const asJson = JSON.parse(text);
+    const list = Array.isArray(asJson) ? asJson : Array.isArray((asJson as Record<string, unknown>).customModes) ? (asJson as Record<string, unknown>).customModes as Record<string, unknown>[] : [];
+    for (const m of list) {
+      if (!m || typeof m !== "object") continue;
+      const slug = String((m as Record<string, unknown>).slug ?? "");
+      if (!/^[A-Za-z0-9-]+$/.test(slug) || out.some((e) => e.slug === slug.toLowerCase())) continue;
+      const groupsRaw = (m as Record<string, unknown>).groups;
+      const groups = Array.isArray(groupsRaw) ? groupsRaw.map((g) => Array.isArray(g) ? String(g[0]) : String(g)) : [];
+      out.push({
+        slug: slug.toLowerCase(), name: String((m as Record<string, unknown>).name ?? slug),
+        roleDefinition: String((m as Record<string, unknown>).roleDefinition ?? ""),
+        description: String((m as Record<string, unknown>).description ?? ""),
+        whenToUse: String((m as Record<string, unknown>).whenToUse ?? ""),
+        customInstructions: typeof (m as Record<string, unknown>).customInstructions === "string" ? (m as Record<string, unknown>).customInstructions as string : undefined,
+        groups, source: "custom_modes",
+      });
+    }
+    if (out.length) return out;
+  } catch { }
+  const blocks = text.split(/^\s*-\s+slug\s*:/m);
+  for (let i = 1; i < blocks.length; i++) {
+    const b = `slug:${blocks[i]}`;
+    const get = (k: string): string => {
+      const m = new RegExp(`^\\s*${k}\\s*:\\s*(.+)$`, "m").exec(b);
+      return m?.[1]?.replace(/^["']|["']$/g, "").trim() ?? "";
+    };
+    const slug = get("slug");
+    if (!/^[A-Za-z0-9-]+$/.test(slug) || out.some((e) => e.slug === slug.toLowerCase())) continue;
+    const roleDefinition = get("roleDefinition");
+    const groupsM = /groups\s*:\s*\[(.*)\]/s.exec(b)?.[1] ?? "";
+    const groups = groupsM.split(",").map((s) => s.trim().replace(/["'\[\]]/g, "")).filter(Boolean);
+    out.push({
+      slug: slug.toLowerCase(), name: get("name") || slug, roleDefinition,
+      description: get("description"), whenToUse: get("whenToUse"),
+      customInstructions: get("customInstructions") || undefined, groups, source: "custom_modes",
+    });
+  }
+  return out.filter((m) => m.slug);
+}
+const KILO_NATIVE_MODES = new Set(["code", "architect", "ask", "debug", "orchestrator", "review"]);
+function collectCustomModes(out: ImportMode[], files: string[]) {
+  for (const f of files) {
+    const raw = readTextCapped(f, 256 * 1024);
+    if (!raw) continue;
+    for (const m of parseCustomModesYaml(raw)) {
+      if (KILO_NATIVE_MODES.has(m.slug) && !m.roleDefinition) continue;
+      if (out.some((e) => e.slug === m.slug)) continue;
+      out.push({ ...m, source: f });
+    }
+  }
+}
+const GROUP_TO_ARC_TOOLS: Record<string, string[]> = {
+  read: ["file.read", "file.glob", "file.grep"],
+  edit: ["file.read", "file.write", "file.edit"],
+  command: ["shell.run"], browser: ["browser.navigate", "web.fetch", "web.search"],
+  mcp: ["mcp.call"], modes: ["subagent.spawn"], memories: ["todo.write"],
+};
+export function groupsToAllowedTools(groups: string[]): string[] {
+  const out = new Set<string>();
+  for (const g of groups) {
+    const mapped = GROUP_TO_ARC_TOOLS[g] ?? GROUP_TO_ARC_TOOLS[g.toLowerCase()];
+    if (mapped) for (const t of mapped) out.add(t);
+    else if (g.toLowerCase() === "read" || g.toLowerCase() === "edit") for (const t of GROUP_TO_ARC_TOOLS[g.toLowerCase()]!) out.add(t);
+  }
+  if (!out.size) for (const t of ["file.read", "file.glob", "file.grep"]) out.add(t);
+  return [...out];
+}
+async function scanKiloMemory(dataDir: string, cap = 50): Promise<ImportMemory[]> {
+  const out: ImportMemory[] = [];
+  let entries: string[] = [];
+  try { entries = (await fsp.readdir(dataDir, { withFileTypes: true })).filter((e) => e.isDirectory()).map((e) => e.name).slice(0, 200); } catch { return out; }
+  for (const dir of entries) {
+    for (const file of ["project.md", "environment.md", "corrections.md"]) {
+      const full = path.join(dataDir, dir, file);
+      const raw = readTextCapped(full, 64 * 1024);
+      if (!raw || !raw.trim()) continue;
+      out.push({ category: `${dir}/${file.replace(".md", "")}`, content: raw.slice(0, 8000), source: full });
+      if (out.length >= cap) return out;
+    }
+  }
+  return out;
+}
+function collectOpencodeConfigExtras(home: string, out: { mcp: ImportMcpServer[]; rules: ImportRule[] }) {
+  const p = homePaths(home);
+  const raw = readJson(p.opencodeConfig);
+  if (!rootIsObj(raw)) return;
+  for (const s of normalizeMcpServers(raw, p.opencodeConfig)) if (!out.mcp.some((e) => e.name === s.name)) out.mcp.push(s);
+  const instructions = (raw as Record<string, unknown>).instructions;
+  const list = Array.isArray(instructions) ? instructions.map(String).filter(Boolean) : typeof instructions === "string" ? [instructions] : [];
+  for (const body of list.slice(0, 20)) {
+    if (!body.trim() || out.rules.some((r) => r.body === body)) continue;
+    out.rules.push({ name: `opencode-instructions-${out.rules.length + 1}`, body: body.slice(0, MAX_EXTRA_BYTES), source: p.opencodeConfig });
+  }
+}
+function collectZcodeConfigMcp(home: string, out: ImportMcpServer[]) {
+  const p = homePaths(home);
+  const root = readJson(p.zcodeCliConfig);
+  if (!rootIsObj(root)) return;
+  const mcp = (root as Record<string, unknown>).mcp;
+  if (mcp && typeof mcp === "object") {
+    const servers = ((mcp as Record<string, unknown>).servers ?? mcp) as unknown;
+    for (const s of normalizeMcpServers({ mcpServers: servers }, p.zcodeCliConfig)) if (!out.some((e) => e.name === s.name)) out.push(s);
+  }
+}
+function rootIsObj(v: unknown): v is Record<string, unknown> { return !!v && typeof v === "object" && !Array.isArray(v); }
+function collectRooCredentials(out: ImportCredential[], agent: string, files: string[]) {
+  for (const f of files) {
+    const root = readJson(f);
+    if (!rootIsObj(root)) continue;
+    for (const [k, v] of Object.entries(root)) {
+      if (!/api.*key|token/i.test(k)) continue;
+      if (/(nonce|accountid|sessiontoken)$/i.test(k)) continue;
+      if (typeof v === "string" && v) pushCredential(out, agent, { provider: k.replace(/(ApiKey|Token)$/i, ""), apiKey: v });
+    }
+  }
+}
+async function countApiHistories(tasksDirs: string[]): Promise<{ chats: number; messages: number }> {
+  let chats = 0, messages = 0;
+  for (const tasksDir of tasksDirs) {
+    let dirs: string[] = [];
+    try { dirs = (await fsp.readdir(tasksDir, { withFileTypes: true })).filter((e) => e.isDirectory()).map((e) => e.name).slice(0, MAX_SCAN_ENTRIES); } catch { continue; }
+    for (const dir of dirs) {
+      const v = readJson(path.join(tasksDir, dir, "api_conversation_history.json"));
+      if (Array.isArray(v)) { chats++; messages += v.length; }
+    }
+  }
+  return { chats, messages };
+}
 export async function scanAgentImports(home: string = os.homedir()): Promise<ImportAgentSummary[]> {
   const p = homePaths(home);
   const out: ImportAgentSummary[] = [];
   const exists = (f: string) => { try { return fs.existsSync(f); } catch { return false; } };
-  if (exists(p.clineSecrets) || p.clineTasks.some((t) => exists(t))) {
+  const emptyExtras = () => ({ mcpServers: [] as ImportMcpServer[], skills: [] as ImportSkill[], memories: [] as ImportMemory[], rules: [] as ImportRule[], modes: [] as ImportMode[], prompts: [] as ImportPrompt[] });
+  if (exists(p.clineSecrets) || p.clineTasks.some((t) => exists(t)) || p.clineMcp.some((f) => exists(f))) {
     const creds: ImportCredential[] = [];
     collectJsonCredentials(creds, "Cline", p.clineSecrets);
-    let chats = 0, messages = 0;
-    for (const tasksDir of p.clineTasks) {
-      let dirs: string[] = [];
-      try { dirs = (await fsp.readdir(tasksDir, { withFileTypes: true })).filter((e) => e.isDirectory()).map((e) => e.name).slice(0, MAX_SCAN_ENTRIES); } catch { continue; }
-      for (const dir of dirs) {
-        const file = path.join(tasksDir, dir, "api_conversation_history.json");
-        const v = readJson(file);
-        if (Array.isArray(v)) { chats++; messages += v.length; }
-      }
-    }
-    out.push({ agent: "Cline", via: "VS Code extension saoudrizwan.claude-dev", chats, messages, credentials: dedupeCredentials(creds) });
+    const { chats, messages } = await countApiHistories(p.clineTasks);
+    const ex = emptyExtras();
+    for (const f of p.clineMcp) if (exists(f)) collectMcpFile(ex.mcpServers, f);
+    ex.skills = await scanSkillsDir(p.clineSkills);
+    ex.prompts = await scanWorkflowsDir(p.clineWorkflows);
+    ex.rules = await scanRulesDir(p.clineRules);
+    out.push({ agent: "Cline", via: "VS Code extension saoudrizwan.claude-dev", chats, messages, credentials: dedupeCredentials(creds), ...ex });
   }
-  if (exists(p.kiloDb)) {
+  if (p.rooTasks.some((t) => exists(t)) || p.rooBases.some((b) => exists(b))) {
+    const creds: ImportCredential[] = [];
+    collectRooCredentials(creds, "Roo Code", p.rooSecrets);
+    collectRooCredentials(creds, "Roo Code", p.rooState);
+    const { chats, messages } = await countApiHistories(p.rooTasks);
+    const ex = emptyExtras();
+    for (const f of p.rooMcp) if (exists(f)) collectMcpFile(ex.mcpServers, f);
+    collectCustomModes(ex.modes, p.rooModes.filter((f) => exists(f)));
+    ex.skills = await scanSkillsDir(p.rooSkills);
+    ex.prompts = await scanWorkflowsDir(p.rooCommands);
+    ex.rules = await scanRulesDir(p.rooRules);
+    out.push({ agent: "Roo Code", via: "VS Code extension rooveterinaryinc.roo-cline", chats, messages, credentials: dedupeCredentials(creds), ...ex });
+  }
+  if (exists(p.kiloDb) || p.kiloMcp.some((f) => exists(f)) || p.kiloModes.some((f) => exists(f))) {
     const creds: ImportCredential[] = [];
     collectSqliteCredentials(creds, "Kilo Code", p.kiloDb, "credential");
     const opened = openSqlite(p.kiloDb);
@@ -343,12 +771,20 @@ export async function scanAgentImports(home: string = os.homedir()): Promise<Imp
         chats = Number(row?.chats ?? 0); messages = Number(row?.messages ?? 0);
       } catch { } finally { void opened.dispose(); }
     }
-    out.push({ agent: "Kilo Code", via: p.kiloDb.replace(home, "~"), chats, messages, credentials: dedupeCredentials(creds) });
+    const ex = emptyExtras();
+    for (const f of p.kiloMcp) if (exists(f)) collectMcpFile(ex.mcpServers, f);
+    collectCustomModes(ex.modes, p.kiloModes.filter((f) => exists(f)));
+    ex.skills = await scanSkillsDir(p.kiloSkills);
+    const wf = await scanWorkflowsDir(p.kiloWorkflows);
+    ex.prompts = wf;
+    ex.rules = await scanRulesDir(p.kiloRules);
+    ex.memories = await scanKiloMemory(p.kiloMemoryDir);
+    out.push({ agent: "Kilo Code", via: p.kiloDb.replace(home, "~"), chats, messages, credentials: dedupeCredentials(creds), ...ex });
   }
-  if (exists(p.opencodeDb) || exists(p.opencodeAuth)) {
+  if (exists(p.opencodeDb) || exists(p.opencodeAuth) || exists(p.opencodeConfig)) {
     const creds: ImportCredential[] = [];
     collectJsonCredentials(creds, "OpenCode", p.opencodeAuth);
-    const opened = openSqlite(p.opencodeDb);
+    const opened = exists(p.opencodeDb) ? openSqlite(p.opencodeDb) : undefined;
     let chats = 0, messages = 0;
     if (opened) {
       try {
@@ -356,12 +792,36 @@ export async function scanAgentImports(home: string = os.homedir()): Promise<Imp
         chats = Number(row?.chats ?? 0); messages = Number(row?.messages ?? 0);
       } catch { } finally { void opened.dispose(); }
     }
-    out.push({ agent: "OpenCode", via: p.opencodeDb.replace(home, "~"), chats, messages, credentials: dedupeCredentials(creds) });
+    const ex = emptyExtras();
+    const cfgExtras: { mcp: ImportMcpServer[]; rules: ImportRule[] } = { mcp: [], rules: [] };
+    if (exists(p.opencodeConfig)) collectOpencodeConfigExtras(home, cfgExtras);
+    ex.mcpServers = cfgExtras.mcp;
+    ex.rules = cfgExtras.rules;
+    ex.skills = await scanSkillsDir(p.opencodeSkills);
+    ex.prompts = [...(await scanWorkflowsDir(p.opencodeCommands)), ...(await scanWorkflowsDir(p.opencodeAgents))];
+    out.push({ agent: "OpenCode", via: p.opencodeDb.replace(home, "~"), chats, messages, credentials: dedupeCredentials(creds), ...ex });
   }
-  if (exists(p.zcodeDb) || exists(p.zcodeConfig)) {
+  if (exists(p.zcodeDb) || exists(p.zcodeConfig) || exists(p.zcodeCliConfig)) {
     const creds: ImportCredential[] = [];
     collectJsonCredentials(creds, "ZCode", p.zcodeConfig);
-    const opened = openSqlite(p.zcodeDb);
+    try {
+      const cliRoot = readJson(p.zcodeCliConfig);
+      if (rootIsObj(cliRoot)) {
+        const providers = (cliRoot as Record<string, unknown>).providers;
+        if (providers && typeof providers === "object") {
+          for (const [pid, pv] of Object.entries(providers as Record<string, unknown>)) {
+            if (!pv || typeof pv !== "object") continue;
+            const o = pv as Record<string, unknown>;
+            const access = o.access && typeof o.access === "object" ? o.access as Record<string, unknown> : undefined;
+            const api = o.api && typeof o.api === "object" ? o.api as Record<string, unknown> : undefined;
+            const apiKey = typeof access?.apiKey === "string" ? access.apiKey : typeof o.apiKey === "string" ? o.apiKey as string : undefined;
+            const baseUrl = typeof api?.baseUrl === "string" ? api.baseUrl : typeof o.baseUrl === "string" ? o.baseUrl as string : undefined;
+            if (apiKey) pushCredential(creds, "ZCode", { provider: pid, baseUrl, apiKey });
+          }
+        }
+      }
+    } catch { }
+    const opened = exists(p.zcodeDb) ? openSqlite(p.zcodeDb) : undefined;
     let chats = 0, messages = 0;
     if (opened) {
       try {
@@ -369,12 +829,17 @@ export async function scanAgentImports(home: string = os.homedir()): Promise<Imp
         chats = Number(row?.chats ?? 0); messages = Number(row?.messages ?? 0);
       } catch { } finally { void opened.dispose(); }
     }
-    out.push({ agent: "ZCode", via: p.zcodeDb.replace(home, "~"), chats, messages, credentials: dedupeCredentials(creds) });
+    const ex = emptyExtras();
+    collectZcodeConfigMcp(home, ex.mcpServers);
+    ex.skills = await scanSkillsDir(p.zcodeSkills);
+    out.push({ agent: "ZCode", via: p.zcodeDb.replace(home, "~"), chats, messages, credentials: dedupeCredentials(creds), ...ex });
   }
   if (exists(p.continueSessions) || exists(p.continueConfig)) {
     const creds: ImportCredential[] = [];
+    let continueText = "";
     try {
-      for (const rec of parseContinueYaml(fs.readFileSync(p.continueConfig, "utf8"))) pushCredential(creds, "Continue", { provider: rec.provider || rec.model, baseUrl: rec.baseUrl, apiKey: rec.apiKey });
+      continueText = fs.readFileSync(p.continueConfig, "utf8");
+      for (const rec of parseContinueYaml(continueText)) pushCredential(creds, "Continue", { provider: rec.provider || rec.model, baseUrl: rec.baseUrl, apiKey: rec.apiKey });
     } catch { }
     let chats = 0, messages = 0;
     try {
@@ -393,7 +858,12 @@ export async function scanAgentImports(home: string = os.homedir()): Promise<Imp
         }
       }
     } catch { }
-    out.push({ agent: "Continue", via: p.continueSessions.replace(home, "~"), chats, messages, credentials: dedupeCredentials(creds) });
+    const ex = emptyExtras();
+    if (continueText) for (const s of parseContinueMcpYaml(continueText)) if (!ex.mcpServers.some((e) => e.name === s.name)) ex.mcpServers.push(s);
+    collectContinueMcpDir(ex.mcpServers, p.continueMcpDir);
+    ex.prompts = await scanPromptsDir([p.continuePrompts]);
+    ex.rules = await scanRulesDir([p.continueRules]);
+    out.push({ agent: "Continue", via: p.continueSessions.replace(home, "~"), chats, messages, credentials: dedupeCredentials(creds), ...ex });
   }
   return out;
 }
@@ -433,9 +903,10 @@ export async function importAgentChats(agent: string, home: string, sink: (chat:
   const MAX_IMPORT_CHATS = 200;
   const MAX_IMPORT_BYTES = 256 * 1024 * 1024;
   let chats = 0, messages = 0, bytes = 0;
-  if (agent === "Cline") {
+  if (agent === "Cline" || agent === "Roo Code") {
+    const tasksDirs = agent === "Cline" ? p.clineTasks : p.rooTasks;
     let dirs: string[] = [];
-    for (const tasksDir of p.clineTasks) {
+    for (const tasksDir of tasksDirs) {
       try { dirs = dirs.concat((await fsp.readdir(tasksDir, { withFileTypes: true })).filter((e) => e.isDirectory()).map((e) => e.name).map((n) => path.join(tasksDir, n))); } catch { }
     }
     const capped = dirs.slice(0, MAX_IMPORT_CHATS);
@@ -647,4 +1118,28 @@ export async function importAgentChats(agent: string, home: string, sink: (chat:
     } finally { void dispose(); }
   }
   return { chats, messages, bytes };
+}
+export type ImportExtraKind = "mcp" | "skill" | "memory" | "rule" | "mode" | "prompt";
+export function listAgentExtras(summary: ImportAgentSummary, kind: ImportExtraKind): { key: string; label: string; preview: string }[] {
+  switch (kind) {
+    case "mcp": return summary.mcpServers.map((s) => ({ key: `mcp:${s.name}`, label: `MCP ${s.name}`, preview: s.transport.type === "stdio" ? (s.transport as { command: string }).command : (s.transport as { url: string }).url }));
+    case "skill": return summary.skills.map((s) => ({ key: `skill:${s.name}`, label: `Skill ${s.name}`, preview: s.description.slice(0, 80) }));
+    case "memory": return summary.memories.map((m, i) => ({ key: `memory:${i}:${m.category}`, label: `Memory ${m.category}`, preview: m.content.slice(0, 80) }));
+    case "rule": return summary.rules.map((r) => ({ key: `rule:${r.name}`, label: `Rule ${r.name}`, preview: r.body.slice(0, 80).replace(/\n/g, " ") }));
+    case "mode": return summary.modes.map((m) => ({ key: `mode:${m.slug}`, label: `Mode ${m.slug}`, preview: m.name }));
+    case "prompt": return summary.prompts.map((s) => ({ key: `prompt:${s.name}`, label: `Prompt ${s.name}`, preview: s.content.slice(0, 80).replace(/\n/g, " ") }));
+  }
+}
+export async function importAgentExtras(summaries: ImportAgentSummary[], agent: string, kind: ImportExtraKind, keys: string[]): Promise<{ mcp: ImportMcpServer[]; skills: ImportSkill[]; memories: ImportMemory[]; rules: ImportRule[]; modes: ImportMode[]; prompts: ImportPrompt[] }> {
+  const summary = summaries.find((s) => s.agent === agent);
+  const empty = { mcp: [] as ImportMcpServer[], skills: [] as ImportSkill[], memories: [] as ImportMemory[], rules: [] as ImportRule[], modes: [] as ImportMode[], prompts: [] as ImportPrompt[] };
+  if (!summary) return empty;
+  const wanted = new Set(keys);
+  if (kind === "mcp") empty.mcp = summary.mcpServers.filter((s) => wanted.has(`mcp:${s.name}`) || wanted.has(s.name));
+  else if (kind === "skill") empty.skills = summary.skills.filter((s) => wanted.has(`skill:${s.name}`) || wanted.has(s.name));
+  else if (kind === "memory") empty.memories = summary.memories.filter((_, i) => [...wanted].some((k) => k.startsWith("memory:") || k === String(i)));
+  else if (kind === "rule") empty.rules = summary.rules.filter((r) => wanted.has(`rule:${r.name}`) || wanted.has(r.name));
+  else if (kind === "mode") empty.modes = summary.modes.filter((m) => wanted.has(`mode:${m.slug}`) || wanted.has(m.slug));
+  else if (kind === "prompt") empty.prompts = summary.prompts.filter((s) => wanted.has(`prompt:${s.name}`) || wanted.has(s.name));
+  return empty;
 }

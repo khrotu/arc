@@ -7,7 +7,7 @@ import { runPreWriteHooks, runPostEditHooks } from "../hooks/hooks.js";
 import { minimalEnvironment, PROCESS_OUTPUT_LIMIT, proxyEnvironment, runShellCommand, shellCommand, spawnBounded, terminateProcessTree } from "../util/process.js";
 import { readBodyLimited, safeFetch } from "../security/network.js";
 import { makeProxyDispatcher } from "../util/proxy.js";
-import { parseNotebook, serializeNotebook, listCells, readCell, editCellSource, addCell, deleteCell } from "../notebook/notebook.js";
+import { parseNotebook, serializeNotebook, listCells, readCell, editCellSource, addCell, deleteCell, type NotebookDocument } from "../notebook/notebook.js";
 import { normalizeWebSearchBackend, searchWithApiBackend, WEB_SEARCH_BACKEND_LABELS } from "../websearch/websearch.js";
 import type { SandboxProfile } from "../sandbox/sandbox.js";
 import type { DiffHunk } from "../protocol/process.js";
@@ -297,26 +297,7 @@ async function startBackgroundProcess(cmd: string, cwd: string, ctx: ToolContext
     const shell = await shellCommand(cmd);
     const proc = spawnBounded(shell.executable, shell.args, { cwd, env: minimalEnvironment(proxyEnv), sandboxProfile: ctx.sandboxProfile, workspaceRoot: ctx.workspacePath });
     activeProcesses.add(proc);
-    const bg: BgProcess = { proc, command: cmd, stdout: "", stderr: "", exited: false, exitCode: undefined };
-    const id = String(bgIds++);
-    bgProcesses.set(id, bg);
-    const onChunk = ctx.onChunk;
-    proc.stdout?.on("data", (d: Buffer) => {
-      const s = stripAnsi(d.toString());
-      bg.stdout = (bg.stdout + s).slice(-PROCESS_OUTPUT_LIMIT);
-      onChunk?.("stdout", s);
-    });
-    proc.stderr?.on("data", (d: Buffer) => {
-      const s = stripAnsi(d.toString());
-      bg.stderr = (bg.stderr + s).slice(-PROCESS_OUTPUT_LIMIT);
-      onChunk?.("stderr", s);
-    });
-    const expire = () => {
-      const t = setTimeout(() => { bgProcesses.delete(id); }, 60_000);
-      if (typeof (t as unknown as { unref?: () => void }).unref === "function") (t as unknown as { unref: () => void }).unref();
-    };
-    proc.on("exit", (code) => { bg.exited = true; bg.exitCode = code ?? undefined; activeProcesses.delete(proc); expire(); });
-    proc.on("error", (err) => { bg.exited = true; bg.stderr += `\n[spawn error] ${err.message}`; activeProcesses.delete(proc); expire(); });
+    const id = adoptBackgroundProcess(proc, cmd, "", "", ctx.onChunk);
     return { ok: true, output: `Background process started (id: ${id}). Use shell.check to poll output.` };
   } catch (e: unknown) {
     return { ok: false, output: `Failed to start background process: ${(e as Error).message}` };
@@ -326,6 +307,33 @@ function waitTimeoutMs(raw: unknown, fallbackMs: number): number {
   const n = Number(raw);
   if (!Number.isFinite(n) || n <= 0) return fallbackMs;
   return Math.min(n * 1000, MAX_WAIT_MS);
+}
+const IMAGE_EXTS = new Set(["png", "jpg", "jpeg", "gif", "webp", "svg", "bmp", "ico", "avif", "heic"]);
+const IMAGE_MIME: Record<string, string> = {
+  png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif",
+  webp: "image/webp", svg: "image/svg+xml", bmp: "image/bmp", ico: "image/x-icon", avif: "image/avif", heic: "image/heic",
+};
+async function loadNotebookDoc(filePath: string, ctx: ToolContext): Promise<{ ed: FileEditor; doc: NotebookDocument } | { error: string }> {
+  const ed = new FileEditor(ctx.root, !!ctx.allowExternalPath);
+  let raw: string;
+  try {
+    raw = await ed.read(filePath);
+  } catch (e: unknown) {
+    return { error: `Failed to read ${filePath}: ${(e as Error).message}` };
+  }
+  try {
+    return { ed, doc: parseNotebook(raw) };
+  } catch (e: unknown) {
+    return { error: (e as Error).message };
+  }
+}
+async function saveNotebookDoc(ed: FileEditor, filePath: string, updated: NotebookDocument, ctx: ToolContext): Promise<{ error?: string }> {
+  const full = ed.resolve(filePath);
+  const serialized = serializeNotebook(updated);
+  try { await enforcePreWrite(filePath, serialized, ctx); } catch (error) { return { error: (error as Error).message }; }
+  await fs.writeFile(full, serialized, "utf-8");
+  void runPostEditHooks(filePath, ctx.root, ctx.sandboxProfile);
+  return {};
 }
 export const tools: Record<string, { description?: string; fn: ToolFn }> = {
   "file.read": {
@@ -337,11 +345,6 @@ export const tools: Record<string, { description?: string; fn: ToolFn }> = {
       const ed = new FileEditor(ctx.root, !!ctx.allowExternalPath);
       const filePath = String(args.path);
       const ext = filePath.split(".").pop()?.toLowerCase() ?? "";
-      const IMAGE_EXTS = new Set(["png", "jpg", "jpeg", "gif", "webp", "svg", "bmp", "ico", "avif", "heic"]);
-      const MIME: Record<string, string> = {
-        png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif",
-        webp: "image/webp", svg: "image/svg+xml", bmp: "image/bmp", ico: "image/x-icon", avif: "image/avif", heic: "image/heic",
-      };
       if (IMAGE_EXTS.has(ext)) {
         try {
           const full = ed.resolve(filePath);
@@ -351,11 +354,11 @@ export const tools: Record<string, { description?: string; fn: ToolFn }> = {
           }
           const buf = await fs.readFile(full);
           const base64 = buf.toString("base64");
-          const mime = MIME[ext] ?? "image/png";
+          const mime = IMAGE_MIME[ext] ?? "image/png";
           const dataUrl = `data:${mime};base64,${base64}`;
           const sizeLabel = buf.length < 1024 ? `${buf.length}B` : `${(buf.length / 1024).toFixed(1)}KB`;
           if (ctx.describeImage) {
-            const description = await ctx.describeImage(base64).catch(() => undefined);
+            const description = await ctx.describeImage(dataUrl).catch(() => undefined);
             if (description) {
               return { ok: true, output: `Read image: ${filePath.split(/[/\\]/).pop()} (${mime}, ${sizeLabel})\n${description}`, filePath, touchedFiles: [filePath] };
             }
@@ -373,7 +376,6 @@ export const tools: Record<string, { description?: string; fn: ToolFn }> = {
       }
       const offset = args.offset ? Number(args.offset) : undefined;
       const limit = args.limit ? Number(args.limit) : undefined;
-      if (typeof args.path !== "string") return { ok: false, output: "file.read requires a string `path` argument." };
       const body = await ed.read(args.path, { offset, limit });
       return { ok: true, output: body, filePath: args.path, touchedFiles: [args.path] };
     },
@@ -751,7 +753,7 @@ export const tools: Record<string, { description?: string; fn: ToolFn }> = {
             if (buf.length > 1024 * 1024 || buf.includes(0)) return;
             budgeted += buf.length;
             texts.set(rel, buf.toString("utf-8"));
-          } catch {}
+          } catch { }
         };
         for (let i = 0; i < queue.length; i += 32) {
           await Promise.all(queue.slice(i, i + 32).map(readOne));
@@ -945,19 +947,9 @@ export const tools: Record<string, { description?: string; fn: ToolFn }> = {
   "notebook.read": {
     fn: async (args, ctx) => {
       const filePath = String(args.path);
-      const ed = new FileEditor(ctx.root, !!ctx.allowExternalPath);
-      let raw: string;
-      try {
-        raw = await ed.read(filePath);
-      } catch (e: unknown) {
-        return { ok: false, output: `Failed to read ${filePath}: ${(e as Error).message}` };
-      }
-      let doc;
-      try {
-        doc = parseNotebook(raw);
-      } catch (e: unknown) {
-        return { ok: false, output: (e as Error).message };
-      }
+      const loaded = await loadNotebookDoc(filePath, ctx);
+      if ("error" in loaded) return { ok: false, output: loaded.error };
+      const doc = loaded.doc;
       const cellIndex = args.cellIndex !== undefined ? Number(args.cellIndex) : undefined;
       if (cellIndex === undefined) {
         const cells = listCells(doc);
@@ -981,30 +973,16 @@ export const tools: Record<string, { description?: string; fn: ToolFn }> = {
       const filePath = String(args.path);
       const cellIndex = Number(args.cellIndex);
       const source = String(args.source ?? "");
-      const ed = new FileEditor(ctx.root, !!ctx.allowExternalPath);
-      let raw: string;
-      try {
-        raw = await ed.read(filePath);
-      } catch (e: unknown) {
-        return { ok: false, output: `Failed to read ${filePath}: ${(e as Error).message}` };
-      }
-      let doc;
-      try {
-        doc = parseNotebook(raw);
-      } catch (e: unknown) {
-        return { ok: false, output: (e as Error).message };
-      }
+      const loaded = await loadNotebookDoc(filePath, ctx);
+      if ("error" in loaded) return { ok: false, output: loaded.error };
       let updated;
       try {
-        updated = editCellSource(doc, cellIndex, source);
+        updated = editCellSource(loaded.doc, cellIndex, source);
       } catch (e: unknown) {
         return { ok: false, output: (e as Error).message };
       }
-      const full = ed.resolve(filePath);
-      const serialized = serializeNotebook(updated);
-      try { await enforcePreWrite(filePath, serialized, ctx); } catch (error) { return { ok: false, output: (error as Error).message }; }
-      await fs.writeFile(full, serialized, "utf-8");
-      void runPostEditHooks(filePath, ctx.root, ctx.sandboxProfile);
+      const saved = await saveNotebookDoc(loaded.ed, filePath, updated, ctx);
+      if (saved.error) return { ok: false, output: saved.error };
       return { ok: true, output: `Updated cell ${cellIndex} in ${filePath}`, touchedFiles: [filePath], filePath };
     },
   },
@@ -1014,25 +992,11 @@ export const tools: Record<string, { description?: string; fn: ToolFn }> = {
       const index = Number(args.index);
       const cellType = String(args.cellType ?? "code") as "code" | "markdown" | "raw";
       const source = String(args.source ?? "");
-      const ed = new FileEditor(ctx.root, !!ctx.allowExternalPath);
-      let raw: string;
-      try {
-        raw = await ed.read(filePath);
-      } catch (e: unknown) {
-        return { ok: false, output: `Failed to read ${filePath}: ${(e as Error).message}` };
-      }
-      let doc;
-      try {
-        doc = parseNotebook(raw);
-      } catch (e: unknown) {
-        return { ok: false, output: (e as Error).message };
-      }
-      const updated = addCell(doc, index, cellType, source);
-      const full = ed.resolve(filePath);
-      const serialized = serializeNotebook(updated);
-      try { await enforcePreWrite(filePath, serialized, ctx); } catch (error) { return { ok: false, output: (error as Error).message }; }
-      await fs.writeFile(full, serialized, "utf-8");
-      void runPostEditHooks(filePath, ctx.root, ctx.sandboxProfile);
+      const loaded = await loadNotebookDoc(filePath, ctx);
+      if ("error" in loaded) return { ok: false, output: loaded.error };
+      const updated = addCell(loaded.doc, index, cellType, source);
+      const saved = await saveNotebookDoc(loaded.ed, filePath, updated, ctx);
+      if (saved.error) return { ok: false, output: saved.error };
       return { ok: true, output: `Inserted a new ${cellType} cell at index ${index} in ${filePath}`, touchedFiles: [filePath], filePath };
     },
   },
@@ -1040,30 +1004,16 @@ export const tools: Record<string, { description?: string; fn: ToolFn }> = {
     fn: async (args, ctx) => {
       const filePath = String(args.path);
       const cellIndex = Number(args.cellIndex);
-      const ed = new FileEditor(ctx.root, !!ctx.allowExternalPath);
-      let raw: string;
-      try {
-        raw = await ed.read(filePath);
-      } catch (e: unknown) {
-        return { ok: false, output: `Failed to read ${filePath}: ${(e as Error).message}` };
-      }
-      let doc;
-      try {
-        doc = parseNotebook(raw);
-      } catch (e: unknown) {
-        return { ok: false, output: (e as Error).message };
-      }
+      const loaded = await loadNotebookDoc(filePath, ctx);
+      if ("error" in loaded) return { ok: false, output: loaded.error };
       let updated;
       try {
-        updated = deleteCell(doc, cellIndex);
+        updated = deleteCell(loaded.doc, cellIndex);
       } catch (e: unknown) {
         return { ok: false, output: (e as Error).message };
       }
-      const full = ed.resolve(filePath);
-      const serialized = serializeNotebook(updated);
-      try { await enforcePreWrite(filePath, serialized, ctx); } catch (error) { return { ok: false, output: (error as Error).message }; }
-      await fs.writeFile(full, serialized, "utf-8");
-      void runPostEditHooks(filePath, ctx.root, ctx.sandboxProfile);
+      const saved = await saveNotebookDoc(loaded.ed, filePath, updated, ctx);
+      if (saved.error) return { ok: false, output: saved.error };
       return { ok: true, output: `Deleted cell ${cellIndex} from ${filePath}`, touchedFiles: [filePath], filePath };
     },
   },
@@ -1181,10 +1131,10 @@ async function searchWeb(query: string, max: number, proxyDispatcher: unknown, o
   }
   return [];
 }
-async function ddgSearchHtml(query: string, max: number, proxyDispatcher: unknown, outerSignal?: AbortSignal): Promise<SearchResult[]> {
+async function ddgSearch(url: string, query: string, max: number, proxyDispatcher: unknown, outerSignal?: AbortSignal): Promise<SearchResult[]> {
   try {
     const params = new URLSearchParams({ q: query });
-    const res = await fetchSearchSource(`https://html.duckduckgo.com/html/?${params.toString()}`, {
+    const res = await fetchSearchSource(`${url}?${params.toString()}`, {
       headers: STEALTH_HEADERS,
     }, proxyDispatcher, outerSignal);
     if (!res.ok) return [];
@@ -1195,19 +1145,11 @@ async function ddgSearchHtml(query: string, max: number, proxyDispatcher: unknow
     return [];
   }
 }
+async function ddgSearchHtml(query: string, max: number, proxyDispatcher: unknown, outerSignal?: AbortSignal): Promise<SearchResult[]> {
+  return ddgSearch("https://html.duckduckgo.com/html/", query, max, proxyDispatcher, outerSignal);
+}
 async function ddgMainSearch(query: string, max: number, proxyDispatcher: unknown, outerSignal?: AbortSignal): Promise<SearchResult[]> {
-  try {
-    const params = new URLSearchParams({ q: query });
-    const res = await fetchSearchSource(`https://duckduckgo.com/html/?${params.toString()}`, {
-      headers: STEALTH_HEADERS,
-    }, proxyDispatcher, outerSignal);
-    if (!res.ok) return [];
-    const html = await readBodyLimited(res);
-    if (hasCaptcha(html)) return [];
-    return parseHtmlResults(html, max);
-  } catch {
-    return [];
-  }
+  return ddgSearch("https://duckduckgo.com/html/", query, max, proxyDispatcher, outerSignal);
 }
 async function yahooSearch(query: string, max: number, proxyDispatcher: unknown, outerSignal?: AbortSignal): Promise<SearchResult[]> {
   try {

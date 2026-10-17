@@ -23,7 +23,7 @@ function newRequestId(): string {
   try {
     const g = globalThis as { crypto?: { randomUUID?: () => string } };
     if (g.crypto?.randomUUID) return g.crypto.randomUUID();
-  } catch {}
+  } catch { }
   return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
 }
 function isExchangedCopilotToken(token: string): boolean {
@@ -71,7 +71,7 @@ export async function getCopilotBearerToken(
       if (opts.proxyUrl) {
         try {
           (init as Record<string, unknown>).dispatcher = makeProxyDispatcher(opts.proxyUrl);
-        } catch {}
+        } catch { }
       }
       let res: Response;
       try {

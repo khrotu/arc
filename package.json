@@ -1,7 +1,7 @@
 {
   "name": "arc-workspace",
   "private": true,
-  "version": "0.7.5",
+  "version": "0.7.6",
   "description": "Arc monorepo root",
   "packageManager": "pnpm@11.22.0",
   "engines": {
@@ -16,18 +16,21 @@
     "package": "node scripts/package-ext.mjs",
     "clean": "pnpm -r exec rm -rf dist out *.vsix",
     "prod": "npm run prod:clean",
-    "prod:clean": "node scripts/remove-comments.mjs && node scripts/remove-blank-lines.mjs",
+    "prod:clean": "node scripts/remove-comments.mjs && node scripts/remove-blank-lines.mjs && eslint --fix packages",
     "prod:size": "node scripts/size-eval.mjs",
-    "prod:full": "node scripts/remove-comments.mjs && node scripts/remove-blank-lines.mjs && node scripts/size-eval.mjs",
+    "prod:sync": "node .reference/sync.mjs",
     "prod:ver": "node scripts/change-ver.mjs"
   },
   "devDependencies": {
     "@gfx/zopfli": "^1.0.15",
     "@resvg/resvg-js": "^2.6.2",
+    "@stylistic/eslint-plugin": "^5.10.0",
     "@types/node": "22.18.0",
     "@types/vscode": "1.95.0",
+    "@typescript-eslint/parser": "^8.71.2",
     "@vitest/coverage-v8": "4.1.10",
     "esbuild": "0.28.1",
+    "eslint": "^9.39.5",
     "glob": "^13.0.6",
     "playwright": "1.62.0",
     "sharp": "^0.35.5",

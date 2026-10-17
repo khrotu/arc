@@ -1,6 +1,7 @@
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { getArcDir, getWorkspaceArcDir } from "../arc-dir.js";
+import { hostWarn } from "../log/logger.js";
 import { DEFAULT_MODES } from "./defaults.js";
 import type { Mode, ModeSource } from "./types.js";
 export type { Mode, ModeSource } from "./types.js";
@@ -46,7 +47,8 @@ export class ModeRegistry {
           this.modes.set(resolvedSlug, mode);
           this.sourceMap.set(resolvedSlug, source);
         }
-      } catch {
+      } catch (e) {
+        hostWarn(`[arc] skipping bad mode file ${filePath}: ${(e as Error)?.message ?? String(e)}`);
       }
     }
   }
@@ -115,8 +117,7 @@ export class ModeRegistry {
     const dir = scope === "global" ? path.join(getArcDir(), "modes") : path.join(getWorkspaceArcDir(this.workspaceRoot), "modes");
     try {
       await fs.unlink(path.join(dir, `${slug}.toml`));
-    } catch {
-    }
+    } catch { }
     const base = DEFAULT_MODES.find((m) => m.slug === slug);
     if (base) {
       this.modes.set(slug, { ...base });

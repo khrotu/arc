@@ -103,7 +103,7 @@ export class McpClient extends EventEmitter {
     if (!this.trafficSink) return;
     try {
       this.trafficSink({ ts: Date.now(), dir, info: info.slice(0, 200) });
-    } catch {}
+    } catch { }
   }
   getServerName(): string {
     return this.config.name;
@@ -377,7 +377,7 @@ export class McpClient extends EventEmitter {
         signal: this.httpAbort?.signal,
       }, { allowPrivate: this.httpAllowPrivate, allowHttpLoopback: true, sameOrigin: t.url }).then(async (res) => {
         if (res.status === 401) await this.challengeAuth(res.headers.get("www-authenticate") ?? undefined);
-        try { await res.body?.cancel(); } catch {}
+        try { await res.body?.cancel(); } catch { }
       });
     }).catch(() => {});
   }
@@ -451,14 +451,14 @@ export class McpClient extends EventEmitter {
           const msg = JSON.parse(line) as JsonRpcMessage;
           this.traffic("in", describeJsonRpc(msg));
           this.handleMessage(msg);
-        } catch {}
+        } catch { }
       }
     });
     this.proc.stderr.on("data", (d: Buffer) => {
       try {
         const cur = (this.lastStderr ?? "") + d.toString("utf-8");
         this.lastStderr = cur.slice(-4000);
-      } catch {}
+      } catch { }
     });
     this.proc.on("error", (err) => {
       failAll(`MCP process error: ${err.message}`);
@@ -525,28 +525,28 @@ export class McpClient extends EventEmitter {
           buffer = buffer.slice(idx + 2);
           const parsed = parseSseBlock(block);
           if (!parsed) continue;
-        for (const { event, data } of parsed) {
-          const text = data;
-          if (event === "endpoint" && text.trim()) {
-            let endpoint: URL;
-            try {
-              endpoint = new URL(text.trim(), t.url);
-            } catch {
+          for (const { event, data } of parsed) {
+            const text = data;
+            if (event === "endpoint" && text.trim()) {
+              let endpoint: URL;
+              try {
+                endpoint = new URL(text.trim(), t.url);
+              } catch {
+                continue;
+              }
+              if (!/^https?:$/.test(endpoint.protocol)) continue;
+              if (t.url && endpoint.origin !== new URL(t.url).origin) continue;
+              const safe = await assertSafeUrl(endpoint.toString(), { allowPrivate: this.httpAllowPrivate, allowHttpLoopback: true, sameOrigin: t.url });
+              this.httpEndpoint = safe.toString();
+              this.httpReady = true;
+              this.traffic("in", `endpoint ${this.httpEndpoint}`);
               continue;
             }
-            if (!/^https?:$/.test(endpoint.protocol)) continue;
-            if (t.url && endpoint.origin !== new URL(t.url).origin) continue;
-            const safe = await assertSafeUrl(endpoint.toString(), { allowPrivate: this.httpAllowPrivate, allowHttpLoopback: true, sameOrigin: t.url });
-            this.httpEndpoint = safe.toString();
-            this.httpReady = true;
-            this.traffic("in", `endpoint ${this.httpEndpoint}`);
-            continue;
+            const msg = safeJsonParse(text);
+            if (!msg) continue;
+            this.traffic("in", describeJsonRpc(msg));
+            this.handleMessage(msg);
           }
-          const msg = safeJsonParse(text);
-          if (!msg) continue;
-          this.traffic("in", describeJsonRpc(msg));
-          this.handleMessage(msg);
-        }
         }
       }
     };
@@ -567,8 +567,8 @@ export class McpClient extends EventEmitter {
         check();
       });
     } catch (e) {
-      try { this.httpAbort?.abort(); } catch {}
-      try { await reader.cancel(); } catch {}
+      try { this.httpAbort?.abort(); } catch { }
+      try { await reader.cancel(); } catch { }
       await consumeTask.catch(() => undefined);
       throw e;
     }
@@ -590,8 +590,7 @@ export class McpClient extends EventEmitter {
       this.httpReady = false;
       try {
         await this.start();
-      } catch {
-      }
+      } catch { }
     }, delay);
   }
   private clearReconnect() {
@@ -671,7 +670,7 @@ function describeJsonRpc(msg: unknown): string {
     if (m.error) return `response ${JSON.stringify(m.id)} error: ${String((m.error as { message?: unknown }).message ?? "")}`;
     if ("result" in m) {
       let size = 0;
-      try { size = JSON.stringify(m.result ?? null)?.length ?? 0; } catch {}
+      try { size = JSON.stringify(m.result ?? null)?.length ?? 0; } catch { }
       return `response ${JSON.stringify(m.id)} ok (~${size}B)`;
     }
     return `message ${JSON.stringify(m.id ?? "")}`;
@@ -681,7 +680,7 @@ function describeJsonRpc(msg: unknown): string {
     if (typeof params.name === "string") detail = ` ${params.name}`;
     else if (typeof params.uri === "string") detail = ` ${params.uri}`;
     else if (m.method === "tools/call" && typeof params.arguments === "object" && params.arguments !== null) {
-      try { detail = ` ${JSON.stringify(params.arguments).slice(0, 80)}`; } catch {}
+      try { detail = ` ${JSON.stringify(params.arguments).slice(0, 80)}`; } catch { }
     }
   }
   return `${m.method}${detail}`;

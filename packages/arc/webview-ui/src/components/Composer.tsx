@@ -135,7 +135,7 @@ type Props = {
   onPolish?: (text: string) => void;
   autoMode?: boolean;
   routing?: boolean;
-  routePending?: { modelLabel: string; domain?: string; confidence?: number } | null;
+  routePending?: { modelLabel: string; confidence?: number } | null;
   onAcceptRouted?: () => void;
   onRejectRouted?: () => void;
   approval?: { description: string; queueCount: number } | null;
@@ -362,7 +362,7 @@ export default function Composer({
     if (!autoMode) {
       clearInputs();
     }
-  }, [fullText, disabled, streaming, attachments, images, onSend, polishLevel, polishing, polishPending, onPolish, autoMode, routeActive, clearInputs]);
+  }, [fullText, disabled, attachments, images, onSend, polishLevel, polishing, polishPending, onPolish, autoMode, routeActive, clearInputs]);
   const acceptRoute = () => {
     onAcceptRouted?.();
     clearInputs();
@@ -423,44 +423,44 @@ export default function Composer({
   }, [attachOpen, dropdownFlip]);
   const todoCount = todos
     ? (() => {
-        let done = 0, all = 0;
-        const walk = (list: TodoItemUI[]) => {
-          for (const t of list) {
-            all++;
-            if (t.state === "done" || t.state === "skipped") done++;
-            if (t.children?.length) walk(t.children);
-          }
-        };
-        walk(todos);
-        return { done, all };
-      })()
+      let done = 0, all = 0;
+      const walk = (list: TodoItemUI[]) => {
+        for (const t of list) {
+          all++;
+          if (t.state === "done" || t.state === "skipped") done++;
+          if (t.children?.length) walk(t.children);
+        }
+      };
+      walk(todos);
+      return { done, all };
+    })()
     : null;
   const currentTodo = todos
     ? (() => {
-        const walk = (list: TodoItemUI[]): TodoItemUI | null => {
-          for (const t of list) {
-            if (t.state === "in_progress") return t;
-            if (t.children?.length) {
-              const c = walk(t.children);
-              if (c) return c;
-            }
+      const walk = (list: TodoItemUI[]): TodoItemUI | null => {
+        for (const t of list) {
+          if (t.state === "in_progress") return t;
+          if (t.children?.length) {
+            const c = walk(t.children);
+            if (c) return c;
           }
-          return null;
-        };
-        const hit = walk(todos);
-        if (hit) return hit;
-        const next = (list: TodoItemUI[]): TodoItemUI | null => {
-          for (const t of list) {
-            if (t.state !== "done" && t.state !== "skipped") return t;
-            if (t.children?.length) {
-              const c = next(t.children);
-              if (c) return c;
-            }
+        }
+        return null;
+      };
+      const hit = walk(todos);
+      if (hit) return hit;
+      const next = (list: TodoItemUI[]): TodoItemUI | null => {
+        for (const t of list) {
+          if (t.state !== "done" && t.state !== "skipped") return t;
+          if (t.children?.length) {
+            const c = next(t.children);
+            if (c) return c;
           }
-          return null;
-        };
-        return next(todos);
-      })()
+        }
+        return null;
+      };
+      return next(todos);
+    })()
     : null;
   const planBodyRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -523,9 +523,6 @@ export default function Composer({
           <div className="arc-composer-route-bar">
             <span className="arc-composer-route-label">
               Routed to <strong>{routePending.modelLabel}</strong>
-              {routePending.domain && routePending.domain !== "general" ? (
-                <span className="arc-composer-route-domain">{routePending.domain}</span>
-              ) : null}
             </span>
             <button className="arc-btn" onClick={acceptRoute}>Accept</button>
             <button className="arc-btn-ghost" onClick={rejectRoute}>Reject</button>

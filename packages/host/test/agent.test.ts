@@ -18,7 +18,7 @@ function makeSink() {
     steps: (s) => { steps = s; },
     turnStart: () => events.push("turnStart"),
     turnEnd: () => events.push("turnEnd"),
-usage: () => {  },
+    usage: () => {  },
     handoff: (from, to) => events.push(`handoff:${from}->${to}`),
     todo: (items) => { todos = items; },
     clarification: (id, q) => events.push(`clarify:${id}:${q}`),

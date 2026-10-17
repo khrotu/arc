@@ -17,7 +17,13 @@ export interface DomainModel {
   tokenRe: RegExp;
 }
 function decodeF32(b64: string): Float32Array {
-  const bin = atob(b64);
+  let bin: string;
+  try {
+    bin = atob(b64);
+  } catch {
+    throw new Error("Invalid domain model: bad base64 payload.");
+  }
+  if (bin.length === 0 || bin.length % 4 !== 0) throw new Error("Invalid domain model: bad float payload length.");
   const bytes = new Uint8Array(bin.length);
   for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
   return new Float32Array(bytes.buffer);

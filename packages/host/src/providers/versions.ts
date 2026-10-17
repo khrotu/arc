@@ -15,7 +15,7 @@ export interface VersionsOptions {
   ttlMs?: number;
 }
 let mem: { at: number; ver: string } | undefined;
-let inflight: Promise<string | undefined> | undefined;
+const inflight = new Map<string, Promise<string | undefined>>();
 function defaultCachePath(): string {
   return path.join(getArcDir(), VERSIONS_FILE);
 }
@@ -27,9 +27,6 @@ export function parseOpencodeVer(json: unknown): string | undefined {
   if (!/^\d+\.\d+\.\d+([-.+][0-9A-Za-z.-]+)?$/.test(ver)) return undefined;
   return ver;
 }
-export function getOpencodeVerSync(): string | undefined {
-  return mem?.ver;
-}
 async function readCache(cachePath: string): Promise<{ at: number; ver: string } | undefined> {
   try {
     const parsed = JSON.parse(await fs.promises.readFile(cachePath, "utf8")) as { fetched?: unknown; data?: unknown };
@@ -38,17 +35,19 @@ async function readCache(cachePath: string): Promise<{ at: number; ver: string }
     if (typeof fetched === "number" && typeof data.opencode === "string" && parseOpencodeVer({ tag_name: data.opencode })) {
       return { at: fetched, ver: data.opencode };
     }
-  } catch {}
+  } catch { }
   return undefined;
 }
 async function writeCache(cachePath: string, ver: string): Promise<void> {
   try {
     await fs.promises.mkdir(path.dirname(cachePath), { recursive: true, mode: 0o700 });
     await fs.promises.writeFile(cachePath, JSON.stringify({ fetched: Date.now(), data: { opencode: ver } }), { encoding: "utf-8", mode: 0o600 });
-  } catch {}
+  } catch { }
 }
 export async function refreshOpencodeVer(opts: VersionsOptions = {}): Promise<string | undefined> {
-  if (inflight) return inflight;
+  const key = opts.cachePath ?? defaultCachePath();
+  const existing = inflight.get(key);
+  if (existing) return existing;
   let taskRef: Promise<string | undefined> | undefined;
   const task = (async () => {
     const cachePath = opts.cachePath ?? defaultCachePath();
@@ -60,7 +59,7 @@ export async function refreshOpencodeVer(opts: VersionsOptions = {}): Promise<st
         setOpencodeVer(cached.ver);
         if (Date.now() - cached.at < ttl) return cached.ver;
       }
-    } catch {}
+    } catch { }
     try {
       const init: RequestInit = { headers: { accept: "application/vnd.github+json" }, signal: AbortSignal.timeout(20_000) };
       if (opts.proxyUrl) (init as Record<string, unknown>).dispatcher = makeProxyDispatcher(opts.proxyUrl);
@@ -75,10 +74,10 @@ export async function refreshOpencodeVer(opts: VersionsOptions = {}): Promise<st
     } catch {
       return mem?.ver;
     } finally {
-      if (inflight === taskRef) inflight = undefined;
+      if (inflight.get(key) === taskRef) inflight.delete(key);
     }
   })();
   taskRef = task;
-  inflight = task;
+  inflight.set(key, task);
   return task;
 }

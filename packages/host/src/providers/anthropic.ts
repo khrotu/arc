@@ -1,4 +1,5 @@
 import { AsyncEventQueue, readableToAsyncIterable } from "../util/stream.js";
+import { parseImageDataUrl } from "../util/images.js";
 import { makeProxyDispatcher } from "../util/proxy.js";
 import { createToolNameResolver, toApiToolName, sanitizeToolChains, chargeStreamContent, StreamContentLimitError, type StreamEvent, type StreamHandle, type StreamRequest, type StreamContentBudget, type Transport } from "./transport.js";
 import { withRetry, policyFor } from "./retry.js";
@@ -78,8 +79,8 @@ export const anthropicTransport: Transport = {
         const images = (m as any).images as { image_url: { url: string } }[] | undefined;
         if (images?.length) {
           for (const img of images) {
-            const match = img.image_url.url.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,([A-Za-z0-9+/=\s]+)$/);
-            if (match) content.push({ type: "image", source: { type: "base64", media_type: match[1], data: match[2].replace(/\s+/g, "") } });
+            const parsed = parseImageDataUrl(img.image_url.url);
+            if (parsed) content.push({ type: "image", source: { type: "base64", media_type: parsed.mime, data: parsed.base64 } });
           }
         }
         return { role: "user" as const, content };
@@ -98,9 +99,9 @@ export const anthropicTransport: Transport = {
         if (images?.length) {
           const parts: unknown[] = [{ type: "text", text: m.content }];
           for (const img of images) {
-            const match = img.image_url.url.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,([A-Za-z0-9+/=\s]+)$/);
-            if (match) {
-              parts.push({ type: "image", source: { type: "base64", media_type: match[1], data: match[2].replace(/\s+/g, "") } });
+            const parsed = parseImageDataUrl(img.image_url.url);
+            if (parsed) {
+              parts.push({ type: "image", source: { type: "base64", media_type: parsed.mime, data: parsed.base64 } });
             }
           }
           return { role: "user" as const, content: parts };
@@ -231,7 +232,7 @@ export const anthropicTransport: Transport = {
                 const blk = toolBlocks.get(j.index);
                 if (blk) {
                   let args: Record<string, unknown> = {};
-try { args = blk.json ? JSON.parse(blk.json) : {}; } catch { hostLog(`Anthropic stream: failed to parse tool args JSON: ${blk.json?.slice(0, 200)}`); }
+                  try { args = blk.json ? JSON.parse(blk.json) : {}; } catch { hostLog(`Anthropic stream: failed to parse tool args JSON: ${blk.json?.slice(0, 200)}`); }
                   q.push({ type: "tool_call", id: blk.id, name: resolveToolName(blk.name), args });
                   toolBlocks.delete(j.index);
                 }
@@ -245,10 +246,10 @@ try { args = blk.json ? JSON.parse(blk.json) : {}; } catch { hostLog(`Anthropic 
                 q.close();
                 return;
               }
-} catch (e) {
-  if (e instanceof StreamContentLimitError) throw e;
-  hostLog(`Anthropic stream: failed to parse event: ${payload.slice(0, 200)}`);
-}
+            } catch (e) {
+              if (e instanceof StreamContentLimitError) throw e;
+              hostLog(`Anthropic stream: failed to parse event: ${payload.slice(0, 200)}`);
+            }
           }
         }
       } catch (e) {
@@ -257,9 +258,9 @@ try { args = blk.json ? JSON.parse(blk.json) : {}; } catch { hostLog(`Anthropic 
         q.close();
       }
     })();
-  return {
-    events: q,
-    abort: () => { aborted = true; q.close(); },
-  };
+    return {
+      events: q,
+      abort: () => { aborted = true; q.close(); },
+    };
   },
 };

@@ -30,8 +30,35 @@
   </div>
 
   <div class="card">
+    <h2 class="card-title">Console + Network</h2>
+    <button type="button" id="console-btn">Log to console</button>
+    <button type="button" id="fetch-btn">Fetch remote JSON</button>
+    <pre id="fetch-output">(no fetch yet)</pre>
+  </div>
+
+  <div class="card">
+    <h2 class="card-title">Hover</h2>
+    <p id="hover-target" style="padding: 8px; border: 1px dashed #999; width: fit-content;">Hover over me</p>
+    <p id="hover-status">Not hovered yet.</p>
+  </div>
+
+  <div class="card">
+    <h2 class="card-title">Drag and Drop</h2>
+    <div id="drag-source" draggable="true" style="padding: 8px; border: 1px solid #999; width: fit-content;">Drag me</div>
+    <div id="drag-target" style="margin-top: 8px; padding: 16px; border: 1px solid #999;">Drop here</div>
+    <p id="drag-status">Not dropped yet.</p>
+  </div>
+
+  <div class="card">
+    <h2 class="card-title">Dialog</h2>
+    <button type="button" id="dialog-btn">Show dialog</button>
+    <p id="dialog-status">No dialog yet.</p>
+  </div>
+
+  <div class="card" id="status-card">
     <h2 class="card-title">Status</h2>
     <p>Page loaded at: <span id="load-time"></span></p>
+    <p id="delayed-placeholder">Waiting for delayed content…</p>
   </div>
 
   <script src="script.js"></script>

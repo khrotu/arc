@@ -70,6 +70,12 @@ describe("isFormatMismatch", () => {
     expect(isFormatMismatch("Provider openai returned 400: This model does not support the Responses API", "responses")).toBe(true);
     expect(isFormatMismatch("Provider openai returned 400: invalid model id", "responses")).toBe(false);
   });
+  it("treats ModelProtocolUnsupported as a format mismatch for either format", () => {
+    const opencode = 'Provider opencode-go returned 400: {"type":"error","error":{"type":"ModelProtocolUnsupported","message":"Model does not support this protocol."}}';
+    expect(isFormatMismatch(opencode, "chat")).toBe(true);
+    expect(isFormatMismatch(opencode, "responses")).toBe(true);
+    expect(isFormatMismatch("Provider opencode-go returned 400: invalid model id", "chat")).toBe(false);
+  });
   it("treats a persistent 5xx as a format mismatch for either format, but not rate limits", () => {
     expect(isFormatMismatch('Provider opencode returned 500: {"type":"error","error":{"type":"error","message":"Internal server error"}}', "chat")).toBe(true);
     expect(isFormatMismatch("Provider opencode returned 502: Bad Gateway", "chat")).toBe(true);
@@ -145,8 +151,36 @@ describe("responses streaming", () => {
     expect(urls.filter((u) => u.includes("/chat/completions")).length).toBe(1);
     expect(urls.filter((u) => u.includes("/responses")).length).toBe(2);
   });
-  it("falls back from Chat Completions to Responses on persistent 500 and remembers the format", async () => {
-    const providerId = `p-500-fallback-${Date.now()}`;
+  it("falls back to Responses on ModelProtocolUnsupported without burning param retries", async () => {
+    const providerId = `p-proto-${Date.now()}`;
+    const urls: string[] = [];
+    const fetchMock = vi.fn((url: string | URL | RequestInfo) => {
+      const u = String(url);
+      urls.push(u);
+      if (u.includes("/chat/completions")) {
+        return Promise.resolve(new Response(
+          JSON.stringify({ type: "error", error: { type: "ModelProtocolUnsupported", message: "Model does not support this protocol." } }),
+          { status: 400 },
+        ));
+      }
+      return Promise.resolve(sseResponse([
+        { type: "response.output_text.delta", delta: "ok" },
+        { type: "response.completed", response: { usage: { input_tokens: 5, output_tokens: 1 } } },
+      ]));
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const req = makeReq(providerId, [msg("1", "user", "hi")]);
+    const first = await collect(await openAICompatibleTransport.stream(req));
+    expect(first.some((e) => e.type === "text")).toBe(true);
+    expect(urls.filter((u) => u.includes("/chat/completions")).length).toBe(1);
+    expect(urls.some((u) => u.includes("/responses"))).toBe(true);
+    expect(caps.isSupported(`${providerId}:test-model`, "thinking")).toBe(true);
+    const second = await collect(await openAICompatibleTransport.stream(req));
+    expect(second.some((e) => e.type === "text")).toBe(true);
+    expect(urls.filter((u) => u.includes("/chat/completions")).length).toBe(1);
+    expect(urls.filter((u) => u.includes("/responses")).length).toBe(2);
+  });
+  it("falls back from Chat Completions to Responses on persistent 500 and remembers the format", async () => {    const providerId = `p-500-fallback-${Date.now()}`;
     const urls: string[] = [];
     const fetchMock = vi.fn((url: string | URL | RequestInfo) => {
       const u = String(url);

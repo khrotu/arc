@@ -136,7 +136,7 @@ async function runOnce(context: vscode.ExtensionContext, command: string, cwd: s
   if (exit === "timeout") {
     try {
       endListener.current?.dispose();
-    } catch {}
+    } catch { }
     st.terminal.sendText("\u0003", false);
     await Promise.race([drained, delay(500)]);
     return { ok: false, output: `${stripTerminalAnsi(out).trimEnd()}\n[timed out after ${EXECUTION_TIMEOUT_MS / 1000}s] sent Ctrl+C; the command may still be running in the Arc terminal` };

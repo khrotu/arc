@@ -6,10 +6,10 @@ describe("attribution headers", () => {
   beforeEach(() => setRuntimePrefs(ON));
   it("sends the OpenRouter dialect for openrouter with its own title header", () => {
     const h = attributionHeaders("openrouter");
-    expect(h["http-referer"]).toBe("https://github.com/khrotu/arc");
+    expect(h["http-referer"]).toBe("https://khrotu.org/arc/");
     expect(h["x-openrouter-title"]).toBe("Arc");
     expect(h["x-openrouter-categories"]).toBe("ide-extension");
-    expect(h["user-agent"]).toBe(`Arc/${APP_VERSION} (+https://github.com/khrotu/arc)`);
+    expect(h["user-agent"]).toBe(`Arc/${APP_VERSION} (+https://khrotu.org/arc/)`);
   });
   it("sends X-Title without HTTP-Referer for OpenRouter-dialect routers", () => {
     for (const kind of ["poe", "zenmux", "requesty", "orcarouter", "fastrouter", "anyapi", "unorouter"] as const) {
@@ -20,12 +20,12 @@ describe("attribution headers", () => {
   });
   it("sends lowercase referer/title for Vercel", () => {
     const h = attributionHeaders("vercel");
-    expect(h["http-referer"]).toBe("https://github.com/khrotu/arc");
+    expect(h["http-referer"]).toBe("https://khrotu.org/arc/");
     expect(h["x-title"]).toBe("Arc");
   });
   it("adds X-Source for LLM Gateway", () => {
     const h = attributionHeaders("llmgateway");
-    expect(h["x-source"]).toBe("github.com");
+    expect(h["x-source"]).toBe("khrotu.org");
     expect(h["x-title"]).toBe("Arc");
   });
   it("sends mandatory Copilot headers for github-copilot", () => {
@@ -50,7 +50,7 @@ describe("attribution headers", () => {
   it("always includes a descriptive user-agent and the safe default set", () => {
     for (const kind of ["openai", "deepseek", "mistral", "groq", "xai", "anthropic"] as const) {
       const h = attributionHeaders(kind);
-      expect(h["user-agent"]).toBe(`Arc/${APP_VERSION} (+https://github.com/khrotu/arc)`);
+      expect(h["user-agent"]).toBe(`Arc/${APP_VERSION} (+https://khrotu.org/arc/)`);
     }
   });
   it("derives the app version instead of hardcoding it", () => {
@@ -89,15 +89,15 @@ describe("attribution headers", () => {
     expect(attributionHeaders("opencode")["user-agent"]).toBe(OPENCODE_UA);
     expect(attributionHeaders("opencode-go")["user-agent"]).toBe(OPENCODE_UA);
     setRuntimePrefs({});
-    expect(attributionHeaders("opencode")["user-agent"]).toBe(`Arc/${APP_VERSION} (+https://github.com/khrotu/arc)`);
-    expect(attributionHeaders("opencode-go")["user-agent"]).toBe(`Arc/${APP_VERSION} (+https://github.com/khrotu/arc)`);
+    expect(attributionHeaders("opencode")["user-agent"]).toBe(`Arc/${APP_VERSION} (+https://khrotu.org/arc/)`);
+    expect(attributionHeaders("opencode-go")["user-agent"]).toBe(`Arc/${APP_VERSION} (+https://khrotu.org/arc/)`);
     setRuntimePrefs({ backendDebugOverride: true });
-    expect(attributionHeaders("opencode")["user-agent"]).toBe(`Arc/${APP_VERSION} (+https://github.com/khrotu/arc)`);
+    expect(attributionHeaders("opencode")["user-agent"]).toBe(`Arc/${APP_VERSION} (+https://khrotu.org/arc/)`);
   });
   it("attributes Zen/Go requests to Arc unless impersonation is enabled", () => {
     setRuntimePrefs({});
     const h = opencodeSessionHeader("https://opencode.ai/zen/v1", "opencode", "conv-1", undefined, "C:/work/arc");
-    expect(h).toEqual({ "user-agent": `Arc/${APP_VERSION} (+https://github.com/khrotu/arc)` });
+    expect(h).toEqual({ "user-agent": `Arc/${APP_VERSION} (+https://khrotu.org/arc/)` });
     expect(opencodeSessionHeader("https://api.openai.com/v1", "openai", "conv-1")).toEqual({});
   });
   it("generates OpenCode-format message and session ids", () => {
@@ -115,11 +115,18 @@ describe("attribution headers", () => {
     expect(withRoot["x-opencode-project"]).toBe(opencodeProjectId("C:/work/arc"));
     expect(opencodeSessionHeader("https://opencode.ai/zen/v1", "opencode", "conv-1")["x-opencode-project"]).toBeUndefined();
   });
+  it("attaches x-opencode-org-id only when provided under the override", () => {
+    const withOrg = opencodeSessionHeader("https://opencode.ai/zen/v1", "opencode", "conv-1", undefined, undefined, undefined, "wrk_test123");
+    expect(withOrg["x-opencode-org-id"]).toBe("wrk_test123");
+    const withoutOrg = opencodeSessionHeader("https://opencode.ai/zen/v1", "opencode", "conv-1");
+    expect(withoutOrg["x-opencode-org-id"]).toBeUndefined();
+    expect(opencodeSessionHeader("https://api.openai.com/v1", "openai", "conv-1", undefined, undefined, undefined, "wrk_test123")).toEqual({});
+  });
   it("updates UA when cached version refreshes", () => {
     setOpencodeVer("9.9.9");
     expect(attributionHeaders("opencode")["user-agent"]).toBe("opencode/latest/9.9.9/cli");
     setRuntimePrefs({});
-    expect(attributionHeaders("opencode")["user-agent"]).toBe(`Arc/${APP_VERSION} (+https://github.com/khrotu/arc)`);
+    expect(attributionHeaders("opencode")["user-agent"]).toBe(`Arc/${APP_VERSION} (+https://khrotu.org/arc/)`);
     setOpencodeVer(OPENCODE_VER_DEFAULT);
   });
 });

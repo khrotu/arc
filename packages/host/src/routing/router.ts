@@ -124,18 +124,15 @@ export function recordFailure(modelId: string, providerId: string): void {
 export function recordSuccess(modelId: string, providerId: string): void {
   perf.recordSuccess(providerId, modelId);
 }
-export function recordStall(modelId: string, providerId: string): void {
-  perf.recordStall(providerId, modelId);
-}
 export function resetFailures(): void { perf.clearCircuitBreakers(); }
 function* orderedRefs(registry: ModelRegistry, model: ModelDescriptor, opts?: { rerank?: boolean } & AffinityOptions): Generator<ProviderRef> {
   const refs = registry.providersFor(model.id);
   if (!refs.length) return;
   const sorted = opts?.rerank
     ? [...refs].sort((a, b) => {
-        const d = perf.score(b.id, model.id) - perf.score(a.id, model.id);
-        return d !== 0 ? d : a.priority - b.priority;
-      })
+      const d = perf.score(b.id, model.id) - perf.score(a.id, model.id);
+      return d !== 0 ? d : a.priority - b.priority;
+    })
     : refs;
   const sticky = stickyRef(refs, model.id, opts);
   if (sticky) {
@@ -307,20 +304,20 @@ async function primeFirstEvent(raw: StreamHandle, pid: string, mid: string, firs
     const raced = await Promise.race([iter.next(), timeout]);
     if (timer) clearTimeout(timer);
     if (raced === "timeout") {
-      try { raw.abort(); } catch {}
-      try { await iter.return?.(); } catch {}
+      try { raw.abort(); } catch { }
+      try { await iter.return?.(); } catch { }
       perf.recordStall(pid, mid);
       throw new StallError(`Provider ${pid} timed out waiting for first byte (${firstByteMs}ms)`, pid, firstByteMs);
     }
     const first = raced as IteratorResult<StreamEvent>;
     if (first.done) {
-      try { raw.abort(); } catch {}
-      try { await iter.return?.(); } catch {}
+      try { raw.abort(); } catch { }
+      try { await iter.return?.(); } catch { }
       throw new StallError(`Provider ${pid} closed the stream without events`, pid, firstByteMs);
     }
     if (first.value?.type === "error") {
-      try { raw.abort(); } catch {}
-      try { await iter.return?.(); } catch {}
+      try { raw.abort(); } catch { }
+      try { await iter.return?.(); } catch { }
       throw new Error(first.value.message || `Provider ${pid} failed before first byte`);
     }
     const q = new AsyncEventQueue<StreamEvent>();
@@ -341,14 +338,14 @@ async function primeFirstEvent(raw: StreamHandle, pid: string, mid: string, firs
     return {
       events: q,
       abort: () => {
-        try { raw.abort(); } catch {}
-        try { q.close(); } catch {}
+        try { raw.abort(); } catch { }
+        try { q.close(); } catch { }
       },
     };
   } catch (e) {
     if (timer) clearTimeout(timer);
     if (e instanceof StallError) throw e;
-    try { raw.abort(); } catch {}
+    try { raw.abort(); } catch { }
     throw e;
   }
 }

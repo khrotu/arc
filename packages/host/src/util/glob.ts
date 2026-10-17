@@ -144,9 +144,3 @@ export function globToRegExp(pattern: string): RegExp {
   regexCache.set(pattern, re);
   return re;
 }
-export function matchAnyGlob(path: string, patterns: string[]): boolean {
-  for (const pattern of patterns) {
-    if (globToRegExp(pattern).test(path)) return true;
-  }
-  return false;
-}

@@ -111,10 +111,3 @@ export async function loadArcIgnore(root: string): Promise<ArcIgnore> {
     return ignore;
   }
 }
-export function clearArcIgnoreCache(root?: string): void {
-  if (root) cache.delete(root);
-  else cache.clear();
-}
-export function isIgnoredBy(patterns: string[], negations: string[], relPath: string): boolean {
-  return createArcIgnore(patterns, negations).isIgnored(relPath);
-}

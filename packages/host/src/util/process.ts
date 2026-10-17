@@ -135,7 +135,7 @@ export function terminateProcessTree(proc: ChildProcess): void {
     return;
   }
   try { process.kill(-proc.pid, "SIGKILL"); }
-  catch { try { proc.kill("SIGKILL"); } catch {} }
+  catch { try { proc.kill("SIGKILL"); } catch { } }
 }
 export function runProcess(executable: string, args: string[], opts: ProcessOptions): Promise<ProcessResult> {
   const max = opts.maxOutputBytes ?? PROCESS_OUTPUT_LIMIT;
@@ -196,7 +196,7 @@ export function runProcess(executable: string, args: string[], opts: ProcessOpti
             terminateProcessTree(proc);
           }
         } catch {
-          try { terminateProcessTree(proc); } catch {}
+          try { terminateProcessTree(proc); } catch { }
         }
         stderr += `${stderr ? "\n" : ""}Process timed out after ${opts.timeoutMs}ms`;
         finish(false);

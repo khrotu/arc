@@ -114,15 +114,3 @@ export const DEFAULT_APPROVALS: ApprovalsConfig = {
 export interface ApproveShellMeta {
   command?: string;
 }
-export type ApprovalCategory =
-  | "read"
-  | "read.external"
-  | "write.local"
-  | "write.external"
-  | "shell.safe"
-  | "shell.other"
-  | "browser"
-  | "code.execute"
-  | "subagent"
-  | "web.fetch"
-  | "mcp";

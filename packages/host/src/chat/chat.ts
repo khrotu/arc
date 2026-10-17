@@ -200,7 +200,7 @@ export class ChatHistory {
               try {
                 const s = JSON.stringify(args);
                 if (typeof s === "string") texts.push(s);
-              } catch {}
+              } catch { }
             }
           }
         }
@@ -304,7 +304,7 @@ function trimSerialized(items: unknown[], maxBytes: number): unknown[] {
   if (items.length > 0 && (items[0] as { role?: string }).role === "system" && !repaired.includes(items[0])) {
     try {
       if (Buffer.byteLength(JSON.stringify(items[0])) <= maxBytes - bytes) repaired.unshift(items[0]);
-    } catch {}
+    } catch { }
   }
   if (repaired.length === 0 && items.length > 0) {
     const fallback = [...items].reverse().find((m) => (m as { role?: string }).role !== "tool") ?? items[0];

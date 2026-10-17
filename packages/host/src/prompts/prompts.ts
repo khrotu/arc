@@ -33,7 +33,7 @@ export async function loadGlobalPrompts(): Promise<PromptFile[]> {
     try {
       const body = await fs.readFile(p, "utf-8");
       out.push({ scope: "global", path: p, body });
-} catch {  }
+    } catch { }
   }
   return out;
 }
@@ -46,7 +46,7 @@ export async function loadWorkspacePrompts(root: string, includeRepositoryFiles 
       try {
         const body = await fs.readFile(p, "utf-8");
         out.push({ scope: "workspace", path: p, body, meta: { trust: "repository" } });
-  } catch {  }
+      } catch { }
     }
   }
   for (const rel of ["prompt.md", "instructions.md"]) {
@@ -54,7 +54,7 @@ export async function loadWorkspacePrompts(root: string, includeRepositoryFiles 
     try {
       const body = await fs.readFile(p, "utf-8");
       out.push({ scope: "workspace", path: p, body });
-} catch {  }
+    } catch { }
   }
   try {
     const dir = path.join(wsDir, "prompts");
@@ -65,7 +65,7 @@ export async function loadWorkspacePrompts(root: string, includeRepositoryFiles 
       const body = await fs.readFile(p, "utf-8");
       out.push({ scope: "mode", path: p, body, meta: { mode: e.replace(/\.md$/, "") } });
     }
-} catch {  }
+  } catch { }
   return out;
 }
 export interface RegistryRuleInput {

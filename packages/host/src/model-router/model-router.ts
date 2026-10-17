@@ -56,6 +56,7 @@ export interface RouteOptions {
   temperature?: number; 
   quality?: number; 
   tau?: number; 
+  difficulty?: number;
 }
 function isRouteContext(x: unknown): x is RouteContext {
   const o = x as RouteContext | undefined;
@@ -70,7 +71,7 @@ export function routePrompt(
 ): RouteDecision {
   const ctx: RouteContext = isRouteContext(ctxOrOpts) ? ctxOrOpts : {};
   const options: RouteOptions = isRouteContext(ctxOrOpts) ? opts : (ctxOrOpts as RouteOptions);
-  const d = estimateDifficulty(text, model);
+  const d = options.difficulty ?? estimateDifficulty(text, model);
   const domain = ctx.domainModel ? classifyDomain(text, ctx.domainModel) : "general";
   const tau = options.tau ?? 0;
   const q = options.quality ?? 0.8;

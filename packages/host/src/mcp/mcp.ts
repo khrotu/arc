@@ -125,8 +125,7 @@ export class McpAggregator {
   private async persistNow() {
     try {
       await this.persist?.();
-    } catch {
-    }
+    } catch { }
   }
   async addServer(config: McpServerConfig) {
     const existing = this.servers.get(config.name);
@@ -189,7 +188,7 @@ export class McpAggregator {
   private trafficSinkFor(name: string) {
     return (entry: McpTrafficEntry) => {
       for (const l of this.trafficListeners) {
-        try { l({ ...entry, server: name }); } catch {}
+        try { l({ ...entry, server: name }); } catch { }
       }
     };
   }

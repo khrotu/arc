@@ -331,9 +331,9 @@ export const TOOL_PARAM_SPECS: Record<string, { description: string; parameters:
     }, ["question"]),
   },
   "mode.switch": {
-      description: "Switch the active agent mode at runtime. Use to transition between plan, code, debug, and audit modes as the task evolves.",
-      parameters: obj({
-        slug: str("The mode slug to switch to (plan, code, debug, audit, or a user-defined mode)."),
+    description: "Switch the active agent mode at runtime. Use to transition between plan, code, debug, and audit modes as the task evolves.",
+    parameters: obj({
+      slug: str("The mode slug to switch to (plan, code, debug, audit, or a user-defined mode)."),
     }, ["slug"]),
   },
   "skill": {

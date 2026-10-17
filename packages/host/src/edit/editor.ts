@@ -79,13 +79,13 @@ export class FileEditor {
     try {
       const st = await fs.stat(full);
       mode = st.mode & 0o777;
-    } catch {}
+    } catch { }
     const tmp = `${full}.tmp.${process.pid}.${Math.floor(Math.random() * 0xffffffff).toString(16)}`;
     try {
       await fs.writeFile(tmp, content, { encoding: "utf-8", mode });
       try {
         await fs.chmod(tmp, mode);
-      } catch {}
+      } catch { }
       await fs.rename(tmp, full);
     } finally {
       await fs.unlink(tmp).catch(() => undefined);

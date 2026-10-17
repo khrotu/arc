@@ -140,7 +140,7 @@ export async function ensureAAList(opts: { fetchImpl?: typeof fetch; dir?: strin
         setAAList(cache.models.map((m) => ({ ...m, ...(m.aa ? { score: compositeScore(m.aa) } : {}) })));
         if (Date.now() - cache.fetched <= ttl) return false;
       }
-} catch {  }
+    } catch { }
     const entries = await getOrBackEntries({ fetchImpl: opts.fetchImpl, cachePath: path.join(dir, "or-back.json") });
     if (!entries?.length) return false;
     const models = consolidateOpenRouterModels(JSON.stringify({ data: entries }));

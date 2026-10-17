@@ -135,7 +135,7 @@ try {
   renameSync(tmp, target);
 } catch (e) {
   const { rmSync: rmTmp } = await import("node:fs");
-  try { rmTmp(tmp, { force: true }); } catch {}
+  try { rmTmp(tmp, { force: true }); } catch { }
   throw e;
 }
 console.log(`repacked: ${(before / 1024).toFixed(2)} KB -> ${(statSync(target).size / 1024).toFixed(2)} KB (${src.length} entries)`);

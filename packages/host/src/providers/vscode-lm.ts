@@ -1,5 +1,6 @@
 import type { ChatMessage } from "../protocol/protocol.js";
 import type { ToolSpec } from "./transport.js";
+import { parseImageDataUrl } from "../util/images.js";
 import { toApiToolName } from "./transport.js";
 export type VscodeLmRole = "user" | "assistant";
 export interface VscodeLmToolCall {
@@ -24,15 +25,12 @@ export interface VscodeLmMessage {
 }
 export const VSCODE_LM_JUSTIFICATION =
   "Arc uses the selected VS Code language model to answer your coding request.";
-const DATA_URL_IMAGE_RE = /^data:(image\/[a-zA-Z0-9.+-]+);base64,([A-Za-z0-9+/=\s]+)$/;
 export function imagesOf(message: ChatMessage): VscodeLmImage[] {
   const out: VscodeLmImage[] = [];
   for (const img of message.images ?? []) {
-    const url = img?.image_url?.url;
-    if (typeof url !== "string") continue;
-    const match = url.match(DATA_URL_IMAGE_RE);
-    if (!match) continue;
-    out.push({ mimeType: match[1].toLowerCase(), base64: match[2].replace(/\s+/g, "") });
+    const parsed = parseImageDataUrl(img?.image_url?.url ?? "");
+    if (!parsed) continue;
+    out.push({ mimeType: parsed.mime.toLowerCase(), base64: parsed.base64 });
   }
   return out;
 }

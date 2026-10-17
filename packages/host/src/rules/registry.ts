@@ -2,6 +2,7 @@ import * as fs from "node:fs/promises";
 import * as fsSync from "node:fs";
 import * as path from "node:path";
 import { getArcDir, getLocalWorkspaceArcDir, getWorkspaceArcDir } from "../arc-dir.js";
+import { splitFrontmatter, parseFlatFrontmatter } from "../util/frontmatter.js";
 import type { RuleEntry } from "./types.js";
 export interface RuleDiff {
   added: string[];
@@ -39,7 +40,7 @@ export class RuleRegistry {
         const raw = await fs.readFile(path.join(this.workspaceRoot, file), "utf-8");
         const parsed = parseRule(name, raw, "workspace");
         if (parsed) this.rules.set(`cross-tool:${name}`, parsed);
-} catch {  }
+      } catch { }
     }
   }
   private async loadFromDir(baseDir: string, scope: "workspace" | "global"): Promise<void> {
@@ -52,7 +53,7 @@ export class RuleRegistry {
         const raw = await fs.readFile(path.join(rulesDir, entry), "utf-8");
         const parsed = parseRule(entry.replace(/\.md$/, ""), raw, scope);
         if (parsed) this.rules.set(parsed.name, parsed);
-      } catch {}
+      } catch { }
     }
   }
   get(name: string): RuleEntry | undefined { return this.rules.get(name); }
@@ -97,8 +98,7 @@ export class RuleRegistry {
         if (!isLocal) fsSync.mkdirSync(dir, { recursive: true });
         const w = fsSync.watch(dir, { recursive: true }, () => schedule());
         this.watchers.push(w);
-      } catch {
-      }
+      } catch { }
     }
     return () => this.stopWatching();
   }
@@ -136,24 +136,9 @@ function parseRule(name: string, raw: string, scope: "workspace" | "global"): Ru
   };
 }
 function extractYaml(raw: string): Record<string, unknown> {
-  const lines = raw.split(/\r?\n/);
-  if (lines[0]?.trim() !== "---") return {};
-  let end = -1;
-  for (let i = 1; i < lines.length; i++) { if (lines[i].trim() === "---") { end = i; break; } }
-  if (end === -1) return {};
-  const result: Record<string, unknown> = {};
-  for (const line of lines.slice(1, end)) {
-    const idx = line.indexOf(":");
-    if (idx === -1) continue;
-    result[line.slice(0, idx).trim()] = line.slice(idx + 1).trim();
-  }
-  return result;
+  return parseFlatFrontmatter(splitFrontmatter(raw).front);
 }
 function bodyAfterYaml(raw: string): string {
-  const lines = raw.split(/\r?\n/);
-  if (lines[0]?.trim() !== "---") return raw;
-  let end = -1;
-  for (let i = 1; i < lines.length; i++) { if (lines[i].trim() === "---") { end = i; break; } }
-  return end === -1 ? raw : lines.slice(end + 1).join("\n").trim();
+  return splitFrontmatter(raw).body;
 }
 export type { RuleEntry } from "./types.js";

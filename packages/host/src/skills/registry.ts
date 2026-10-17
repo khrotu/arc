@@ -45,7 +45,7 @@ export class SkillRegistry {
               hostWarn(`[arc] skill '${meta.name}' does not match skills-lock.json pin; skipping. Re-pin to trust the new version.`);
               continue;
             }
-          } catch {}
+          } catch { }
         }
         this.skills.set(meta.name, meta);
       } catch {

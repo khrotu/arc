@@ -87,7 +87,7 @@ export default function ArcChat({ client, monoLogo, prideLogo, monoLogoText, pri
       osc.connect(gain).connect(ctx.destination);
       osc.start();
       osc.stop(ctx.currentTime + dur);
-} catch {  }
+    } catch { }
   }, [client]);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [showSidebarList, setShowSidebarList] = useState(false);
@@ -108,6 +108,8 @@ export default function ArcChat({ client, monoLogo, prideLogo, monoLogoText, pri
   const [hasEverSent, setHasEverSent] = useState(false);
   const [lastTurnError, setLastTurnError] = useState<{ message: string; code?: string } | null>(null);
   const [errorExpanded, setErrorExpanded] = useState(false);
+  const [turnStopped, setTurnStopped] = useState(false);
+  const stopRequestedRef = useRef(false);
   const [renaming, setRenaming] = useState<{ id: string; value: string } | null>(null);
   const [showSettings, setShowSettings] = useState(false);
   const [showUpdate, setShowUpdate] = useState<{ version: string; url: string } | null>(null);
@@ -137,8 +139,7 @@ export default function ArcChat({ client, monoLogo, prideLogo, monoLogoText, pri
       const s = client.getViewState();
       const m = (s as Record<string, unknown>)[resolvedDiffsStoreKey];
       if (m && typeof m === "object" && !Array.isArray(m)) return m as Record<string, Record<string, "accepted" | "rejected">>;
-    } catch {
-    }
+    } catch { }
     return {};
   };
   useEffect(() => {
@@ -150,8 +151,7 @@ export default function ArcChat({ client, monoLogo, prideLogo, monoLogoText, pri
       if (Object.keys(resolvedDiffs).length) next[id] = resolvedDiffs;
       else delete next[id];
       client.setViewState({ [resolvedDiffsStoreKey]: next });
-    } catch {
-    }
+    } catch { }
   }, [resolvedDiffs, activeId, client]);
   const [chatLoading, setChatLoading] = useState(false);
   const [renderWindow, setRenderWindow] = useState(DEFAULT_RENDER_WINDOW);
@@ -223,6 +223,9 @@ export default function ArcChat({ client, monoLogo, prideLogo, monoLogoText, pri
           setMessages([]);
           setStreaming(null);
           setLastTurnError(null);
+          setTurnStopped(false);
+          setErrorExpanded(false);
+          stopRequestedRef.current = false;
           setPendingAttachment(null);
           setPolishing(false);
           setPolishPending(null);
@@ -313,8 +316,24 @@ export default function ArcChat({ client, monoLogo, prideLogo, monoLogoText, pri
         case "session/turnStart":
           stopSeqRef.current++;
           if (e.sessionId && sessionIdRef.current !== e.sessionId) sessionIdRef.current = e.sessionId;
-          setStreaming({ id: "pending", text: "" }); setShowOnboarding(false); setLastTurnError(null); break;
-        case "session/turnEnd": stopSeqRef.current++; setStopping(false); if (attentionRef.current.completion) playAttention("done"); cancelStreamFlush(); setStreaming(null); break;
+          stopRequestedRef.current = false;
+          setStreaming({ id: "pending", text: "" }); setShowOnboarding(false); setLastTurnError(null); setTurnStopped(false); setErrorExpanded(false); break;
+        case "session/turnEnd": {
+          stopSeqRef.current++;
+          setStopping(false);
+          if (attentionRef.current.completion) playAttention("done");
+          cancelStreamFlush();
+          setStreaming(null);
+          const wasStopRequested = stopRequestedRef.current;
+          stopRequestedRef.current = false;
+          const turnErr = (e as { ok?: boolean; error?: string }).error;
+          const turnOk = (e as { ok?: boolean }).ok;
+          if (wasStopRequested && turnOk !== false && !turnErr) {
+            setTurnStopped(true);
+            setErrorExpanded(false);
+          }
+          break;
+        }
         case "session/clarification": setClarification({ id: String(e.id ?? ""), question: String(e.question ?? ""), options: Array.isArray(e.options) ? e.options.map((o: unknown) => String(o)) : [] }); break;
         case "suggestions/list":
           setSuggestions((e as { items: { kind: string; id: string; label: string; detail?: string; tokens: number }[] }).items ?? []);
@@ -396,6 +415,7 @@ export default function ArcChat({ client, monoLogo, prideLogo, monoLogoText, pri
         case "error":
           if (attentionRef.current.error) playAttention("error");
           setLastTurnError({ message: e.message, code: e.code });
+          setTurnStopped(false);
           setErrorExpanded(false);
           break;
       }
@@ -425,6 +445,7 @@ export default function ArcChat({ client, monoLogo, prideLogo, monoLogoText, pri
     const el = transcriptRef.current;
     if (el && atBottomRef.current) el.scrollTop = el.scrollHeight;
   }, [steps, streaming, clarification, messages]);
+  const [stopping, setStopping] = useState(false);
   const send = (text: string, attachments?: { uri: string; preview?: string }[], images?: string[], modelId?: string, autoRouted?: boolean) => {
     if (streaming || stopping) {
       setQueuedMessage({ text, mode: "queued", attachments, images, modelId, autoRouted });
@@ -440,6 +461,9 @@ export default function ArcChat({ client, monoLogo, prideLogo, monoLogoText, pri
     setShowOnboarding(false);
     setHasEverSent(true);
     setLastTurnError(null);
+    setTurnStopped(false);
+    setErrorExpanded(false);
+    stopRequestedRef.current = false;
     setPendingAttachment(null);
     const localId = `local-${Date.now()}-${Math.floor(Math.random() * 0xffffffff).toString(16)}`;
     pendingLocal.current.push(localId);
@@ -453,6 +477,9 @@ export default function ArcChat({ client, monoLogo, prideLogo, monoLogoText, pri
     setShowOnboarding(false);
     setHasEverSent(true);
     setLastTurnError(null);
+    setTurnStopped(false);
+    setErrorExpanded(false);
+    stopRequestedRef.current = false;
     setPendingAttachment(null);
     setRouting(true);
     client.send({ type: "chat/route", text, attachments, images });
@@ -481,14 +508,21 @@ export default function ArcChat({ client, monoLogo, prideLogo, monoLogoText, pri
     setPolishing(true);
     client.send({ type: "chat/polish", text });
   };
-  const [stopping, setStopping] = useState(false);
   const stop = () => {
     const seq = ++stopSeqRef.current;
     setStopping(true);
+    stopRequestedRef.current = true;
     client.send({ type: "chat/stop" });
     window.setTimeout(() => {
       if (stopSeqRef.current === seq) setStopping(false);
     }, 5000);
+  };
+  const continueTurn = () => {
+    setTurnStopped(false);
+    setLastTurnError(null);
+    setErrorExpanded(false);
+    stopRequestedRef.current = false;
+    client.send({ type: "chat/continue" });
   };
   const guide = (text: string) => client.send({ type: "chat/guidance", text });
   const cancelQueue = () => setQueuedMessage(null);
@@ -965,192 +999,212 @@ export default function ArcChat({ client, monoLogo, prideLogo, monoLogoText, pri
         </div>
       ) : (
         <>
-      <header className="arc-topbar">
-        {variant === "fullscreen" && (
-          <button className="arc-iconbtn" title={sidebarCollapsed ? "Show chat list" : "Hide chat list"} onClick={() => setSidebarCollapsed((c) => !c)}>
-            {sidebarCollapsed ? <PanelLeft size={14} /> : <PanelLeftClose size={14} />}
-          </button>
-        )}
-        {variant === "sidebar" && (
-          <>
-            <button className="arc-iconbtn" title="Back to chat list" onClick={() => setShowSidebarList(true)}>
-              <ArrowLeft size={15} />
-            </button>
-            <span className="arc-topbar-title" title={activeTitle}>{activeTitle}</span>
-          </>
-        )}
-        <span className="arc-topbar-spacer" />
-        <span className="arc-ctx-group" onMouseEnter={() => setCtxTipOpen(true)} onMouseLeave={() => setCtxTipOpen(false)}>
-          <span className="arc-ctx-pct">{pct.toFixed(0)}%</span>
-          <span className="arc-ctx-dot">·</span>
-          <span className="arc-topbar-cost">${costShort}</span>
-          {ctxTipOpen && (
-            <div className="arc-ctx-tooltip" role="status">
-              <div className="arc-ctx-tip-row arc-ctx-tip-head">
-                <span>Context</span>
-                <span>{fmtTok(ctxStats?.tokens)} / {fmtTok(ctxStats?.window)} ({pct.toFixed(1)}%)</span>
-              </div>
-              <div className="arc-ctx-tip-row"><span>Cache hit</span><span>{fmtTok(hitTokens)} tok · {fmtMoney(ctxStats?.cacheReadCost)}</span></div>
-              <div className="arc-ctx-tip-row"><span>Cache miss</span><span>{fmtTok(missTokens)} tok · {fmtMoney(missCost)}</span></div>
-              <div className="arc-ctx-tip-row"><span>Output</span><span>{fmtTok(ctxStats?.completionTokens)} tok · {fmtMoney(ctxStats?.costOut)}</span></div>
-              <div className="arc-ctx-tip-row"><span>Input total</span><span>{fmtMoney(ctxStats?.costIn)}</span></div>
-              <div className="arc-ctx-tip-row arc-ctx-tip-total"><span>Total</span><span>{fmtMoney(chatCost)}</span></div>
-              <div className="arc-ctx-tip-row"><span>Cache hit rate</span><span>{(hitRate * 100).toFixed(1)}%</span></div>
-            </div>
-          )}
-        </span>
-        <span className="arc-topbar-sep" />
-        <button className="arc-iconbtn" title="Compress context" onClick={compact} disabled={!!streaming}>
-          <FoldVertical size={15} />
-        </button>
-        <div className="arc-autoapprove-wrap">
-          <button className={`arc-iconbtn arc-aam-btn arc-aam-${autoApproveMode}`} title={`Auto-approve: ${AUTO_APPROVE_LABELS[autoApproveMode]}`} onClick={() => setAutoApproveMenuOpen((o) => !o)} aria-expanded={autoApproveMenuOpen} aria-haspopup="menu">
-            {autoApproveMode === "all" ? <ShieldCheck size={15} /> : autoApproveMode === "safe" ? <ShieldHalf size={15} /> : autoApproveMode === "allowlist" ? <ListChecks size={15} /> : <ShieldOff size={15} />}
-          </button>
-          {autoApproveMenuOpen && (
-            <>
-              <div style={{ position: "fixed", inset: 0, zIndex: 55 }} onClick={() => setAutoApproveMenuOpen(false)} />
-              <div className="arc-approval-menu arc-autoapprove-menu" role="menu">
-                <button role="menuitem" className={autoApproveMode === "off" ? "is-current" : ""} onClick={() => { setAutoApprove("off"); setAutoApproveMenuOpen(false); }}>Always ask</button>
-                <button role="menuitem" className={autoApproveMode === "safe" ? "is-current" : ""} onClick={() => { setAutoApprove("safe"); setAutoApproveMenuOpen(false); }}>Safelist</button>
-                <button role="menuitem" className={autoApproveMode === "allowlist" ? "is-current" : ""} onClick={() => { setAutoApprove("allowlist"); setAutoApproveMenuOpen(false); }}>Allowlist</button>
-                <button role="menuitem" className={autoApproveMode === "all" ? "is-current" : ""} onClick={() => { setAutoApprove("all"); setAutoApproveMenuOpen(false); }}>Hail mary (everything)</button>
-              </div>
-            </>
-          )}
-        </div>
-        {variant === "fullscreen" && (
-          <button className="arc-iconbtn" title="Settings" onClick={openSettings}>
-            <Settings size={15} />
-          </button>
-        )}
-      </header>
-      <div className={`arc-body arc-body-${variant}`}>
-        {variant === "fullscreen" && !sidebarCollapsed && (
-          <ChatList
-            chats={chats}
-            activeId={activeId}
-            onSelect={switchChat}
-            onNew={newChat}
-            onSearch={() => setShowSearch(true)}
-            onRename={(id) => setRenaming({ id, value: chats.find((x) => x.id === id)?.title ?? "" })}
-            onDelete={deleteChat}
-            renaming={renaming}
-            setRenaming={setRenaming}
-            onCommitRename={(id, value) => { renameChat(id, value); setRenaming(null); }}
-            todos={latestTodos as any}
-          />
-        )}
-        <main className="arc-main">
-          {handoff && (
-            <FadeSlideIn className="arc-handoff-sep">
-              <span className="arc-handoff-sep-label">{handoff.to}</span>
-            </FadeSlideIn>
-          )}
-          <div className="arc-transcript" ref={transcriptRef} onScroll={onTranscriptScroll} onClick={onTranscriptClick}>
-            {chatLoading && (
-              <div className="arc-streaming" aria-live="polite" role="status">
-                <span className="arc-working"><RippleSpinner /> Loading messages...</span>
-              </div>
+          <header className="arc-topbar">
+            {variant === "fullscreen" && (
+              <button className="arc-iconbtn" title={sidebarCollapsed ? "Show chat list" : "Hide chat list"} onClick={() => setSidebarCollapsed((c) => !c)}>
+                {sidebarCollapsed ? <PanelLeft size={14} /> : <PanelLeftClose size={14} />}
+              </button>
             )}
-            {showOnboarding && isEmpty && !chatLoading && (
-              <Onboarding logoUri={logoUri} monoLogo={monoLogo} hasModels={models.length > 0} onOpenSettings={openSettings} />
-            )}
-            {timelineNodes}
-            {lastTurnError && !streaming && (
-              <div className={`arc-transcript-error ${errorExpanded ? "is-expanded" : ""}`} role="status">
-                <div className="arc-transcript-error-body">{lastTurnError.message}</div>
-                <button
-                  className="arc-transcript-error-toggle"
-                  onClick={() => setErrorExpanded((v) => !v)}
-                  aria-expanded={errorExpanded}
-                >
-                  {errorExpanded ? "Show less" : "Expand"}
+            {variant === "sidebar" && (
+              <>
+                <button className="arc-iconbtn" title="Back to chat list" onClick={() => setShowSidebarList(true)}>
+                  <ArrowLeft size={15} />
                 </button>
-              </div>
+                <span className="arc-topbar-title" title={activeTitle}>{activeTitle}</span>
+              </>
             )}
-            {(() => {
-              const lastStep = steps.length ? steps[steps.length - 1] : undefined;
-              const toolPhase = !!lastStep && (lastStep.type === "thought" || (lastStep.type === "tool" && lastStep.pending));
-              const showWorking = streaming && (!streaming.text || toolPhase);
-              return showWorking ? (
-                <div className="arc-streaming" aria-live="polite">
-                  <span className="arc-working">
-                    {waiting ? <RippleSpinner /> : <WaveSpinner />}
-                    {waiting ? "Waiting..." : "Working..."}
-                  </span>
+            <span className="arc-topbar-spacer" />
+            <span className="arc-ctx-group" onMouseEnter={() => setCtxTipOpen(true)} onMouseLeave={() => setCtxTipOpen(false)}>
+              <span className="arc-ctx-pct">{pct.toFixed(0)}%</span>
+              <span className="arc-ctx-dot">·</span>
+              <span className="arc-topbar-cost">${costShort}</span>
+              {ctxTipOpen && (
+                <div className="arc-ctx-tooltip" role="status">
+                  <div className="arc-ctx-tip-row arc-ctx-tip-head">
+                    <span>Context</span>
+                    <span>{fmtTok(ctxStats?.tokens)} / {fmtTok(ctxStats?.window)} ({pct.toFixed(1)}%)</span>
+                  </div>
+                  <div className="arc-ctx-tip-row"><span>Cache hit</span><span>{fmtTok(hitTokens)} tok · {fmtMoney(ctxStats?.cacheReadCost)}</span></div>
+                  <div className="arc-ctx-tip-row"><span>Cache miss</span><span>{fmtTok(missTokens)} tok · {fmtMoney(missCost)}</span></div>
+                  <div className="arc-ctx-tip-row"><span>Output</span><span>{fmtTok(ctxStats?.completionTokens)} tok · {fmtMoney(ctxStats?.costOut)}</span></div>
+                  <div className="arc-ctx-tip-row"><span>Input total</span><span>{fmtMoney(ctxStats?.costIn)}</span></div>
+                  <div className="arc-ctx-tip-row arc-ctx-tip-total"><span>Total</span><span>{fmtMoney(chatCost)}</span></div>
+                  <div className="arc-ctx-tip-row"><span>Cache hit rate</span><span>{(hitRate * 100).toFixed(1)}%</span></div>
                 </div>
-              ) : null;
-            })()}
+              )}
+            </span>
+            <span className="arc-topbar-sep" />
+            <button className="arc-iconbtn" title="Compress context" onClick={compact} disabled={!!streaming}>
+              <FoldVertical size={15} />
+            </button>
+            <div className="arc-autoapprove-wrap">
+              <button className={`arc-iconbtn arc-aam-btn arc-aam-${autoApproveMode}`} title={`Auto-approve: ${AUTO_APPROVE_LABELS[autoApproveMode]}`} onClick={() => setAutoApproveMenuOpen((o) => !o)} aria-expanded={autoApproveMenuOpen} aria-haspopup="menu">
+                {autoApproveMode === "all" ? <ShieldCheck size={15} /> : autoApproveMode === "safe" ? <ShieldHalf size={15} /> : autoApproveMode === "allowlist" ? <ListChecks size={15} /> : <ShieldOff size={15} />}
+              </button>
+              {autoApproveMenuOpen && (
+                <>
+                  <div style={{ position: "fixed", inset: 0, zIndex: 55 }} onClick={() => setAutoApproveMenuOpen(false)} />
+                  <div className="arc-approval-menu arc-autoapprove-menu" role="menu">
+                    <button role="menuitem" className={autoApproveMode === "off" ? "is-current" : ""} onClick={() => { setAutoApprove("off"); setAutoApproveMenuOpen(false); }}>Always ask</button>
+                    <button role="menuitem" className={autoApproveMode === "safe" ? "is-current" : ""} onClick={() => { setAutoApprove("safe"); setAutoApproveMenuOpen(false); }}>Safelist</button>
+                    <button role="menuitem" className={autoApproveMode === "allowlist" ? "is-current" : ""} onClick={() => { setAutoApprove("allowlist"); setAutoApproveMenuOpen(false); }}>Allowlist</button>
+                    <button role="menuitem" className={autoApproveMode === "all" ? "is-current" : ""} onClick={() => { setAutoApprove("all"); setAutoApproveMenuOpen(false); }}>Hail mary (everything)</button>
+                  </div>
+                </>
+              )}
+            </div>
+            {variant === "fullscreen" && (
+              <button className="arc-iconbtn" title="Settings" onClick={openSettings}>
+                <Settings size={15} />
+              </button>
+            )}
+          </header>
+          <div className={`arc-body arc-body-${variant}`}>
+            {variant === "fullscreen" && !sidebarCollapsed && (
+              <ChatList
+                chats={chats}
+                activeId={activeId}
+                onSelect={switchChat}
+                onNew={newChat}
+                onSearch={() => setShowSearch(true)}
+                onRename={(id) => setRenaming({ id, value: chats.find((x) => x.id === id)?.title ?? "" })}
+                onDelete={deleteChat}
+                renaming={renaming}
+                setRenaming={setRenaming}
+                onCommitRename={(id, value) => { renameChat(id, value); setRenaming(null); }}
+                todos={latestTodos as any}
+              />
+            )}
+            <main className="arc-main">
+              {handoff && (
+                <FadeSlideIn className="arc-handoff-sep">
+                  <span className="arc-handoff-sep-label">{handoff.to}</span>
+                </FadeSlideIn>
+              )}
+              <div className="arc-transcript" ref={transcriptRef} onScroll={onTranscriptScroll} onClick={onTranscriptClick}>
+                {chatLoading && (
+                  <div className="arc-streaming" aria-live="polite" role="status">
+                    <span className="arc-working"><RippleSpinner /> Loading messages...</span>
+                  </div>
+                )}
+                {showOnboarding && isEmpty && !chatLoading && (
+                  <Onboarding logoUri={logoUri} monoLogo={monoLogo} hasModels={models.length > 0} onOpenSettings={openSettings} />
+                )}
+                {timelineNodes}
+                {lastTurnError && !streaming && (
+                  <div className={`arc-transcript-error ${errorExpanded ? "is-expanded" : ""}`} role="status">
+                    <div className="arc-transcript-error-body">{lastTurnError.message}</div>
+                    <div className="arc-transcript-error-actions">
+                      <button
+                        className="arc-transcript-error-toggle"
+                        onClick={continueTurn}
+                      >
+                        Continue
+                      </button>
+                      <button
+                        className="arc-transcript-error-toggle"
+                        onClick={() => setErrorExpanded((v) => !v)}
+                        aria-expanded={errorExpanded}
+                      >
+                        {errorExpanded ? "Show less" : "Expand"}
+                      </button>
+                    </div>
+                  </div>
+                )}
+                {!lastTurnError && turnStopped && !streaming && (
+                  <div className="arc-stopped-hint" role="status">
+                    <span className="arc-stopped-hint-dot" />
+                    <span className="arc-stopped-hint-text">Stopped</span>
+                    <button
+                      className="arc-transcript-error-toggle"
+                      onClick={continueTurn}
+                    >
+                      Continue
+                    </button>
+                  </div>
+                )}
+                {(() => {
+                  const lastStep = steps.length ? steps[steps.length - 1] : undefined;
+                  const toolPhase = !!lastStep && (lastStep.type === "thought" || (lastStep.type === "tool" && lastStep.pending));
+                  const showWorking = streaming && (!streaming.text || toolPhase);
+                  return showWorking ? (
+                    <div className="arc-streaming" aria-live="polite">
+                      <span className="arc-working">
+                        {waiting ? <RippleSpinner /> : <WaveSpinner />}
+                        {waiting ? "Waiting..." : "Working..."}
+                      </span>
+                    </div>
+                  ) : null;
+                })()}
+              </div>
+              <footer className="arc-footer">
+                <Composer
+                  key={activeId}
+                  onSend={handleSend}
+                  onStop={stop}
+                  onGuidance={guide}
+                  streaming={!!streaming}
+                  pendingAttachment={pendingAttachment}
+                  queued={queuedMessage ? { text: queuedMessage.text, mode: queuedMessage.mode, attachmentCount: (queuedMessage.attachments?.length ?? 0) + (queuedMessage.images?.length ?? 0), attachmentNames: [...(queuedMessage.attachments?.map((a) => a.preview ?? a.uri) ?? [])] } : null}
+                  onCancelQueue={cancelQueue}
+                  onRevertQueue={revertQueue}
+                  onUpdateQueue={updateQueueText}
+                  onQueueModeChange={setQueueMode}
+                  prefillText={prefillText}
+                  prefillSeq={prefillSeq}
+                  prefillAttachments={revertAttachments}
+                  prefillImages={revertImages}
+                  todos={variant === "sidebar" && todosVisible ? (latestTodos as TodoItemUI[] | null) : null}
+                  todosOpen={todosOpen}
+                  onToggleTodos={() => setTodosOpen((o) => !o)}
+                  polishing={polishing}
+                  polishPending={polishPending}
+                  onRejectPolished={() => setPolishPending(null)}
+                  polishLevel={polishLevel}
+                  onPolish={polish}
+                  autoMode={currentModel === AUTO_MODEL_ID}
+                  routing={routing}
+                  routePending={routePending ? { modelLabel: routePending.modelLabel, confidence: routePending.confidence } : null}
+                  onAcceptRouted={acceptRouted}
+                  onRejectRouted={rejectRouted}
+                  approval={approval ? { description: approval.description, queueCount: approvalQueue.length } : null}
+                  approvalMenuOpen={approvalMenuOpen}
+                  onToggleApprovalMenu={() => setApprovalMenuOpen((o) => !o)}
+                  onRespondApproval={(allowed, rememberCommand, rememberPrefix) => { setApprovalMenuOpen(false); respondApproval(allowed, rememberCommand, rememberPrefix); }}
+                  approvalCommand={approval ? getApprovalCommand(approval.description) : undefined}
+                  approvalPrefix={approval ? getApprovalPrefix(approval.description) : undefined}
+                  clarification={clarification ? { question: clarification.question, options: clarification.options } : null}
+                  onAnswerClarification={(answer) => { if (clarification) client.send({ type: "chat/answerClarification", id: clarification.id, answer }); setClarification(null); }}
+                  onDismissClarification={() => { if (clarification) client.send({ type: "chat/answerClarification", id: clarification.id, answer: "" }); setClarification(null); }}
+                  suggestions={suggestions.length ? suggestions : null}
+                  suggestionsOpen={suggestionsOpen}
+                  onToggleSuggestions={() => setSuggestionsOpen((o) => !o)}
+                  diffs={pendingDiffs}
+                  onResolveDiff={handleResolveDiff}
+                  onResolveAllDiffs={(action) => {
+                    for (const d of pendingDiffs) handleResolveDiff(d.filePath, action);
+                  }}
+                  onUnloadSuggestion={(kind, id) => client.send({ type: "suggestions/unload", kind, id })}
+                  onDismissSuggestion={(kind, id) => {
+                    setSuggestions((prev) => prev.filter((s) => !(s.kind === kind && s.id === id)));
+                    client.send({ type: "suggestions/dismiss", kind, id });
+                  }}
+                  onOpenFile={openFile}
+                  placeholder={currentModel === AUTO_MODEL_ID ? "Ask anything" : (currentModelLabel ? `Ask ${currentModelLabel}` : undefined)}
+                  variant={variant}
+                  models={models}
+                  currentModelId={currentModel}
+                  onSelectModel={selectModel}
+                  modes={modes}
+                  currentMode={currentMode}
+                  onSelectMode={selectMode}
+                  effort={reasoningEffort}
+                  onSelectEffort={selectEffort}
+                />
+              </footer>
+            </main>
           </div>
-          <footer className="arc-footer">
-            <Composer
-              key={activeId}
-              onSend={handleSend}
-              onStop={stop}
-              onGuidance={guide}
-              streaming={!!streaming}
-              pendingAttachment={pendingAttachment}
-              queued={queuedMessage ? { text: queuedMessage.text, mode: queuedMessage.mode, attachmentCount: (queuedMessage.attachments?.length ?? 0) + (queuedMessage.images?.length ?? 0), attachmentNames: [...(queuedMessage.attachments?.map((a) => a.preview ?? a.uri) ?? [])] } : null}
-              onCancelQueue={cancelQueue}
-              onRevertQueue={revertQueue}
-              onUpdateQueue={updateQueueText}
-              onQueueModeChange={setQueueMode}
-              prefillText={prefillText}
-              prefillSeq={prefillSeq}
-              prefillAttachments={revertAttachments}
-              prefillImages={revertImages}
-              todos={variant === "sidebar" && todosVisible ? (latestTodos as TodoItemUI[] | null) : null}
-              todosOpen={todosOpen}
-              onToggleTodos={() => setTodosOpen((o) => !o)}
-              polishing={polishing}
-              polishPending={polishPending}
-              onRejectPolished={() => setPolishPending(null)}
-              polishLevel={polishLevel}
-              onPolish={polish}
-              autoMode={currentModel === AUTO_MODEL_ID}
-              routing={routing}
-              routePending={routePending ? { modelLabel: routePending.modelLabel, domain: routePending.domain, confidence: routePending.confidence } : null}
-              onAcceptRouted={acceptRouted}
-              onRejectRouted={rejectRouted}
-              approval={approval ? { description: approval.description, queueCount: approvalQueue.length } : null}
-              approvalMenuOpen={approvalMenuOpen}
-              onToggleApprovalMenu={() => setApprovalMenuOpen((o) => !o)}
-              onRespondApproval={(allowed, rememberCommand, rememberPrefix) => { setApprovalMenuOpen(false); respondApproval(allowed, rememberCommand, rememberPrefix); }}
-              approvalCommand={approval ? getApprovalCommand(approval.description) : undefined}
-              approvalPrefix={approval ? getApprovalPrefix(approval.description) : undefined}
-              clarification={clarification ? { question: clarification.question, options: clarification.options } : null}
-              onAnswerClarification={(answer) => { if (clarification) client.send({ type: "chat/answerClarification", id: clarification.id, answer }); setClarification(null); }}
-              onDismissClarification={() => { if (clarification) client.send({ type: "chat/answerClarification", id: clarification.id, answer: "" }); setClarification(null); }}
-              suggestions={suggestions.length ? suggestions : null}
-              suggestionsOpen={suggestionsOpen}
-              onToggleSuggestions={() => setSuggestionsOpen((o) => !o)}
-              diffs={pendingDiffs}
-              onResolveDiff={handleResolveDiff}
-              onResolveAllDiffs={(action) => {
-                for (const d of pendingDiffs) handleResolveDiff(d.filePath, action);
-              }}
-              onUnloadSuggestion={(kind, id) => client.send({ type: "suggestions/unload", kind, id })}
-              onDismissSuggestion={(kind, id) => {
-                setSuggestions((prev) => prev.filter((s) => !(s.kind === kind && s.id === id)));
-                client.send({ type: "suggestions/dismiss", kind, id });
-              }}
-              onOpenFile={openFile}
-              placeholder={currentModel === AUTO_MODEL_ID ? "Ask anything" : (currentModelLabel ? `Ask ${currentModelLabel}` : undefined)}
-              variant={variant}
-              models={models}
-              currentModelId={currentModel}
-              onSelectModel={selectModel}
-              modes={modes}
-              currentMode={currentMode}
-              onSelectMode={selectMode}
-              effort={reasoningEffort}
-              onSelectEffort={selectEffort}
-            />
-          </footer>
-        </main>
-      </div>
-      </> )}
+        </> )}
       {showSearch && (
         <Suspense fallback={null}>
           <ConversationSearch
@@ -1228,9 +1282,9 @@ function UserBubbleText({ content, edited, expanded, onToggle }: { content: stri
     <div className={`arc-bubble-text is-collapsible${expanded ? "" : " is-collapsed"}`}>{content}{edited && (
       <span className="arc-msg-edited" title="Edited after sending"> (edited)</span>
     )}
-      <button className="arc-bubble-expand" aria-expanded={expanded} title={expanded ? "Collapse message" : "Expand message"} aria-label={expanded ? "Collapse message" : "Expand message"} onClick={onToggle}>
-        <ChevronDown size={13} className={expanded ? "is-open" : ""} />
-      </button>
+    <button className="arc-bubble-expand" aria-expanded={expanded} title={expanded ? "Collapse message" : "Expand message"} aria-label={expanded ? "Collapse message" : "Expand message"} onClick={onToggle}>
+      <ChevronDown size={13} className={expanded ? "is-open" : ""} />
+    </button>
     </div>
   );
 }

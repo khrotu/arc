@@ -1,12 +1,15 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { createContext, useContext, useEffect, useMemo, useRef, useState } from "react";
+import type { Ref } from "react";
 import { Plus, Trash2, Plug, X, Check, Info, Play, RefreshCw, CircleDot, AlertTriangle, Pencil, ChevronDown, ChevronRight } from "./icons";
-import { Expand, RotateArrow } from "./anim";
 import { ImportSection } from "./ImportSection";
 import { DeleteDataSection } from "./DeleteDataSection";
 import { ExperimentalSection } from "./ExperimentalSection";
+import { Section, Toggle, slugifySectionTitle } from "./primitives";
 import type { RpcClient, HostEvent } from "../rpc";
 import type { ModelCatalogEntry, ModelDescriptor, ModelTier, ProviderKind, ProviderSummary } from "@arc/host/protocol";
 import { UI_FONT_OPTIONS, MONO_FONT_OPTIONS, applyFonts } from "../fonts";
+import { useConfig, asEnum, asBoolean, asBooleanDefaultTrue, asNumber, asString } from "../hooks/useConfig";
+export const SettingsNavContext = createContext<{ slug: string; nonce: number } | null>(null);
 type ProviderSpec = { kind: ProviderKind; label: string; tags: string[]; defaultBaseUrl?: string };
 type ToolSpec = { name: string; category: string; description: string };
 type Props = {
@@ -42,62 +45,107 @@ const TABS: { value: Tab; label: string }[] = [
 ];
 export default function SettingsModal({ client, onClose, models, providers, monoLogoText, version, providerCatalog, toolCatalog, onUseChat, serverStates, setServerStates }: Props) {
   const [tab, setTab] = useState<Tab>("models");
+  const [settingsQuery, setSettingsQuery] = useState("");
+  const [navTarget, setNavTarget] = useState<{ slug: string; nonce: number } | null>(null);
+  const navNonceRef = useRef(0);
+  const modalBodyRef = useRef<HTMLElement | null>(null);
   const logoTextUri = monoLogoText;
+  const searchResults = useMemo(() => {
+    const q = settingsQuery.trim();
+    if (!q) return null;
+    return searchSettings(q, models, providers, toolCatalog);
+  }, [settingsQuery, models, providers, toolCatalog]);
+  const searching = settingsQuery.trim().length > 0;
+  const goToResult = (r: { tab: Tab; title: string }) => {
+    const slug = slugifySectionTitle(r.title);
+    setTab(r.tab);
+    setSettingsQuery("");
+    navNonceRef.current += 1;
+    setNavTarget({ slug, nonce: navNonceRef.current });
+  };
+  useEffect(() => {
+    if (!navTarget) return;
+    const t = setTimeout(() => {
+      const root = modalBodyRef.current;
+      if (!root) return;
+      const el = root.querySelector(`[data-section-slug="${navTarget.slug}"]`) as HTMLElement | null;
+      if (el) {
+        el.scrollIntoView({ behavior: "smooth", block: "start" });
+        el.classList.remove("arc-section-flash");
+        void el.offsetWidth;
+        el.classList.add("arc-section-flash");
+        setTimeout(() => el.classList.remove("arc-section-flash"), 1600);
+      }
+    }, 80);
+    return () => clearTimeout(t);
+  }, [navTarget, tab]);
   return (
     <div className="arc-modal-overlay" onClick={onClose}>
       <div className="arc-modal" onClick={(e) => e.stopPropagation()}>
         <header className="arc-modal-head">
           <nav className="arc-settings-tabs">
             {TABS.map((t) => (
-              <button key={t.value} className={`arc-tab ${tab === t.value ? "is-active" : ""}`} onClick={() => setTab(t.value)}>
+              <button key={t.value} className={`arc-tab ${tab === t.value ? "is-active" : ""}`} onClick={() => { setTab(t.value); setNavTarget(null); }}>
                 <span>{t.label}</span>
               </button>
             ))}
           </nav>
-          <button className="arc-iconbtn" onClick={onClose} title="Close"><X size={16} /></button>
-        </header>
-        <main className="arc-modal-body">
-          <div className="arc-settings-inner" key={tab}>
-            {tab === "models" && <ModelsTab client={client} providers={providers} models={models} providerCatalog={providerCatalog} onSwitchTab={setTab} />}
-            {tab === "providers" && <ProvidersTab client={client} providers={providers} models={models} providerCatalog={providerCatalog} serverStates={serverStates} setServerStates={setServerStates} />}
-            {tab === "agent" && <AgentTab client={client} models={models} />}
-            {tab === "tools" && <ToolsTab client={client} toolCatalog={toolCatalog} onUseChat={onUseChat} />}
-            {tab === "workspace" && <WorkspaceTab client={client} models={models} />}
-            {tab === "about" && <AboutSection logoTextUri={logoTextUri} version={version} client={client} />}
+          <div className="arc-settings-search">
+            <input
+              className="arc-input arc-input-sm arc-settings-search-input"
+              placeholder="Search settings..."
+              value={settingsQuery}
+              onChange={(e) => setSettingsQuery(e.target.value)}
+              onKeyDown={(e) => { e.stopPropagation(); if (e.key === "Escape") setSettingsQuery(""); }}
+              aria-label="Search settings"
+            />
+            {settingsQuery && (
+              <button className="arc-iconbtn arc-settings-search-clear" onClick={() => setSettingsQuery("")} title="Clear search"><X size={12} /></button>
+            )}
           </div>
+          <button className="arc-iconbtn arc-modal-close" onClick={onClose} title="Close" style={{ marginLeft: 0 }}><X size={16} /></button>
+        </header>
+        <main className="arc-modal-body" ref={modalBodyRef as Ref<HTMLElement>}>
+          {searching ? (
+            <div className="arc-settings-inner">
+              {searchResults && searchResults.length > 0 ? (
+                <ul className="arc-rows arc-settings-results">
+                  {searchResults.map((r) => {
+                    const tabLabel = TABS.find((t) => t.value === r.tab)?.label ?? r.tab;
+                    return (
+                      <li key={`${r.tab}:${r.title}`} className="arc-row">
+                        <button
+                          className="arc-settings-result"
+                          onClick={() => goToResult(r)}
+                          title={`Go to ${r.title} in ${tabLabel}`}
+                        >
+                          <span className="arc-row-label">{r.title}</span>
+                          <span className="arc-row-meta arc-settings-result-tab">{tabLabel}</span>
+                          <span className="arc-settings-result-snippet">{r.snippet}</span>
+                        </button>
+                      </li>
+                    );
+                  })}
+                </ul>
+              ) : (
+                <p className="arc-empty">No settings match &ldquo;{settingsQuery.trim()}&rdquo;.</p>
+              )}
+            </div>
+          ) : (
+            <SettingsNavContext.Provider value={navTarget}>
+              <div className="arc-settings-inner" key={`${tab}:${navTarget?.nonce ?? 0}`}>
+                {tab === "models" && <ModelsTab client={client} providers={providers} models={models} providerCatalog={providerCatalog} onSwitchTab={setTab} />}
+                {tab === "providers" && <ProvidersTab client={client} providers={providers} models={models} providerCatalog={providerCatalog} serverStates={serverStates} setServerStates={setServerStates} />}
+                {tab === "agent" && <AgentTab client={client} models={models} />}
+                {tab === "tools" && <ToolsTab client={client} toolCatalog={toolCatalog} onUseChat={onUseChat} />}
+                {tab === "workspace" && <WorkspaceTab client={client} models={models} providers={providers} />}
+                {tab === "about" && <AboutSection logoTextUri={logoTextUri} version={version} client={client} />}
+              </div>
+            </SettingsNavContext.Provider>
+          )}
         </main>
       </div>
     </div>
-  );
-}
-function Section({ title, description, action, titleExtra, children, collapsible, nested }: { title: string; description?: string; action?: React.ReactNode; titleExtra?: React.ReactNode; children: React.ReactNode; collapsible?: boolean; nested?: boolean }) {
-  const [open, setOpen] = useState(true);
-  if (!collapsible) {
-    return (
-      <section className="arc-section">
-        <div className="arc-section-head">
-          <div>
-            <h2>{title}{titleExtra}</h2>
-            {description && <p className="arc-section-desc">{description}</p>}
-          </div>
-          {action}
-        </div>
-        {children}
-      </section>
-    );
-  }
-  return (
-    <section className={`arc-section${nested ? " arc-section-nested" : ""}`}>
-      <div className="arc-section-head">
-        <button className="arc-cat-toggle" onClick={() => setOpen(!open)} aria-expanded={open} title={open ? "Collapse" : "Expand"}><RotateArrow open={open} size={12} /></button>
-        <div>
-          <h2>{title}{titleExtra}</h2>
-          {description && <p className="arc-section-desc">{description}</p>}
-        </div>
-        {action}
-      </div>
-      <Expand open={open} style={{ paddingLeft: 32 }}>{children}</Expand>
-    </section>
   );
 }
 function TierDot({ tier }: { tier: ModelTier }) {
@@ -605,39 +653,39 @@ function ModelsTab({ client, providers, models, providerCatalog, onSwitchTab }: 
                 <button className="arc-iconbtn" onClick={() => client.send({ type: "model/remove", modelId: m.id })} title="Remove model"><Trash2 size={14} /></button>
               </div>
               {ovrOpen.has(`base:${m.id}`) && (
-              <div className="arc-row-sub" key={`edit-${m.id}`}>
-                <label className="arc-field arc-field-check" title="Accepts image input">
-                  <span className="arc-field-label">Modality</span>
-                  <label className="arc-check">
-                    <ModelMultimodalCheckbox modelId={m.id} client={client} />
-                    <span style={{ fontSize: 12 }}>multimodal</span>
+                <div className="arc-row-sub" key={`edit-${m.id}`}>
+                  <label className="arc-field arc-field-check" title="Accepts image input">
+                    <span className="arc-field-label">Modality</span>
+                    <label className="arc-check">
+                      <ModelMultimodalCheckbox modelId={m.id} client={client} />
+                      <span style={{ fontSize: 12 }}>multimodal</span>
+                    </label>
                   </label>
-                </label>
-                <label className="arc-field">
-                  <span className="arc-field-label">Context window</span>
-                  <input className="arc-input arc-input-sm" type="number" placeholder="auto" defaultValue={m.contextWindow || ""} onBlur={(e) => { const v = Number(e.target.value); if (v && v !== m.contextWindow) { client.send({ type: "model/remove", modelId: m.id }); client.send({ type: "model/add", model: { ...m, contextWindow: v } }); } }} onKeyDown={stopKbd} />
-                </label>
-                <label className="arc-field">
-                  <span className="arc-field-label">Max output</span>
-                  <input className="arc-input arc-input-sm" type="number" placeholder="auto" defaultValue={m.maxOutputTokens ?? ""} onBlur={(e) => { const v = Number(e.target.value) || undefined; if (v !== (m.maxOutputTokens ?? undefined)) { client.send({ type: "model/remove", modelId: m.id }); client.send({ type: "model/add", model: { ...m, maxOutputTokens: v } }); } }} onKeyDown={stopKbd} />
-                </label>
-                <label className="arc-field">
-                  <span className="arc-field-label">$ / 1M in</span>
-                  <input className="arc-input arc-input-sm" type="number" step="0.0001" placeholder="0" defaultValue={m.costPer1mIn ?? ""} onBlur={(e) => { const v = Number(e.target.value); if (v !== m.costPer1mIn) { client.send({ type: "model/remove", modelId: m.id }); client.send({ type: "model/add", model: { ...m, costPer1mIn: v } }); } }} onKeyDown={stopKbd} />
-                </label>
-                <label className="arc-field">
-                  <span className="arc-field-label">$ / 1M out</span>
-                  <input className="arc-input arc-input-sm" type="number" step="0.0001" placeholder="0" defaultValue={m.costPer1mOut ?? ""} onBlur={(e) => { const v = Number(e.target.value); if (v !== m.costPer1mOut) { client.send({ type: "model/remove", modelId: m.id }); client.send({ type: "model/add", model: { ...m, costPer1mOut: v } }); } }} onKeyDown={stopKbd} />
-                </label>
-                <label className="arc-field" title={T_CACHE_R}>
-                  <span className="arc-field-label">$ / 1M cache hit</span>
-                  <input className="arc-input arc-input-sm" type="number" step="0.00001" placeholder="= in" defaultValue={m.costPer1mCacheRead ?? ""} onBlur={(e) => { const v = e.target.value === "" ? undefined : Number(e.target.value); if (v !== m.costPer1mCacheRead) { client.send({ type: "model/remove", modelId: m.id }); client.send({ type: "model/add", model: { ...m, costPer1mCacheRead: v } }); } }} onKeyDown={stopKbd} />
-                </label>
-                <label className="arc-field" title={T_CACHE_W}>
-                  <span className="arc-field-label">$ / 1M cache write</span>
-                  <input className="arc-input arc-input-sm" type="number" step="0.00001" placeholder="= in" defaultValue={m.costPer1mCacheWrite ?? ""} onBlur={(e) => { const v = e.target.value === "" ? undefined : Number(e.target.value); if (v !== m.costPer1mCacheWrite) { client.send({ type: "model/remove", modelId: m.id }); client.send({ type: "model/add", model: { ...m, costPer1mCacheWrite: v } }); } }} onKeyDown={stopKbd} />
-                </label>
-              </div>
+                  <label className="arc-field">
+                    <span className="arc-field-label">Context window</span>
+                    <input className="arc-input arc-input-sm" type="number" placeholder="auto" defaultValue={m.contextWindow || ""} onBlur={(e) => { const v = Number(e.target.value); if (v && v !== m.contextWindow) { client.send({ type: "model/remove", modelId: m.id }); client.send({ type: "model/add", model: { ...m, contextWindow: v } }); } }} onKeyDown={stopKbd} />
+                  </label>
+                  <label className="arc-field">
+                    <span className="arc-field-label">Max output</span>
+                    <input className="arc-input arc-input-sm" type="number" placeholder="auto" defaultValue={m.maxOutputTokens ?? ""} onBlur={(e) => { const v = Number(e.target.value) || undefined; if (v !== (m.maxOutputTokens ?? undefined)) { client.send({ type: "model/remove", modelId: m.id }); client.send({ type: "model/add", model: { ...m, maxOutputTokens: v } }); } }} onKeyDown={stopKbd} />
+                  </label>
+                  <label className="arc-field">
+                    <span className="arc-field-label">$ / 1M in</span>
+                    <input className="arc-input arc-input-sm" type="number" step="0.0001" placeholder="0" defaultValue={m.costPer1mIn ?? ""} onBlur={(e) => { const v = Number(e.target.value); if (v !== m.costPer1mIn) { client.send({ type: "model/remove", modelId: m.id }); client.send({ type: "model/add", model: { ...m, costPer1mIn: v } }); } }} onKeyDown={stopKbd} />
+                  </label>
+                  <label className="arc-field">
+                    <span className="arc-field-label">$ / 1M out</span>
+                    <input className="arc-input arc-input-sm" type="number" step="0.0001" placeholder="0" defaultValue={m.costPer1mOut ?? ""} onBlur={(e) => { const v = Number(e.target.value); if (v !== m.costPer1mOut) { client.send({ type: "model/remove", modelId: m.id }); client.send({ type: "model/add", model: { ...m, costPer1mOut: v } }); } }} onKeyDown={stopKbd} />
+                  </label>
+                  <label className="arc-field" title={T_CACHE_R}>
+                    <span className="arc-field-label">$ / 1M cache hit</span>
+                    <input className="arc-input arc-input-sm" type="number" step="0.00001" placeholder="= in" defaultValue={m.costPer1mCacheRead ?? ""} onBlur={(e) => { const v = e.target.value === "" ? undefined : Number(e.target.value); if (v !== m.costPer1mCacheRead) { client.send({ type: "model/remove", modelId: m.id }); client.send({ type: "model/add", model: { ...m, costPer1mCacheRead: v } }); } }} onKeyDown={stopKbd} />
+                  </label>
+                  <label className="arc-field" title={T_CACHE_W}>
+                    <span className="arc-field-label">$ / 1M cache write</span>
+                    <input className="arc-input arc-input-sm" type="number" step="0.00001" placeholder="= in" defaultValue={m.costPer1mCacheWrite ?? ""} onBlur={(e) => { const v = e.target.value === "" ? undefined : Number(e.target.value); if (v !== m.costPer1mCacheWrite) { client.send({ type: "model/remove", modelId: m.id }); client.send({ type: "model/add", model: { ...m, costPer1mCacheWrite: v } }); } }} onKeyDown={stopKbd} />
+                  </label>
+                </div>
               )}
               <ul className="arc-binds">
                 {m.providers.map((p) => {
@@ -957,15 +1005,31 @@ function McpServersSection({ client, servers }: { client: RpcClient; servers: { 
   const [command, setCommand] = useState("npx -y @modelcontextprotocol/server-fetch");
   const [url, setUrl] = useState("https://example.com/mcp");
   const [auth, setAuth] = useState(false);
+  const [apiKey, setApiKey] = useState("");
+  const [envText, setEnvText] = useState("");
+  const parseEnv = (text: string): Record<string, string> | undefined => {
+    const env: Record<string, string> = {};
+    for (const line of text.split(/\r?\n/)) {
+      const trimmed = line.trim();
+      if (!trimmed || trimmed.startsWith("#")) continue;
+      const eq = trimmed.indexOf("=");
+      if (eq <= 0) continue;
+      const key = trimmed.slice(0, eq).trim();
+      const value = trimmed.slice(eq + 1).trim();
+      if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(key) && value) env[key] = value;
+    }
+    return Object.keys(env).length ? env : undefined;
+  };
   const add = () => {
     if (!name.trim()) return;
     if (transportType === "stdio") {
       const parts = command.trim().split(/\s+/);
-      client.send({ type: "mcp/addServer", name, transport: { type: "stdio", command: parts[0], args: parts.slice(1) } });
+      client.send({ type: "mcp/addServer", name, transport: { type: "stdio", command: parts[0], args: parts.slice(1), ...(parseEnv(envText) ? { env: parseEnv(envText)! } : {}) } });
     } else {
-      client.send({ type: "mcp/addServer", name, transport: { type: transportType, url, ...(auth ? { auth: "oauth" as const } : {}) } });
+      const key = apiKey.trim();
+      client.send({ type: "mcp/addServer", name, transport: { type: transportType, url, ...(key ? { headers: { Authorization: `Bearer ${key}` } } : {}), ...(auth ? { auth: "oauth" as const } : {}) } });
     }
-    setName(""); setAuth(false); setAdding(false);
+    setName(""); setAuth(false); setApiKey(""); setEnvText(""); setAdding(false);
   };
   const toggle = (serverName: string, enabled: boolean) => {
     client.send({ type: "mcp/toggleServer", name: serverName, enabled });
@@ -994,65 +1058,69 @@ function McpServersSection({ client, servers }: { client: RpcClient; servers: { 
     if (showDebug && logRef.current) logRef.current.scrollTop = logRef.current.scrollHeight;
   }, [logText, showDebug]);
   return (
-      <Section collapsible nested title="Configured servers" description="MCP servers expose tools to the agent." action={!adding && <button className="arc-btn" onClick={() => setAdding(true)}><Plus size={14} /> Add server</button>}>
-        {adding && (
-          <div className="arc-form">
-            <div className="arc-form-row">
-              <input className="arc-input" placeholder="server name" value={name} autoFocus onChange={(e) => setName(e.target.value)} />
-              <select className="arc-input" value={transportType} onChange={(e) => setTransportType(e.target.value as "stdio" | "http" | "sse")}>
-                <option value="stdio">stdio</option>
-                <option value="http">http</option>
-                <option value="sse">sse</option>
-              </select>
-            </div>
-            {transportType === "stdio" ? (
-              <input className="arc-input" placeholder="command + args" value={command} onChange={(e) => setCommand(e.target.value)} />
-            ) : (
-              <>
-                <input className="arc-input" placeholder="https://..." value={url} onChange={(e) => setUrl(e.target.value)} />
-                <label className="arc-check" style={{ fontSize: 12 }}>
-                  <input type="checkbox" checked={auth} onChange={(e) => setAuth(e.target.checked)} />
-                  <span>OAuth authorization (sign in via browser)</span>
-                </label>
-              </>
-            )}
-            <div className="arc-form-actions">
-              <button className="arc-btn" onClick={add}><Check size={14} /> Save</button>
-              <button className="arc-btn-ghost" onClick={() => setAdding(false)}>Cancel</button>
-            </div>
+    <Section collapsible nested title="Configured servers" description="MCP servers expose tools to the agent." action={!adding && <button className="arc-btn" onClick={() => setAdding(true)}><Plus size={14} /> Add server</button>}>
+      {adding && (
+        <div className="arc-form">
+          <div className="arc-form-row">
+            <input className="arc-input" placeholder="server name" value={name} autoFocus onChange={(e) => setName(e.target.value)} />
+            <select className="arc-input" value={transportType} onChange={(e) => setTransportType(e.target.value as "stdio" | "http" | "sse")}>
+              <option value="stdio">stdio</option>
+              <option value="http">http</option>
+              <option value="sse">sse</option>
+            </select>
           </div>
-        )}
-        {servers.length === 0 && !adding && <p className="arc-empty">No servers configured.</p>}
-        <ul className="arc-rows">
-          {servers.map((s) => (
-            <li key={s.name} className="arc-row">
-              <div className="arc-row-main">
-                <Plug size={14} className="arc-row-icon" />
-                <span className="arc-row-label">{s.name}</span>
-                <span className="arc-row-meta">{s.transport} · {s.toolCount} tool{s.toolCount === 1 ? "" : "s"}</span>
-                <span style={{ display: "inline-flex", alignItems: "center", gap: 3 }} title={s.status}>
-                  {s.enabled ? (s.toolCount > 0 ? <CircleDot size={12} style={{ color: "var(--arc-ok)" }} /> : <RefreshCw size={11} style={{ color: "var(--vscode-descriptionForeground)", opacity: 0.6, animation: "arc-spin 1.4s linear infinite" }} />) : <AlertTriangle size={12} style={{ color: "var(--arc-err)" }} />}
-                  <span style={{ fontSize: 10, color: "var(--vscode-descriptionForeground)" }}>{s.enabled ? (s.toolCount > 0 ? "OK" : s.status) : "OFF"}</span>
-                </span>
-                <span className="arc-spacer" />
-                <button className="arc-chip" style={{ padding: "2px 8px", fontSize: 11 }} onClick={() => testCall(s.name)} disabled={!s.enabled || testing === s.name}><Play size={11} /> Test</button>
-                {s.transport !== "stdio" && <button className="arc-chip" style={{ padding: "2px 8px", fontSize: 11 }} onClick={() => authenticate(s.name)} disabled={!s.enabled}>Authenticate</button>}
-                <Toggle checked={s.enabled} onChange={(enabled) => toggle(s.name, enabled)} />
-                <button className="arc-iconbtn" onClick={() => client.send({ type: "mcp/removeServer", name: s.name })} title="Remove"><Trash2 size={14} /></button>
-              </div>
-              {testing === s.name && <p className="arc-empty">Testing {s.name}...</p>}
-              {testResults[s.name] && <div className="arc-mcp-test-output">{testResults[s.name]}</div>}
-            </li>
-          ))}
-        </ul>
-        <div style={{ marginTop: 8, display: "flex", gap: 8, alignItems: "center" }}>
-          <button className="arc-chip" onClick={() => setShowDebug(!showDebug)} style={{ padding: "3px 8px", fontSize: 11 }}>
-            {showDebug ? "Hide" : "Show"} traffic
-          </button>
-          {showDebug && <button className="arc-iconbtn" onClick={() => setLogText("")} title="Clear"><RefreshCw size={12} /></button>}
+          {transportType === "stdio" ? (
+            <>
+              <input className="arc-input" placeholder="command + args" value={command} onChange={(e) => setCommand(e.target.value)} />
+              <textarea className="arc-input" placeholder="env vars, one KEY=value per line (optional)" value={envText} onChange={(e) => setEnvText(e.target.value)} rows={2} style={{ resize: "vertical" }} />
+            </>
+          ) : (
+            <>
+              <input className="arc-input" placeholder="https://..." value={url} onChange={(e) => setUrl(e.target.value)} />
+              <input className="arc-input" type="password" placeholder="API key (optional)" value={apiKey} onChange={(e) => setApiKey(e.target.value)} />
+              <label className="arc-check" style={{ fontSize: 12 }}>
+                <input type="checkbox" checked={auth} onChange={(e) => setAuth(e.target.checked)} />
+                <span>OAuth authorization (sign in via browser)</span>
+              </label>
+            </>
+          )}
+          <div className="arc-form-actions">
+            <button className="arc-btn" onClick={add}><Check size={14} /> Save</button>
+            <button className="arc-btn-ghost" onClick={() => setAdding(false)}>Cancel</button>
+          </div>
         </div>
-        {showDebug && <pre className="arc-mcp-test-output" ref={logRef}>{logText || "No traffic yet. Monitoring..."}</pre>}
-      </Section>
+      )}
+      {servers.length === 0 && !adding && <p className="arc-empty">No servers configured.</p>}
+      <ul className="arc-rows">
+        {servers.map((s) => (
+          <li key={s.name} className="arc-row">
+            <div className="arc-row-main">
+              <Plug size={14} className="arc-row-icon" />
+              <span className="arc-row-label">{s.name}</span>
+              <span className="arc-row-meta">{s.transport} · {s.toolCount} tool{s.toolCount === 1 ? "" : "s"}</span>
+              <span style={{ display: "inline-flex", alignItems: "center", gap: 3 }} title={s.status}>
+                {s.enabled ? (s.toolCount > 0 ? <CircleDot size={12} style={{ color: "var(--arc-ok)" }} /> : <RefreshCw size={11} style={{ color: "var(--vscode-descriptionForeground)", opacity: 0.6, animation: "arc-spin 1.4s linear infinite" }} />) : <AlertTriangle size={12} style={{ color: "var(--arc-err)" }} />}
+                <span style={{ fontSize: 10, color: "var(--vscode-descriptionForeground)" }}>{s.enabled ? (s.toolCount > 0 ? "OK" : s.status) : "OFF"}</span>
+              </span>
+              <span className="arc-spacer" />
+              <button className="arc-chip" style={{ padding: "2px 8px", fontSize: 11 }} onClick={() => testCall(s.name)} disabled={!s.enabled || testing === s.name}><Play size={11} /> Test</button>
+              {s.transport !== "stdio" && <button className="arc-chip" style={{ padding: "2px 8px", fontSize: 11 }} onClick={() => authenticate(s.name)} disabled={!s.enabled}>Authenticate</button>}
+              <Toggle checked={s.enabled} onChange={(enabled) => toggle(s.name, enabled)} />
+              <button className="arc-iconbtn" onClick={() => client.send({ type: "mcp/removeServer", name: s.name })} title="Remove"><Trash2 size={14} /></button>
+            </div>
+            {testing === s.name && <p className="arc-empty">Testing {s.name}...</p>}
+            {testResults[s.name] && <div className="arc-mcp-test-output">{testResults[s.name]}</div>}
+          </li>
+        ))}
+      </ul>
+      <div style={{ marginTop: 8, display: "flex", gap: 8, alignItems: "center" }}>
+        <button className="arc-chip" onClick={() => setShowDebug(!showDebug)} style={{ padding: "3px 8px", fontSize: 11 }}>
+          {showDebug ? "Hide" : "Show"} traffic
+        </button>
+        {showDebug && <button className="arc-iconbtn" onClick={() => setLogText("")} title="Clear"><RefreshCw size={12} /></button>}
+      </div>
+      {showDebug && <pre className="arc-mcp-test-output" ref={logRef}>{logText || "No traffic yet. Monitoring..."}</pre>}
+    </Section>
   );
 }
 function McpMarketplace({ client, existingServers }: { client: RpcClient; existingServers: { name: string }[] }) {
@@ -1138,270 +1206,299 @@ function McpMarketplace({ client, existingServers }: { client: RpcClient; existi
   );
 }
 function VerificationSection({ client }: { client: RpcClient }) {
-  const [verifyMode, setVerifyMode] = useState<"none" | "default" | "custom">("default");
-  const [verifyMaxRetries, setVerifyMaxRetries] = useState(3);
-  useEffect(() => {
-    void client.request("arc.verify.mode").then((v) => setVerifyMode(v === "none" || v === "custom" ? v : "default"));
-    void client.request("arc.verify.customMaxRetries").then((v) => setVerifyMaxRetries(typeof v === "number" ? v : 3));
-  }, [client]);
+  const [verifyMode, setVerifyMode] = useConfig(client, "arc.verify.mode", "default" as "none" | "default" | "custom", asEnum(["none", "default", "custom"] as const, "default"));
+  const [verifyMaxRetries, setVerifyMaxRetries, commitVerifyMaxRetries] = useConfig(client, "arc.verify.customMaxRetries", 3, asNumber(3), true);
   return (
-      <Section collapsible title="Verification" description="Runs centralized ~/.arc workspace verification commands after edits and feeds failures back to the agent.">
-        <ul className="arc-rows">
+    <Section collapsible title="Verification" description="Runs centralized ~/.arc workspace verification commands after edits and feeds failures back to the agent.">
+      <ul className="arc-rows">
+        <li className="arc-row"><div className="arc-row-main">
+          <span className="arc-row-label">Retry strategy</span>
+          <span className="arc-row-meta">how many times to retry after a failed verification</span>
+          <span className="arc-spacer" />
+          <select className="arc-input arc-input-sm" value={verifyMode} onChange={(e) => setVerifyMode(e.target.value as typeof verifyMode)}>
+            <option value="none">off</option>
+            <option value="default">default</option>
+            <option value="custom">custom...</option>
+          </select>
+        </div></li>
+        {verifyMode === "custom" && (
           <li className="arc-row"><div className="arc-row-main">
-            <span className="arc-row-label">Retry strategy</span>
-            <span className="arc-row-meta">how many times to retry after a failed verification</span>
+            <span className="arc-row-label">Max retries</span>
             <span className="arc-spacer" />
-            <select className="arc-input arc-input-sm" value={verifyMode} onChange={(e) => { const v = e.target.value as typeof verifyMode; setVerifyMode(v); client.send({ type: SET, key: "arc.verify.mode", value: v }); }}>
-              <option value="none">off</option>
-              <option value="default">default</option>
-              <option value="custom">custom...</option>
-            </select>
+            <input className="arc-input arc-input-sm" type="number" min={0} step={1} value={verifyMaxRetries} onChange={(e) => setVerifyMaxRetries(Number(e.target.value))} onBlur={() => commitVerifyMaxRetries()} />
           </div></li>
-          {verifyMode === "custom" && (
-            <li className="arc-row"><div className="arc-row-main">
-              <span className="arc-row-label">Max retries</span>
-              <span className="arc-spacer" />
-              <input className="arc-input arc-input-sm" type="number" min={0} step={1} value={verifyMaxRetries} onChange={(e) => setVerifyMaxRetries(Number(e.target.value))} onBlur={() => client.send({ type: SET, key: "arc.verify.customMaxRetries", value: verifyMaxRetries })} />
-            </div></li>
-          )}
-        </ul>
-      </Section>
+        )}
+      </ul>
+    </Section>
   );
 }
 function CompactionSection({ client }: { client: RpcClient }) {
-  const [compactionStrategy, setCompactionStrategy] = useState<"model-aware" | "fixed">("model-aware");
-  const [safetyMargin, setSafetyMargin] = useState(0.15);
-  const [fixedAtPct, setFixedAtPct] = useState(75);
-  useEffect(() => {
-    void client.request("arc.compaction.strategy").then((v) => setCompactionStrategy((v as typeof compactionStrategy) ?? "model-aware"));
-    void client.request("arc.compaction.safetyMargin").then((v) => setSafetyMargin(typeof v === "number" ? v : 0.15));
-    void client.request("arc.compaction.fixedAtPct").then((v) => setFixedAtPct(typeof v === "number" ? v : 75));
-  }, [client]);
+  const [compactionStrategy, setCompactionStrategy] = useConfig(client, "arc.compaction.strategy", "model-aware" as "model-aware" | "fixed", asEnum(["model-aware", "fixed"] as const, "model-aware"));
+  const [safetyMargin, setSafetyMargin, commitSafetyMargin] = useConfig(client, "arc.compaction.safetyMargin", 0.15, asNumber(0.15), true);
+  const [fixedAtPct, setFixedAtPct, commitFixedAtPct] = useConfig(client, "arc.compaction.fixedAtPct", 75, asNumber(75), true);
   return (
-      <Section collapsible title="Compaction" description="Controls when and how conversation context is summarized.">
-        <ul className="arc-rows">
-          <li className="arc-row"><div className="arc-row-main">
-            <span className="arc-row-label">Strategy</span>
-            {compactionStrategy === "model-aware" && (
-              <span className="arc-info-icon" title="Learns from recent turns: reserves headroom for the model's average thinking + response length plus the safety margin below, and may compact at the cost-optimal point once pricing is known, but never before half the usable window (see the context tooltip). Falls back to a fixed output reserve when few turns have been observed.">
-                <Info size={13} />
-              </span>
-            )}
-            <span className="arc-spacer" />
-            <select className="arc-input arc-input-sm" value={compactionStrategy} onChange={(e) => { const v = e.target.value as typeof compactionStrategy; setCompactionStrategy(v); client.send({ type: SET, key: "arc.compaction.strategy", value: v }); }}>
-              <option value="model-aware">model-aware</option>
-              <option value="fixed">fixed</option>
-            </select>
-          </div></li>
-          {compactionStrategy === "fixed" && (
-            <li className="arc-row"><div className="arc-row-main">
-              <span className="arc-row-label">Compact at</span>
-              <span className="arc-row-meta">% of context window</span>
-              <span className="arc-spacer" />
-              <input className="arc-input arc-input-sm" type="number" min={1} max={100} step={5} value={fixedAtPct} onChange={(e) => setFixedAtPct(Number(e.target.value))} onBlur={() => client.send({ type: SET, key: "arc.compaction.fixedAtPct", value: Math.min(100, Math.max(1, fixedAtPct || 75)) })} style={{ width: 72 }} />
-            </div></li>
-          )}
+    <Section collapsible title="Compaction" description="Controls when and how conversation context is summarized.">
+      <ul className="arc-rows">
+        <li className="arc-row"><div className="arc-row-main">
+          <span className="arc-row-label">Strategy</span>
           {compactionStrategy === "model-aware" && (
-            <li className="arc-row"><div className="arc-row-main">
-              <span className="arc-row-label">Safety margin</span>
-              <span className="arc-row-meta">extra headroom below the learned output reserve</span>
-              <span className="arc-spacer" />
-              <input className="arc-input arc-input-sm" type="number" min={0} max={0.5} step={0.05} value={safetyMargin} onChange={(e) => setSafetyMargin(Number(e.target.value))} onBlur={() => client.send({ type: SET, key: "arc.compaction.safetyMargin", value: safetyMargin })} />
-            </div></li>
+            <span className="arc-info-icon" title="Learns from recent turns: reserves headroom for the model's average thinking + response length plus the safety margin below, and may compact at the cost-optimal point once pricing is known, but never before half the usable window (see the context tooltip). Falls back to a fixed output reserve when few turns have been observed.">
+              <Info size={13} />
+            </span>
           )}
-        </ul>
-      </Section>
+          <span className="arc-spacer" />
+          <select className="arc-input arc-input-sm" value={compactionStrategy} onChange={(e) => setCompactionStrategy(e.target.value as typeof compactionStrategy)}>
+            <option value="model-aware">model-aware</option>
+            <option value="fixed">fixed</option>
+          </select>
+        </div></li>
+        {compactionStrategy === "fixed" && (
+          <li className="arc-row"><div className="arc-row-main">
+            <span className="arc-row-label">Compact at</span>
+            <span className="arc-row-meta">% of context window</span>
+            <span className="arc-spacer" />
+            <input className="arc-input arc-input-sm" type="number" min={1} max={100} step={5} value={fixedAtPct} onChange={(e) => setFixedAtPct(Number(e.target.value))} onBlur={() => commitFixedAtPct(Math.min(100, Math.max(1, fixedAtPct || 75)))} style={{ width: 72 }} />
+          </div></li>
+        )}
+        {compactionStrategy === "model-aware" && (
+          <li className="arc-row"><div className="arc-row-main">
+            <span className="arc-row-label">Safety margin</span>
+            <span className="arc-row-meta">extra headroom below the learned output reserve</span>
+            <span className="arc-spacer" />
+            <input className="arc-input arc-input-sm" type="number" min={0} max={0.5} step={0.05} value={safetyMargin} onChange={(e) => setSafetyMargin(Number(e.target.value))} onBlur={() => commitSafetyMargin()} />
+          </div></li>
+        )}
+      </ul>
+    </Section>
   );
 }
 function ReasoningSection({ client }: { client: RpcClient }) {
-  const [reasoningEffort, setReasoningEffort] = useState<"none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max">("high");
-  useEffect(() => {
-    void client.request("arc.reasoning.effort").then((v) => {
-      const known = ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
-      setReasoningEffort(known.includes(String(v)) ? v as typeof reasoningEffort : "high");
-    });
-  }, [client]);
+  const [reasoningEffort, setReasoningEffort] = useConfig(client, "arc.reasoning.effort", "high" as "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max", asEnum(["none", "minimal", "low", "medium", "high", "xhigh", "max"] as const, "high"));
   return (
-      <Section collapsible title="Reasoning" description="How much the model reasons before responding on new chats.">
-        <ul className="arc-rows">
-          <li className="arc-row"><div className="arc-row-main">
-            <span className="arc-row-label">Default effort</span>
-            <span className="arc-row-meta">reasoning budget for new conversations</span>
-            <span className="arc-spacer" />
-            <select className="arc-input arc-input-sm" value={reasoningEffort} onChange={(e) => { const v = e.target.value as typeof reasoningEffort; setReasoningEffort(v); client.send({ type: SET, key: "arc.reasoning.effort", value: v }); }}>
-              <option value="none">none</option>
-              <option value="minimal">minimal</option>
-              <option value="low">low</option>
-              <option value="medium">medium</option>
-              <option value="high">high</option>
-              <option value="xhigh">xhigh</option>
-              <option value="max">max</option>
-            </select>
-          </div></li>
-        </ul>
-      </Section>
+    <Section collapsible title="Reasoning" description="How much the model reasons before responding on new chats.">
+      <ul className="arc-rows">
+        <li className="arc-row"><div className="arc-row-main">
+          <span className="arc-row-label">Default effort</span>
+          <span className="arc-row-meta">reasoning budget for new conversations</span>
+          <span className="arc-spacer" />
+          <select className="arc-input arc-input-sm" value={reasoningEffort} onChange={(e) => setReasoningEffort(e.target.value as typeof reasoningEffort)}>
+            <option value="none">none</option>
+            <option value="minimal">minimal</option>
+            <option value="low">low</option>
+            <option value="medium">medium</option>
+            <option value="high">high</option>
+            <option value="xhigh">xhigh</option>
+            <option value="max">max</option>
+          </select>
+        </div></li>
+      </ul>
+    </Section>
   );
 }
 function ComposerSection({ client }: { client: RpcClient }) {
-  const [polishLevel, setPolishLevel] = useState<"off" | "basic" | "polish">("off");
-  const [routerQuality, setRouterQuality] = useState<"balanced" | "economy" | "power">("balanced");
-  const [autoRoute, setAutoRoute] = useState(false);
-  useEffect(() => {
-    void client.request("arc.promptPolish").then((v) => setPolishLevel(v === "basic" || v === "polish" ? v : "off"));
-    void client.request("arc.router.quality").then((v) => {
-      const known = ["balanced", "economy", "power"];
-      setRouterQuality(known.includes(String(v)) ? v as typeof routerQuality : "balanced");
-    });
-    void client.request("arc.router.autoRoute").then((v) => setAutoRoute(v === true));
-  }, [client]);
+  const [polishLevel, setPolishLevel] = useConfig(client, "arc.promptPolish", "off" as "off" | "basic" | "polish", asEnum(["off", "basic", "polish"] as const, "off"));
   return (
-      <Section collapsible title="Composer" description="Prompt handling before sending.">
-        <ul className="arc-rows">
+    <Section collapsible title="Composer" description="Prompt handling before sending.">
+      <ul className="arc-rows">
+        <li className="arc-row"><div className="arc-row-main">
+          <span className="arc-row-label">Prompt polish</span>
+          <span className="arc-row-meta">rewrite prompts before sending</span>
+          <span className="arc-spacer" />
+          <select className="arc-input arc-input-sm" value={polishLevel} onChange={(e) => setPolishLevel(e.target.value as typeof polishLevel)}>
+            <option value="off">off</option>
+            <option value="basic">basic</option>
+            <option value="polish">polish</option>
+          </select>
+        </div></li>
+      </ul>
+    </Section>
+  );
+}
+function AutoModeSection({ client, providers }: { client: RpcClient; providers: ProviderSummary[] }) {
+  const [routerQuality, setRouterQuality] = useConfig(client, "arc.router.quality", "balanced" as "balanced" | "economy" | "power", asEnum(["balanced", "economy", "power"] as const, "balanced"));
+  const [autoRoute, setAutoRoute] = useConfig(client, "arc.router.autoRoute", false, asBoolean);
+  const [routerProvider, setRouterProvider] = useConfig(client, "arc.router.provider", "builtin" as "builtin" | "openrouter", (v) => (v === "openrouter" ? "openrouter" : "builtin"));
+  const [decisionsModel, setDecisionsModel] = useConfig(client, "arc.router.decisionsModel", "", (v) => (typeof v === "string" ? v : ""));
+  const [decisionsModels, setDecisionsModels] = useState<{ id: string; name: string }[]>([]);
+  const [loadingModels, setLoadingModels] = useState(false);
+  const [modelsError, setModelsError] = useState("");
+  const openRouterReady = providers.some((p) => p.enabled && p.hasApiKey && (p.kind === "openrouter" || (p.baseUrl ?? "").toLowerCase().includes("openrouter.ai")));
+  useEffect(() => {
+    const off = client.on((e: HostEvent) => {
+      if ((e as { type: string }).type === "router/decisionsModels") {
+        const msg = e as unknown as { models: { id: string; name: string }[]; error?: string };
+        setDecisionsModels(msg.models ?? []);
+        setModelsError(msg.error ?? "");
+        setLoadingModels(false);
+      }
+    });
+    return off;
+  }, [client]);
+  useEffect(() => {
+    if (routerProvider === "openrouter" && openRouterReady) {
+      setLoadingModels(true);
+      setModelsError("");
+      client.send({ type: "router/decisionsRefresh" });
+    }
+  }, [client, routerProvider, openRouterReady]);
+  const knownModel = decisionsModel === "" || decisionsModels.some((m) => m.id === decisionsModel);
+  return (
+    <Section collapsible title="Auto mode" description="How Auto mode picks a model for each prompt.">
+      <ul className="arc-rows">
+        <li className="arc-row"><div className="arc-row-main">
+          <span className="arc-row-label">Routing quality</span>
+          <span className="arc-row-meta">model strength vs cost for Auto mode</span>
+          <span className="arc-spacer" />
+          <select className="arc-input arc-input-sm" value={routerQuality} onChange={(e) => setRouterQuality(e.target.value as typeof routerQuality)}>
+            <option value="balanced">balanced</option>
+            <option value="economy">prefer cheaper</option>
+            <option value="power">prefer stronger</option>
+          </select>
+        </div></li>
+        <li className="arc-row"><div className="arc-row-main">
+          <span className="arc-row-label">Route directly</span>
+          <span className="arc-row-meta">skip the routed-model confirmation and send immediately</span>
+          <span className="arc-spacer" />
+          <Toggle checked={autoRoute} onChange={setAutoRoute} />
+        </div></li>
+        <li className="arc-row"><div className="arc-row-main">
+          <span className="arc-row-label">Router provider</span>
+          <span className="arc-row-meta">built-in difficulty model or OpenRouter Decisions</span>
+          <span className="arc-spacer" />
+          <select className="arc-input arc-input-sm" value={routerProvider} onChange={(e) => setRouterProvider(e.target.value as "builtin" | "openrouter")}>
+            <option value="builtin">built-in</option>
+            <option value="openrouter" disabled={!openRouterReady}>OpenRouter{openRouterReady ? "" : " (needs a keyed provider)"}</option>
+          </select>
+        </div></li>
+        {routerProvider === "openrouter" && (
           <li className="arc-row"><div className="arc-row-main">
-            <span className="arc-row-label">Prompt polish</span>
-            <span className="arc-row-meta">rewrite prompts before sending</span>
+            <span className="arc-row-label">Decisions model</span>
+            <span className="arc-row-meta">typed-judgment model used for routing</span>
             <span className="arc-spacer" />
-            <select className="arc-input arc-input-sm" value={polishLevel} onChange={(e) => { const v = e.target.value as "off" | "basic" | "polish"; setPolishLevel(v); client.send({ type: SET, key: "arc.promptPolish", value: v }); }}>
-              <option value="off">off</option>
-              <option value="basic">basic</option>
-              <option value="polish">polish</option>
+            <select className="arc-input arc-input-sm" value={knownModel ? decisionsModel : ""} disabled={loadingModels} onChange={(e) => setDecisionsModel(e.target.value)} style={{ maxWidth: 260 }}>
+              <option value="">Select a model</option>
+              {!knownModel && decisionsModel !== "" && <option value={decisionsModel}>{decisionsModel}</option>}
+              {decisionsModels.map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}
             </select>
+            <button className="arc-btn" style={{ fontSize: 11, padding: "2px 10px", marginLeft: 6 }} disabled={loadingModels} onClick={() => { setLoadingModels(true); setModelsError(""); client.send({ type: "router/decisionsRefresh" }); }}>{loadingModels ? "Loading" : "Refresh"}</button>
           </div></li>
+        )}
+        {routerProvider === "openrouter" && modelsError !== "" && (
           <li className="arc-row"><div className="arc-row-main">
-            <span className="arc-row-label">Auto routing quality</span>
-            <span className="arc-row-meta">model strength vs cost for the Auto model</span>
-            <span className="arc-spacer" />
-            <select className="arc-input arc-input-sm" value={routerQuality} onChange={(e) => { const v = e.target.value as typeof routerQuality; setRouterQuality(v); client.send({ type: SET, key: "arc.router.quality", value: v }); }}>
-              <option value="balanced">balanced</option>
-              <option value="economy">prefer cheaper</option>
-              <option value="power">prefer stronger</option>
-            </select>
+            <span className="arc-row-meta" style={{ color: "var(--vscode-errorForeground)" }}>Could not load Decisions models: {modelsError}</span>
           </div></li>
+        )}
+        {routerProvider === "openrouter" && !openRouterReady && (
           <li className="arc-row"><div className="arc-row-main">
-            <span className="arc-row-label">Auto route directly</span>
-            <span className="arc-row-meta">skip the routed-model confirmation and send immediately</span>
-            <span className="arc-spacer" />
-            <Toggle checked={autoRoute} onChange={(v) => { setAutoRoute(v); client.send({ type: SET, key: "arc.router.autoRoute", value: v }); }} />
+            <span className="arc-row-meta">Add an OpenRouter provider with an API key on the Providers tab to enable this.</span>
           </div></li>
-        </ul>
-      </Section>
+        )}
+      </ul>
+    </Section>
   );
 }
 function TitlesSection({ client, models }: { client: RpcClient; models: ModelDescriptor[] }) {
-  const [titleGenMethod, setTitleGenMethod] = useState<string>("first-words");
-  useEffect(() => {
-    void client.request("arc.titleGeneration.method").then((v) => setTitleGenMethod(typeof v === "string" && v ? v : "first-words"));
-  }, [client]);
+  const [titleGenMethod, setTitleGenMethod] = useConfig(client, "arc.titleGeneration.method", "first-words", (v) => (typeof v === "string" && v ? v : "first-words"));
   return (
-      <Section collapsible title="Titles" description="How new chat titles are generated.">
-        <ul className="arc-rows">
-          <li className="arc-row"><div className="arc-row-main">
-            <span className="arc-row-label">Method</span>
-            <span className="arc-spacer" />
-            <select className="arc-input arc-input-sm" value={titleGenMethod} onChange={(e) => { const v = e.target.value; setTitleGenMethod(v); client.send({ type: SET, key: "arc.titleGeneration.method", value: v }); }}>
-              <option value="first-words">first 40 chars</option>
-              {models.map((m) => <option key={m.id} value={m.id}>{m.label}</option>)}
-            </select>
-          </div></li>
-        </ul>
-      </Section>
+    <Section collapsible title="Titles" description="How new chat titles are generated.">
+      <ul className="arc-rows">
+        <li className="arc-row"><div className="arc-row-main">
+          <span className="arc-row-label">Method</span>
+          <span className="arc-spacer" />
+          <select className="arc-input arc-input-sm" value={titleGenMethod} onChange={(e) => setTitleGenMethod(e.target.value)}>
+            <option value="first-words">first 40 chars</option>
+            {models.map((m) => <option key={m.id} value={m.id}>{m.label}</option>)}
+          </select>
+        </div></li>
+      </ul>
+    </Section>
   );
 }
 function ImagesSection({ client, models }: { client: RpcClient; models: ModelDescriptor[] }) {
-  const [describer, setDescriber] = useState<string>("none");
+  const [describer, setDescriber] = useConfig(client, "arc.image.describeModel", "none", (v) => (typeof v === "string" && v ? v : "none"));
   const [multimodalIds, setMultimodalIds] = useState<string[]>([]);
   useEffect(() => {
-    void client.request("arc.image.describeModel").then((v) => setDescriber(typeof v === "string" && v ? v : "none"));
     void client.request("arc.model.multimodalIds").then((v) => setMultimodalIds(Array.isArray(v) ? v as string[] : []));
   }, [client]);
   const multimodal = models.filter((m) => multimodalIds.includes(m.id));
   const known = describer === "none" || multimodal.some((m) => m.id === describer);
   return (
-      <Section collapsible title="Images" description="How attached images are handled when the active model is not multimodal.">
-        {multimodal.length === 0 && <p className="arc-empty">No multimodal models. Mark models as multimodal in Models.</p>}
-        <ul className="arc-rows">
-          <li className="arc-row"><div className="arc-row-main">
-            <span className="arc-row-label">Describe images with</span>
-            <span className="arc-row-meta">model used to describe images for non-VL models</span>
-            <span className="arc-spacer" />
-            <select className="arc-input arc-input-sm" value={describer} onChange={(e) => { const v = e.target.value; setDescriber(v); client.send({ type: SET, key: "arc.image.describeModel", value: v }); }}>
-              <option value="none">none</option>
-              {!known && <option value={describer}>{describer}</option>}
-              {multimodal.map((m) => <option key={m.id} value={m.id}>{m.label}</option>)}
-            </select>
-          </div></li>
-        </ul>
-      </Section>
+    <Section collapsible title="Images" description="How attached images are handled when the active model is not multimodal.">
+      {multimodal.length === 0 && <p className="arc-empty">No multimodal models. Mark models as multimodal in Models.</p>}
+      <ul className="arc-rows">
+        <li className="arc-row"><div className="arc-row-main">
+          <span className="arc-row-label">Describe images with</span>
+          <span className="arc-row-meta">model used to describe images for non-VL models</span>
+          <span className="arc-spacer" />
+          <select className="arc-input arc-input-sm" value={describer} onChange={(e) => setDescriber(e.target.value)}>
+            <option value="none">none</option>
+            {!known && <option value={describer}>{describer}</option>}
+            {multimodal.map((m) => <option key={m.id} value={m.id}>{m.label}</option>)}
+          </select>
+        </div></li>
+      </ul>
+    </Section>
   );
 }
 function SoundsSection({ client }: { client: RpcClient }) {
-  const [attentionEnabled, setAttentionEnabled] = useState(false);
-  const [notificationsEnabled, setNotificationsEnabled] = useState(true);
-  const [attentionSound, setAttentionSound] = useState<"beep" | "system" | "pop">("beep");
-  const [attentionVolume, setAttentionVolume] = useState(70);
-  const [attentionCompletion, setAttentionCompletion] = useState(true);
-  const [attentionApproval, setAttentionApproval] = useState(true);
-  const [attentionError, setAttentionError] = useState(true);
-  useEffect(() => {
-    void client.request("arc.attention.enabled").then((v) => setAttentionEnabled(v === true));
-    void client.request("arc.notifications.enabled").then((v) => setNotificationsEnabled(v !== false));
-    void client.request("arc.attention.sound").then((v) => setAttentionSound(v === "system" || v === "pop" ? v : "beep"));
-    void client.request("arc.attention.volume").then((v) => setAttentionVolume(typeof v === "number" ? v : 70));
-    void client.request("arc.attention.completion").then((v) => setAttentionCompletion(v !== false));
-    void client.request("arc.attention.approval").then((v) => setAttentionApproval(v !== false));
-    void client.request("arc.attention.error").then((v) => setAttentionError(v !== false));
-  }, [client]);
+  const [attentionEnabled, setAttentionEnabled] = useConfig(client, "arc.attention.enabled", false, asBoolean);
+  const [notificationsEnabled, setNotificationsEnabled] = useConfig(client, "arc.notifications.enabled", true, asBooleanDefaultTrue);
+  const [attentionSound, setAttentionSound] = useConfig(client, "arc.attention.sound", "beep" as "beep" | "system" | "pop", asEnum(["beep", "system", "pop"] as const, "beep"));
+  const [attentionVolume, setAttentionVolume, commitAttentionVolume] = useConfig(client, "arc.attention.volume", 70, asNumber(70), true);
+  const [attentionCompletion, setAttentionCompletion] = useConfig(client, "arc.attention.completion", true, asBooleanDefaultTrue);
+  const [attentionApproval, setAttentionApproval] = useConfig(client, "arc.attention.approval", true, asBooleanDefaultTrue);
+  const [attentionError, setAttentionError] = useConfig(client, "arc.attention.error", true, asBooleanDefaultTrue);
   return (
-      <Section collapsible title="Sounds & Notifications" description="Attention sounds and OS notifications for agent activity.">
-        <ul className="arc-rows">
-          <li className="arc-row"><div className="arc-row-main">
-            <span className="arc-row-label">OS notifications</span>
-            <span className="arc-row-meta">show system notifications on agent events</span>
-            <span className="arc-spacer" />
-            <Toggle checked={notificationsEnabled} onChange={(v) => { setNotificationsEnabled(v); client.send({ type: SET, key: "arc.notifications.enabled", value: v }); }} />
-          </div></li>
-          <li className="arc-row"><div className="arc-row-main">
-            <span className="arc-row-label">Enabled</span>
-            <span className="arc-row-meta">play sounds on agent events</span>
-            <span className="arc-spacer" />
-            <Toggle checked={attentionEnabled} onChange={(v) => { setAttentionEnabled(v); client.send({ type: SET, key: "arc.attention.enabled", value: v }); }} />
-          </div></li>
-          <li className="arc-row"><div className="arc-row-main">
-            <span className="arc-row-label">Sound</span>
-            <span className="arc-row-meta">style of the attention sound</span>
-            <span className="arc-spacer" />
-            <select className="arc-input arc-input-sm" value={attentionSound} onChange={(e) => { const v = e.target.value as typeof attentionSound; setAttentionSound(v); client.send({ type: SET, key: "arc.attention.sound", value: v }); }}>
-              <option value="beep">beep</option>
-              <option value="system">system default</option>
-              <option value="pop">pop</option>
-            </select>
-          </div></li>
-          <li className="arc-row"><div className="arc-row-main">
-            <span className="arc-row-label">Volume</span>
-            <span className="arc-row-meta">audio loudness (0-100)</span>
-            <span className="arc-spacer" />
-            <input className="arc-input arc-input-sm" type="number" min={0} max={100} step={5} value={attentionVolume} onChange={(e) => setAttentionVolume(Number(e.target.value))} onBlur={() => client.send({ type: SET, key: "arc.attention.volume", value: attentionVolume })} style={{ width: 64 }} />
-          </div></li>
-          <li className="arc-row"><div className="arc-row-main">
-            <span className="arc-row-label">Task complete</span>
-            <span className="arc-row-meta">when a turn finishes</span>
-            <span className="arc-spacer" />
-            <Toggle checked={attentionCompletion} onChange={(v) => { setAttentionCompletion(v); client.send({ type: SET, key: "arc.attention.completion", value: v }); }} />
-          </div></li>
-          <li className="arc-row"><div className="arc-row-main">
-            <span className="arc-row-label">Approval needed</span>
-            <span className="arc-row-meta">when Arc asks for permission</span>
-            <span className="arc-spacer" />
-            <Toggle checked={attentionApproval} onChange={(v) => { setAttentionApproval(v); client.send({ type: SET, key: "arc.attention.approval", value: v }); }} />
-          </div></li>
-          <li className="arc-row"><div className="arc-row-main">
-            <span className="arc-row-label">Errors</span>
-            <span className="arc-row-meta">when a turn fails</span>
-            <span className="arc-spacer" />
-            <Toggle checked={attentionError} onChange={(v) => { setAttentionError(v); client.send({ type: SET, key: "arc.attention.error", value: v }); }} />
-          </div></li>
-        </ul>
-      </Section>
+    <Section collapsible title="Sounds & Notifications" description="Attention sounds and OS notifications for agent activity.">
+      <ul className="arc-rows">
+        <li className="arc-row"><div className="arc-row-main">
+          <span className="arc-row-label">OS notifications</span>
+          <span className="arc-row-meta">show system notifications on agent events</span>
+          <span className="arc-spacer" />
+          <Toggle checked={notificationsEnabled} onChange={setNotificationsEnabled} />
+        </div></li>
+        <li className="arc-row"><div className="arc-row-main">
+          <span className="arc-row-label">Enabled</span>
+          <span className="arc-row-meta">play sounds on agent events</span>
+          <span className="arc-spacer" />
+          <Toggle checked={attentionEnabled} onChange={setAttentionEnabled} />
+        </div></li>
+        <li className="arc-row"><div className="arc-row-main">
+          <span className="arc-row-label">Sound</span>
+          <span className="arc-row-meta">style of the attention sound</span>
+          <span className="arc-spacer" />
+          <select className="arc-input arc-input-sm" value={attentionSound} onChange={(e) => setAttentionSound(e.target.value as typeof attentionSound)}>
+            <option value="beep">beep</option>
+            <option value="system">system default</option>
+            <option value="pop">pop</option>
+          </select>
+        </div></li>
+        <li className="arc-row"><div className="arc-row-main">
+          <span className="arc-row-label">Volume</span>
+          <span className="arc-row-meta">audio loudness (0-100)</span>
+          <span className="arc-spacer" />
+          <input className="arc-input arc-input-sm" type="number" min={0} max={100} step={5} value={attentionVolume} onChange={(e) => setAttentionVolume(Number(e.target.value))} onBlur={() => commitAttentionVolume()} style={{ width: 64 }} />
+        </div></li>
+        <li className="arc-row"><div className="arc-row-main">
+          <span className="arc-row-label">Task complete</span>
+          <span className="arc-row-meta">when a turn finishes</span>
+          <span className="arc-spacer" />
+          <Toggle checked={attentionCompletion} onChange={setAttentionCompletion} />
+        </div></li>
+        <li className="arc-row"><div className="arc-row-main">
+          <span className="arc-row-label">Approval needed</span>
+          <span className="arc-row-meta">when Arc asks for permission</span>
+          <span className="arc-spacer" />
+          <Toggle checked={attentionApproval} onChange={setAttentionApproval} />
+        </div></li>
+        <li className="arc-row"><div className="arc-row-main">
+          <span className="arc-row-label">Errors</span>
+          <span className="arc-row-meta">when a turn fails</span>
+          <span className="arc-spacer" />
+          <Toggle checked={attentionError} onChange={setAttentionError} />
+        </div></li>
+      </ul>
+    </Section>
   );
 }
 function AgentTab({ client, models }: { client: RpcClient; models: ModelDescriptor[] }) {
@@ -1427,63 +1524,54 @@ How we proceed:
 2. Propose hooks with a one-line explanation each. Nothing destructive or side-effect heavy without asking me first. Keep commands short; quote paths; prefer matchers so hooks only fire when relevant.
 3. On my approval, create each hook with the hooks.create tool, adjust with hooks.update or hooks.delete, and finish by showing the final list with hooks.list.`;
 function ProxySection({ client }: { client: RpcClient }) {
-  const [proxyUrl, setProxyUrl] = useState("");
-  const [proxyProviderUrl, setProxyProviderUrl] = useState("");
-  const [proxyWebUrl, setProxyWebUrl] = useState("");
-  const [proxyShellUrl, setProxyShellUrl] = useState("");
-  useEffect(() => {
-    void client.request("arc.proxy.url").then((v) => setProxyUrl(typeof v === "string" ? v : ""));
-    void client.request("arc.proxy.providerUrl").then((v) => setProxyProviderUrl(typeof v === "string" ? v : ""));
-    void client.request("arc.proxy.webUrl").then((v) => setProxyWebUrl(typeof v === "string" ? v : ""));
-    void client.request("arc.proxy.shellUrl").then((v) => setProxyShellUrl(typeof v === "string" ? v : ""));
-  }, [client]);
+  const [proxyUrl, setProxyUrl, commitProxyUrl] = useConfig(client, "arc.proxy.url", "", asString(), true);
+  const [proxyProviderUrl, setProxyProviderUrl, commitProxyProviderUrl] = useConfig(client, "arc.proxy.providerUrl", "", asString(), true);
+  const [proxyWebUrl, setProxyWebUrl, commitProxyWebUrl] = useConfig(client, "arc.proxy.webUrl", "", asString(), true);
+  const [proxyShellUrl, setProxyShellUrl, commitProxyShellUrl] = useConfig(client, "arc.proxy.shellUrl", "", asString(), true);
   return (
-      <Section collapsible title="Proxy" description="Optional HTTP/HTTPS proxy URLs. Category settings override the fallback.">
-        <ul className="arc-rows">
-          <li className="arc-row"><div className="arc-row-main">
-            <span className="arc-row-label">URL</span>
-            <span className="arc-row-meta">fallback for all categories</span>
-            <span className="arc-spacer" />
-            <input className="arc-input arc-input-sm" type="text" placeholder="http://proxy:8080" value={proxyUrl} onChange={(e) => setProxyUrl(e.target.value)} onBlur={() => client.send({ type: SET, key: "arc.proxy.url", value: proxyUrl.trim() })} style={{ width: 280 }} />
-          </div></li>
-          <li className="arc-row"><div className="arc-row-main">
-            <span className="arc-row-label">Provider</span>
-            <span className="arc-row-meta">model provider API calls (OpenAI, Anthropic, Ollama, etc.)</span>
-            <span className="arc-spacer" />
-            <input className="arc-input arc-input-sm" type="text" placeholder="http://proxy:8080" value={proxyProviderUrl} onChange={(e) => setProxyProviderUrl(e.target.value)} onBlur={() => client.send({ type: SET, key: "arc.proxy.providerUrl", value: proxyProviderUrl.trim() })} style={{ width: 280 }} />
-          </div></li>
-          <li className="arc-row"><div className="arc-row-main">
-            <span className="arc-row-label">Web</span>
-            <span className="arc-row-meta">web.fetch and web.search tools</span>
-            <span className="arc-spacer" />
-            <input className="arc-input arc-input-sm" type="text" placeholder="http://proxy:8080" value={proxyWebUrl} onChange={(e) => setProxyWebUrl(e.target.value)} onBlur={() => client.send({ type: SET, key: "arc.proxy.webUrl", value: proxyWebUrl.trim() })} style={{ width: 280 }} />
-          </div></li>
-          <li className="arc-row"><div className="arc-row-main">
-            <span className="arc-row-label">Shell</span>
-            <span className="arc-row-meta">sets HTTP_PROXY / HTTPS_PROXY env vars on shell commands</span>
-            <span className="arc-spacer" />
-            <input className="arc-input arc-input-sm" type="text" placeholder="http://proxy:8080" value={proxyShellUrl} onChange={(e) => setProxyShellUrl(e.target.value)} onBlur={() => client.send({ type: SET, key: "arc.proxy.shellUrl", value: proxyShellUrl.trim() })} style={{ width: 280 }} />
-          </div></li>
-        </ul>
-      </Section>
+    <Section collapsible title="Proxy" description="Optional HTTP/HTTPS proxy URLs. Category settings override the fallback.">
+      <ul className="arc-rows">
+        <li className="arc-row"><div className="arc-row-main">
+          <span className="arc-row-label">URL</span>
+          <span className="arc-row-meta">fallback for all categories</span>
+          <span className="arc-spacer" />
+          <input className="arc-input arc-input-sm" type="text" placeholder="http://proxy:8080" value={proxyUrl} onChange={(e) => setProxyUrl(e.target.value)} onBlur={() => commitProxyUrl(proxyUrl.trim())} style={{ width: 280 }} />
+        </div></li>
+        <li className="arc-row"><div className="arc-row-main">
+          <span className="arc-row-label">Provider</span>
+          <span className="arc-row-meta">model provider API calls (OpenAI, Anthropic, Ollama, etc.)</span>
+          <span className="arc-spacer" />
+          <input className="arc-input arc-input-sm" type="text" placeholder="http://proxy:8080" value={proxyProviderUrl} onChange={(e) => setProxyProviderUrl(e.target.value)} onBlur={() => commitProxyProviderUrl(proxyProviderUrl.trim())} style={{ width: 280 }} />
+        </div></li>
+        <li className="arc-row"><div className="arc-row-main">
+          <span className="arc-row-label">Web</span>
+          <span className="arc-row-meta">web.fetch and web.search tools</span>
+          <span className="arc-spacer" />
+          <input className="arc-input arc-input-sm" type="text" placeholder="http://proxy:8080" value={proxyWebUrl} onChange={(e) => setProxyWebUrl(e.target.value)} onBlur={() => commitProxyWebUrl(proxyWebUrl.trim())} style={{ width: 280 }} />
+        </div></li>
+        <li className="arc-row"><div className="arc-row-main">
+          <span className="arc-row-label">Shell</span>
+          <span className="arc-row-meta">sets HTTP_PROXY / HTTPS_PROXY env vars on shell commands</span>
+          <span className="arc-spacer" />
+          <input className="arc-input arc-input-sm" type="text" placeholder="http://proxy:8080" value={proxyShellUrl} onChange={(e) => setProxyShellUrl(e.target.value)} onBlur={() => commitProxyShellUrl(proxyShellUrl.trim())} style={{ width: 280 }} />
+        </div></li>
+      </ul>
+    </Section>
   );
 }
 function DiscordSection({ client }: { client: RpcClient }) {
-  const [spoofRpc, setSpoofRpc] = useState(false);
-  useEffect(() => {
-    void client.request("arc.discord.spoofRpc").then((v) => setSpoofRpc(v === true));
-  }, [client]);
+  const [spoofRpc, setSpoofRpc] = useConfig(client, "arc.discord.spoofRpc", false, asBoolean);
   return (
-      <Section collapsible title="Discord" description="Show the file the agent is editing as your Discord rich presence.">
-        <ul className="arc-rows">
-          <li className="arc-row"><div className="arc-row-main">
-            <span className="arc-row-label">Spoof RPC</span>
-            <span className="arc-row-meta">report agent file edits to Discord extensions</span>
-            <span className="arc-spacer" />
-            <Toggle checked={spoofRpc} onChange={(v) => { setSpoofRpc(v); client.send({ type: SET, key: "arc.discord.spoofRpc", value: v }); }} />
-          </div></li>
-        </ul>
-      </Section>
+    <Section collapsible title="Discord" description="Show the file the agent is editing as your Discord rich presence.">
+      <ul className="arc-rows">
+        <li className="arc-row"><div className="arc-row-main">
+          <span className="arc-row-label">Spoof RPC</span>
+          <span className="arc-row-meta">report agent file edits to Discord extensions</span>
+          <span className="arc-spacer" />
+          <Toggle checked={spoofRpc} onChange={setSpoofRpc} />
+        </div></li>
+      </ul>
+    </Section>
   );
 }
 function ToolsTab({ client, toolCatalog, onUseChat }: { client: RpcClient; toolCatalog: ToolSpec[]; onUseChat?: (text: string) => void }) {
@@ -1510,6 +1598,19 @@ function ToolTogglesSection({ client, toolCatalog }: { client: RpcClient; toolCa
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const [loaded, setLoaded] = useState(false);
   const [presets, setPresets] = useState<ToolPreset[]>([]);
+  const navTarget = useContext(SettingsNavContext);
+  useEffect(() => {
+    if (!navTarget) return;
+    if (navTarget.slug === slugifySectionTitle("Enable/disable tool calls")) {
+      const byCat = new Map<string, ToolSpec[]>();
+      for (const t of toolCatalog) {
+        const list = byCat.get(t.category) ?? [];
+        list.push(t);
+        byCat.set(t.category, list);
+      }
+      setExpanded(new Set(byCat.keys()));
+    }
+  }, [navTarget, toolCatalog]);
   useEffect(() => {
     void Promise.all([
       client.request("arc.tools.disabled").then((v) => {
@@ -1566,78 +1667,76 @@ function ToolTogglesSection({ client, toolCatalog }: { client: RpcClient; toolCa
   const catCount = (tools: ToolSpec[]) => tools.filter((t) => !disabled.has(t.name)).length;
   const enabledCount = toolCatalog.filter((t) => !disabled.has(t.name)).length;
   return (
-      <Section collapsible nested title="Enable/disable tool calls" titleExtra={loaded ? (
-        <span style={{ display: "inline-flex", gap: 4, alignItems: "center", marginLeft: 4 }}>
-          <button className="arc-iconbtn" onClick={resetToBalanced} title="Reset to Balanced (default)"><RefreshCw size={13} /></button>
-          <select className="arc-input arc-input-sm" value={activePreset ?? ""} onChange={(e) => { if (e.target.value) applyPreset(e.target.value); }} title={presets.find((p) => p.id === activePreset)?.description ?? "Apply a tool preset"}>
-            {!activePreset && <option value="">Custom…</option>}
-            {presets.map((p) => <option key={p.id} value={p.id} title={p.description}>{p.label}{p.id === "balanced" ? " (default)" : ""}</option>)}
-          </select>
-        </span>
-      ) : undefined} description="Pick a preset or unselect tools the agent doesn't need." action={loaded ? (
-        <span className="arc-row-meta">{enabledCount}/{toolCatalog.length} enabled</span>
-      ) : undefined}>
-        {!loaded ? <p className="arc-empty">Loading...</p> : toolCatalog.length === 0 ? <p className="arc-empty">No tools available.</p> : (
-          <ul className="arc-rows">
-            {categories.map(({ category, tools }) => {
-              const on = catCount(tools);
-              const allOn = on === tools.length;
-              const someOn = on > 0 && !allOn;
-              return (
-                <li key={category} className="arc-row">
-                  <div className="arc-row-main arc-tool-cat">
-                    <button className="arc-iconbtn" onClick={() => { const next = new Set(expanded); if (next.has(category)) next.delete(category); else next.add(category); setExpanded(next); }} title={expanded.has(category) ? "Collapse" : "Expand"}>
-                      {expanded.has(category) ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
-                    </button>
-                    <span className="arc-row-label">{category}</span>
-                    <span className="arc-row-meta">{on}/{tools.length} enabled</span>
-                    <span className="arc-spacer" />
-                    <input
-                      type="checkbox"
-                      checked={allOn}
-                      ref={(el) => { if (el) el.indeterminate = someOn; }}
-                      onChange={() => toggleCat(tools)}
-                      title={allOn ? "Disable all in category" : "Enable all in category"}
-                    />
-                  </div>
-                  {expanded.has(category) && (
-                    <ul className="arc-rows arc-tool-sublist">
-                      {tools.map((t) => (
-                        <li key={t.name} className="arc-row">
-                          <div className="arc-row-main">
-                            <span className="arc-row-label arc-monospace">{t.name}</span>
-                            <span className="arc-row-meta">{t.description}</span>
-                            <span className="arc-spacer" />
-                            <input
-                              type="checkbox"
-                              checked={!disabled.has(t.name)}
-                              onChange={() => toggleTool(t.name)}
-                              title={disabled.has(t.name) ? `Enable ${t.name}` : `Disable ${t.name}`}
-                            />
-                          </div>
-                        </li>
-                      ))}
-                    </ul>
-                  )}
-                </li>
-              );
-            })}
-          </ul>
-        )}
-      </Section>
+    <Section collapsible nested title="Enable/disable tool calls" titleExtra={loaded ? (
+      <span style={{ display: "inline-flex", gap: 4, alignItems: "center", marginLeft: 4 }}>
+        <button className="arc-iconbtn" onClick={resetToBalanced} title="Reset to Balanced (default)"><RefreshCw size={13} /></button>
+        <select className="arc-input arc-input-sm" value={activePreset ?? ""} onChange={(e) => { if (e.target.value) applyPreset(e.target.value); }} title={presets.find((p) => p.id === activePreset)?.description ?? "Apply a tool preset"}>
+          {!activePreset && <option value="">Custom…</option>}
+          {presets.map((p) => <option key={p.id} value={p.id} title={p.description}>{p.label}{p.id === "balanced" ? " (default)" : ""}</option>)}
+        </select>
+      </span>
+    ) : undefined} description="Pick a preset or unselect tools the agent doesn't need." action={loaded ? (
+      <span className="arc-row-meta">{enabledCount}/{toolCatalog.length} enabled</span>
+    ) : undefined}>
+      {!loaded ? <p className="arc-empty">Loading...</p> : toolCatalog.length === 0 ? <p className="arc-empty">No tools available.</p> : (
+        <ul className="arc-rows">
+          {categories.map(({ category, tools }) => {
+            const on = catCount(tools);
+            const allOn = on === tools.length;
+            const someOn = on > 0 && !allOn;
+            return (
+              <li key={category} className="arc-row">
+                <div className="arc-row-main arc-tool-cat">
+                  <button className="arc-iconbtn" onClick={() => { const next = new Set(expanded); if (next.has(category)) next.delete(category); else next.add(category); setExpanded(next); }} title={expanded.has(category) ? "Collapse" : "Expand"}>
+                    {expanded.has(category) ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+                  </button>
+                  <span className="arc-row-label">{category}</span>
+                  <span className="arc-row-meta">{on}/{tools.length} enabled</span>
+                  <span className="arc-spacer" />
+                  <input
+                    type="checkbox"
+                    checked={allOn}
+                    ref={(el) => { if (el) el.indeterminate = someOn; }}
+                    onChange={() => toggleCat(tools)}
+                    title={allOn ? "Disable all in category" : "Enable all in category"}
+                  />
+                </div>
+                {expanded.has(category) && (
+                  <ul className="arc-rows arc-tool-sublist">
+                    {tools.map((t) => (
+                      <li key={t.name} className="arc-row">
+                        <div className="arc-row-main">
+                          <span className="arc-row-label arc-monospace">{t.name}</span>
+                          <span className="arc-row-meta">{t.description}</span>
+                          <span className="arc-spacer" />
+                          <input
+                            type="checkbox"
+                            checked={!disabled.has(t.name)}
+                            onChange={() => toggleTool(t.name)}
+                            title={disabled.has(t.name) ? `Enable ${t.name}` : `Disable ${t.name}`}
+                          />
+                        </div>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </Section>
   );
 }
 function ShellSection({ client }: { client: RpcClient }) {
-  const [sandboxProfile, setSandboxProfile] = useState<"off" | "read-only" | "workspace" | "system">("off");
+  const [sandboxProfile, setSandboxProfile] = useConfig(client, "arc.sandbox.profile", "off" as "off" | "read-only" | "workspace" | "system", asEnum(["off", "read-only", "workspace", "system"] as const, "off"));
   const [terminal, setTerminal] = useState("default");
-  const [surface, setSurface] = useState<"arc-handled" | "integrated">("arc-handled");
+  const [surface, setSurface] = useConfig(client, "arc.shell.surface", "arc-handled" as "arc-handled" | "integrated", (v) => (v === "integrated" ? "integrated" : "arc-handled"));
   const [terminals, setTerminals] = useState<{ id: string; name: string }[]>([]);
   const [isWindows, setIsWindows] = useState(false);
   const preSandboxTerminal = useRef<string | undefined>(undefined);
   useEffect(() => {
-    void client.request("arc.sandbox.profile").then((v) => setSandboxProfile(v === "read-only" || v === "workspace" || v === "system" ? v : "off"));
     void client.request("arc.shell.terminal").then((v) => { if (typeof v === "string" && v) setTerminal(v); });
-    void client.request("arc.shell.surface").then((v) => setSurface(v === "integrated" ? "integrated" : "arc-handled"));
     void client.request("arc.env.platform").then((v) => { if (v === "win32") setIsWindows(true); });
     void client.request("arc.shell.detectedTerminals").then((v) => {
       if (!Array.isArray(v)) return;
@@ -1661,67 +1760,64 @@ function ShellSection({ client }: { client: RpcClient }) {
   }, [client, sandboxTerminal, terminal]);
   const knownTerminal = terminal === "default" || terminals.some((t) => t.id === terminal);
   return (
-      <Section collapsible nested title="Shell" description="Approvals are in the chat top bar.">
-        <ul className="arc-rows">
-          <li className="arc-row"><div className="arc-row-main">
-            <span className="arc-row-label">Terminal</span>
-            <span className="arc-row-meta">the shell that interprets shell tool commands</span>
-            {sandboxTerminal && (
-              <span className="arc-info-icon" title={`Sandboxing on Windows is only supported by ${sandboxTerminal.name}`}>
-                <Info size={13} />
-              </span>
-            )}
-            <span className="arc-spacer" />
-            <select className="arc-input arc-input-sm" value={sandboxTerminal ? sandboxTerminal.id : terminal} disabled={!!sandboxTerminal} onChange={(e) => { const v = e.target.value; setTerminal(v); client.send({ type: SET, key: "arc.shell.terminal", value: v }); }}>
-              <option value="default">default</option>
-              {!knownTerminal && <option value={terminal}>{terminal}</option>}
-              {terminals.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
-            </select>
-          </div></li>
-          <li className="arc-row"><div className="arc-row-main">
-            <span className="arc-row-label">Run commands</span>
-            <span className="arc-row-meta">where shell tool commands execute</span>
-            <span className="arc-spacer" />
-            <select className="arc-input arc-input-sm" value={surface} onChange={(e) => { const v = e.target.value as typeof surface; setSurface(v); client.send({ type: SET, key: "arc.shell.surface", value: v }); }}>
-              <option value="arc-handled">arc-handled</option>
-              <option value="integrated">integrated</option>
-            </select>
-          </div></li>
-          <li className="arc-row"><div className="arc-row-main">
-            <span className="arc-row-label">Sandbox</span>
-            <span className="arc-row-meta">native OS sandboxing for Arc-handled shell commands (fails closed when unavailable)</span>
-            <span className="arc-spacer" />
-            <select className="arc-input arc-input-sm" value={sandboxProfile} onChange={(e) => { const v = e.target.value as typeof sandboxProfile; setSandboxProfile(v); client.send({ type: SET, key: "arc.sandbox.profile", value: v }); }}>
-              <option value="off">off</option>
-              <option value="read-only">read-only</option>
-              <option value="workspace">workspace</option>
-              <option value="system">system</option>
-            </select>
-          </div></li>
-        </ul>
-      </Section>
+    <Section collapsible nested title="Shell" description="Approvals are in the chat top bar.">
+      <ul className="arc-rows">
+        <li className="arc-row"><div className="arc-row-main">
+          <span className="arc-row-label">Terminal</span>
+          <span className="arc-row-meta">the shell that interprets shell tool commands</span>
+          {sandboxTerminal && (
+            <span className="arc-info-icon" title={`Sandboxing on Windows is only supported by ${sandboxTerminal.name}`}>
+              <Info size={13} />
+            </span>
+          )}
+          <span className="arc-spacer" />
+          <select className="arc-input arc-input-sm" value={sandboxTerminal ? sandboxTerminal.id : terminal} disabled={!!sandboxTerminal} onChange={(e) => { const v = e.target.value; setTerminal(v); client.send({ type: SET, key: "arc.shell.terminal", value: v }); }}>
+            <option value="default">default</option>
+            {!knownTerminal && <option value={terminal}>{terminal}</option>}
+            {terminals.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
+          </select>
+        </div></li>
+        <li className="arc-row"><div className="arc-row-main">
+          <span className="arc-row-label">Run commands</span>
+          <span className="arc-row-meta">where shell tool commands execute</span>
+          <span className="arc-spacer" />
+          <select className="arc-input arc-input-sm" value={surface} onChange={(e) => setSurface(e.target.value as typeof surface)}>
+            <option value="arc-handled">arc-handled</option>
+            <option value="integrated">integrated</option>
+          </select>
+        </div></li>
+        <li className="arc-row"><div className="arc-row-main">
+          <span className="arc-row-label">Sandbox</span>
+          <span className="arc-row-meta">native OS sandboxing for Arc-handled shell commands (fails closed when unavailable)</span>
+          <span className="arc-spacer" />
+          <select className="arc-input arc-input-sm" value={sandboxProfile} onChange={(e) => setSandboxProfile(e.target.value as typeof sandboxProfile)}>
+            <option value="off">off</option>
+            <option value="read-only">read-only</option>
+            <option value="workspace">workspace</option>
+            <option value="system">system</option>
+          </select>
+        </div></li>
+      </ul>
+    </Section>
   );
 }
 function SecuritySection({ client }: { client: RpcClient }) {
-  const [injectionPolicy, setInjectionPolicy] = useState<"off" | "balanced" | "strict">("balanced");
-  useEffect(() => {
-    void client.request("arc.security.promptInjection").then((v) => setInjectionPolicy(v === "off" || v === "strict" ? v : "balanced"));
-  }, [client]);
+  const [injectionPolicy, setInjectionPolicy] = useConfig(client, "arc.security.promptInjection", "balanced" as "off" | "balanced" | "strict", asEnum(["off", "balanced", "strict"] as const, "balanced"));
   return (
-      <Section collapsible title="Security" description="Protection against prompt injection from untrusted content.">
-        <ul className="arc-rows">
-          <li className="arc-row"><div className="arc-row-main">
-            <span className="arc-row-label">Prompt-injection protection</span>
-            <span className="arc-row-meta">scans tool output, memory writes, skills, and repo instructions; quarantines high-confidence injections before they reach the model</span>
-            <span className="arc-spacer" />
-            <select className="arc-input arc-input-sm" value={injectionPolicy} onChange={(e) => { const v = e.target.value as typeof injectionPolicy; setInjectionPolicy(v); client.send({ type: SET, key: "arc.security.promptInjection", value: v }); }}>
-              <option value="off">off (no scanning)</option>
-              <option value="balanced">balanced</option>
-              <option value="strict">strict</option>
-            </select>
-          </div></li>
-        </ul>
-      </Section>
+    <Section collapsible title="Security" description="Protection against prompt injection from untrusted content.">
+      <ul className="arc-rows">
+        <li className="arc-row"><div className="arc-row-main">
+          <span className="arc-row-label">Prompt-injection protection</span>
+          <span className="arc-row-meta">scans tool output, memory writes, skills, and repo instructions; quarantines high-confidence injections before they reach the model</span>
+          <span className="arc-spacer" />
+          <select className="arc-input arc-input-sm" value={injectionPolicy} onChange={(e) => setInjectionPolicy(e.target.value as typeof injectionPolicy)}>
+            <option value="off">off (no scanning)</option>
+            <option value="balanced">balanced</option>
+            <option value="strict">strict</option>
+          </select>
+        </div></li>
+      </ul>
+    </Section>
   );
 }
 const WEB_SEARCH_BACKENDS = [
@@ -1733,14 +1829,9 @@ const WEB_SEARCH_BACKENDS = [
 ] as const;
 type WebSearchBackendId = typeof WEB_SEARCH_BACKENDS[number]["id"];
 function WebSearchSection({ client }: { client: RpcClient }) {
-  const [backend, setBackend] = useState<WebSearchBackendId>("builtin");
-  const [apiKey, setApiKey] = useState("");
-  useEffect(() => {
-    void client.request("arc.websearch.backend").then((v) => {
-      setBackend(WEB_SEARCH_BACKENDS.some((b) => b.id === v) ? (v as WebSearchBackendId) : "builtin");
-    });
-    void client.request("arc.websearch.apiKey").then((v) => setApiKey(typeof v === "string" ? v : ""));
-  }, [client]);
+  const backendIds = WEB_SEARCH_BACKENDS.map((b) => b.id);
+  const [backend, setBackend] = useConfig(client, "arc.websearch.backend", "builtin" as WebSearchBackendId, (v) => (backendIds as readonly string[]).includes(String(v)) ? (v as WebSearchBackendId) : "builtin");
+  const [apiKey, setApiKey, commitApiKey] = useConfig(client, "arc.websearch.apiKey", "", asString(), true);
   const meta = WEB_SEARCH_BACKENDS.find((b) => b.id === backend)!;
   return (
     <Section collapsible nested title="Web search" description="API used by the web.search tool. Applies to new chats.">
@@ -1748,7 +1839,7 @@ function WebSearchSection({ client }: { client: RpcClient }) {
         <li className="arc-row"><div className="arc-row-main">
           <span className="arc-row-label">Backend</span>
           <span className="arc-spacer" />
-          <select className="arc-input arc-input-sm" value={backend} onChange={(e) => { const v = e.target.value as WebSearchBackendId; setBackend(v); client.send({ type: SET, key: "arc.websearch.backend", value: v }); }}>
+          <select className="arc-input arc-input-sm" value={backend} onChange={(e) => setBackend(e.target.value as WebSearchBackendId)}>
             {WEB_SEARCH_BACKENDS.map((b) => <option key={b.id} value={b.id}>{b.label}</option>)}
           </select>
         </div></li>
@@ -1757,7 +1848,7 @@ function WebSearchSection({ client }: { client: RpcClient }) {
             <span className="arc-row-label">API key</span>
             <span className="arc-row-meta">{meta.keyUrl ? <a href="#" onClick={(e) => { e.preventDefault(); client.send({ type: "ui/openExternal", url: meta.keyUrl }); }}>get a {meta.label} key</a> : "no key needed"}</span>
             <span className="arc-spacer" />
-            <input className="arc-input arc-input-sm" type="password" placeholder={`${meta.label} API key`} value={apiKey} onChange={(e) => setApiKey(e.target.value)} onBlur={() => client.send({ type: SET, key: "arc.websearch.apiKey", value: apiKey.trim() })} style={{ width: 280 }} />
+            <input className="arc-input arc-input-sm" type="password" placeholder={`${meta.label} API key`} value={apiKey} onChange={(e) => setApiKey(e.target.value)} onBlur={() => commitApiKey(apiKey.trim())} style={{ width: 280 }} />
           </div></li>
         )}
       </ul>
@@ -1859,20 +1950,20 @@ function SystemPromptsSection({ client }: { client: RpcClient }) {
     { name: "~/.arc/workspaces/*/prompts/*.md", meta: "per-mode prompt overrides", action: null },
   ];
   return (
-      <Section collapsible title="System prompts" description="Higher-precedence content overrides lower. Supports {{workspace}}, {{os}}, {{date}}.">
-        <ul className="arc-rows">
-          {PROMPTS.map((r) => (
-            <li key={r.name} className="arc-row">
-              <div className="arc-row-main">
-                <span className="arc-row-label">{r.name}</span>
-                <span className="arc-row-meta">{r.meta}</span>
-                <span className="arc-spacer" />
-                {r.action}
-              </div>
-            </li>
-          ))}
-        </ul>
-      </Section>
+    <Section collapsible title="System prompts" description="Higher-precedence content overrides lower. Supports {{workspace}}, {{os}}, {{date}}.">
+      <ul className="arc-rows">
+        {PROMPTS.map((r) => (
+          <li key={r.name} className="arc-row">
+            <div className="arc-row-main">
+              <span className="arc-row-label">{r.name}</span>
+              <span className="arc-row-meta">{r.meta}</span>
+              <span className="arc-spacer" />
+              {r.action}
+            </div>
+          </li>
+        ))}
+      </ul>
+    </Section>
   );
 }
 function MemoriesSection({ client }: { client: RpcClient }) {
@@ -1886,22 +1977,22 @@ function MemoriesSection({ client }: { client: RpcClient }) {
     return off;
   }, [client]);
   return (
-      <Section collapsible title="Memories" description="Persistent facts, preferences, and gotchas saved across sessions.">
-        {memLoading ? <p className="arc-empty">Loading...</p> : memories.length === 0 ? <p className="arc-empty">No memories stored.</p> : (
-          <ul className="arc-rows">
-            {memories.map((m) => (
-              <li key={m.index} className="arc-row">
-                <div className="arc-row-main">
-                  <span className="arc-row-label">[{m.category}] {m.content}</span>
-                  <span className="arc-row-meta">{m.createdAt}</span>
-                  <span className="arc-spacer" />
-                  <button className="arc-iconbtn" onClick={() => client.send({ type: "memory/delete", index: m.index })} title="Delete"><Trash2 size={14} /></button>
-                </div>
-              </li>
-            ))}
-          </ul>
-        )}
-      </Section>
+    <Section collapsible title="Memories" description="Persistent facts, preferences, and gotchas saved across sessions.">
+      {memLoading ? <p className="arc-empty">Loading...</p> : memories.length === 0 ? <p className="arc-empty">No memories stored.</p> : (
+        <ul className="arc-rows">
+          {memories.map((m) => (
+            <li key={m.index} className="arc-row">
+              <div className="arc-row-main">
+                <span className="arc-row-label">[{m.category}] {m.content}</span>
+                <span className="arc-row-meta">{m.createdAt}</span>
+                <span className="arc-spacer" />
+                <button className="arc-iconbtn" onClick={() => client.send({ type: "memory/delete", index: m.index })} title="Delete"><Trash2 size={14} /></button>
+              </div>
+            </li>
+          ))}
+        </ul>
+      )}
+    </Section>
   );
 }
 function HooksSection({ client, onUseChat }: { client: RpcClient; onUseChat?: (text: string) => void }) {
@@ -1914,45 +2005,45 @@ function HooksSection({ client, onUseChat }: { client: RpcClient; onUseChat?: (t
     return off;
   }, [client]);
   return (
-      <Section collapsible title="Hooks" description="Custom scripts on lifecycle events. Configured in ~/.arc/hooks.json or the centralized workspace hooks file.">
-        {hooks.length === 0 && (
-          <div className="arc-hook-empty">
-            <p className="arc-empty">No hooks configured.</p>
-            <p className="arc-hint-text">Add hooks to <code>~/.arc/hooks.json</code> for events like <strong>session.start</strong>, <strong>pre.tool</strong>, <strong>post.tool</strong>, or <strong>stop</strong>.</p>
-          </div>
-        )}
-        <div className="arc-hook-panel">
-          {hooks.map((h, i) => (
-            <div key={i} className="arc-hook-item">
-              <div className="arc-hook-item-head">
-                <span className="arc-hook-item-event">{h.event}</span>
-                {[h.matchers?.tool, h.matchers?.mode, h.matchers?.modelTier].filter(Boolean).length > 0 && (
-                  <span className="arc-row-meta">matcher: {[h.matchers?.tool, h.matchers?.mode, h.matchers?.modelTier].filter(Boolean).join(", ")}</span>
-                )}
-              </div>
-              <div className="arc-hook-item-cmd">{h.command}</div>
+    <Section collapsible title="Hooks" description="Custom scripts on lifecycle events. Configured in ~/.arc/hooks.json or the centralized workspace hooks file.">
+      {hooks.length === 0 && (
+        <div className="arc-hook-empty">
+          <p className="arc-empty">No hooks configured.</p>
+          <p className="arc-hint-text">Add hooks to <code>~/.arc/hooks.json</code> for events like <strong>session.start</strong>, <strong>pre.tool</strong>, <strong>post.tool</strong>, or <strong>stop</strong>.</p>
+        </div>
+      )}
+      <div className="arc-hook-panel">
+        {hooks.map((h, i) => (
+          <div key={i} className="arc-hook-item">
+            <div className="arc-hook-item-head">
+              <span className="arc-hook-item-event">{h.event}</span>
+              {[h.matchers?.tool, h.matchers?.mode, h.matchers?.modelTier].filter(Boolean).length > 0 && (
+                <span className="arc-row-meta">matcher: {[h.matchers?.tool, h.matchers?.mode, h.matchers?.modelTier].filter(Boolean).join(", ")}</span>
+              )}
             </div>
-          ))}
-        </div>
-        <div className="arc-hook-editor-actions">
-          {onUseChat && (
-            <button className="arc-btn-ghost" title="Opens the chat with a ready-to-send prompt" onClick={() => onUseChat(GENERATE_HOOK_PROMPT)}>
-              Generate with Arc
-            </button>
-          )}
-        </div>
-      </Section>
+            <div className="arc-hook-item-cmd">{h.command}</div>
+          </div>
+        ))}
+      </div>
+      <div className="arc-hook-editor-actions">
+        {onUseChat && (
+          <button className="arc-btn-ghost" title="Opens the chat with a ready-to-send prompt" onClick={() => onUseChat(GENERATE_HOOK_PROMPT)}>
+            Generate with Arc
+          </button>
+        )}
+      </div>
+    </Section>
   );
 }
-function WorkspaceTab({ client, models }: { client: RpcClient; models: ModelDescriptor[] }) {
-  const [prideLogo, setPrideLogo] = useState<"always" | "june" | "never">("june");
-  const [toolTree, setToolTree] = useState<"auto" | "collapsed">("auto");
-  const [groupSummary, setGroupSummary] = useState<"count" | "tools" | "ai">("count");
-  const [autoOpenDiff, setAutoOpenDiff] = useState(true);
-  const [fontFamily, setFontFamily] = useState<string>("atkinson");
-  const [monoFontFamily, setMonoFontFamily] = useState<string>("ibm-plex-mono");
-  const [customFontFamily, setCustomFontFamily] = useState<string>("");
-  const [customMonoFontFamily, setCustomMonoFontFamily] = useState<string>("");
+function WorkspaceTab({ client, models, providers }: { client: RpcClient; models: ModelDescriptor[]; providers: ProviderSummary[] }) {
+  const [prideLogo, setPrideLogo] = useConfig(client, "arc.appearance.prideLogo", "june" as "always" | "june" | "never", asEnum(["always", "june", "never"] as const, "june"));
+  const [toolTree, setToolTree] = useConfig(client, "arc.appearance.toolTree", "auto" as "auto" | "collapsed", (v) => (v === "auto" ? "auto" : "collapsed"));
+  const [groupSummary, setGroupSummary] = useConfig(client, "arc.appearance.toolGroupSummary", "count" as "count" | "tools" | "ai", (v) => (v === "tools" ? "tools" : v === "ai" ? "ai" : "count"));
+  const [autoOpenDiff, setAutoOpenDiff] = useConfig(client, "arc.diffView.autoOpen", true, asBooleanDefaultTrue);
+  const [fontFamily, setFontFamily] = useConfig(client, "arc.appearance.fontFamily", "atkinson", asString("atkinson"));
+  const [monoFontFamily, setMonoFontFamily] = useConfig(client, "arc.appearance.monoFontFamily", "ibm-plex-mono", asString("ibm-plex-mono"));
+  const [customFontFamily, setCustomFontFamily, commitCustomFontFamily] = useConfig(client, "arc.appearance.customFontFamily", "", asString(), true);
+  const [customMonoFontFamily, setCustomMonoFontFamily, commitCustomMonoFontFamily] = useConfig(client, "arc.appearance.customMonoFontFamily", "", asString(), true);
   const flushTimers = useRef<{ ui?: ReturnType<typeof setTimeout>; mono?: ReturnType<typeof setTimeout> }>({});
   useEffect(() => () => {
     if (flushTimers.current.ui) clearTimeout(flushTimers.current.ui);
@@ -1962,22 +2053,12 @@ function WorkspaceTab({ client, models }: { client: RpcClient; models: ModelDesc
     const t = flushTimers.current;
     if (which === "ui") {
       if (t.ui) clearTimeout(t.ui);
-      t.ui = setTimeout(() => client.send({ type: SET, key: "arc.appearance.customFontFamily", value: value.trim() }), 800);
+      t.ui = setTimeout(() => commitCustomFontFamily(value.trim()), 800);
     } else {
       if (t.mono) clearTimeout(t.mono);
-      t.mono = setTimeout(() => client.send({ type: SET, key: "arc.appearance.customMonoFontFamily", value: value.trim() }), 800);
+      t.mono = setTimeout(() => commitCustomMonoFontFamily(value.trim()), 800);
     }
   };
-  useEffect(() => {
-    void client.request("arc.appearance.prideLogo").then((v) => setPrideLogo(v === "always" || v === "never" ? v as typeof prideLogo : "june"));
-    void client.request("arc.appearance.toolTree").then((v) => setToolTree(v === "auto" ? "auto" : "collapsed"));
-    void client.request("arc.appearance.toolGroupSummary").then((v) => setGroupSummary(v === "tools" ? "tools" : v === "ai" ? "ai" : "count"));
-    void client.request("arc.diffView.autoOpen").then((v) => setAutoOpenDiff(v !== false));
-    void client.request("arc.appearance.fontFamily").then((v) => setFontFamily(typeof v === "string" ? v : "atkinson"));
-    void client.request("arc.appearance.monoFontFamily").then((v) => setMonoFontFamily(typeof v === "string" ? v : "ibm-plex-mono"));
-    void client.request("arc.appearance.customFontFamily").then((v) => setCustomFontFamily(typeof v === "string" ? v : ""));
-    void client.request("arc.appearance.customMonoFontFamily").then((v) => setCustomMonoFontFamily(typeof v === "string" ? v : ""));
-  }, [client]);
   return (
     <>
       <Section collapsible title="Appearance" description="Visual preferences for the chat interface.">
@@ -1986,7 +2067,7 @@ function WorkspaceTab({ client, models }: { client: RpcClient; models: ModelDesc
             <span className="arc-row-label">Pride logo</span>
             <span className="arc-row-meta">when to show the pride variant in the welcome text and sidebar</span>
             <span className="arc-spacer" />
-            <select className="arc-input arc-input-sm" value={prideLogo} onChange={(e) => { const v = e.target.value as typeof prideLogo; setPrideLogo(v); client.send({ type: SET, key: "arc.appearance.prideLogo", value: v }); }}>
+            <select className="arc-input arc-input-sm" value={prideLogo} onChange={(e) => setPrideLogo(e.target.value as typeof prideLogo)}>
               <option value="june">june</option>
               <option value="always">always</option>
               <option value="never">never</option>
@@ -1996,7 +2077,7 @@ function WorkspaceTab({ client, models }: { client: RpcClient; models: ModelDesc
             <span className="arc-row-label">Tool call tree</span>
             <span className="arc-row-meta">how tool call trees expand and collapse</span>
             <span className="arc-spacer" />
-            <select className="arc-input arc-input-sm" value={toolTree} onChange={(e) => { const v = e.target.value as typeof toolTree; setToolTree(v); client.send({ type: SET, key: "arc.appearance.toolTree", value: v }); }}>
+            <select className="arc-input arc-input-sm" value={toolTree} onChange={(e) => setToolTree(e.target.value as typeof toolTree)}>
               <option value="auto">auto</option>
               <option value="collapsed">collapsed</option>
             </select>
@@ -2005,7 +2086,7 @@ function WorkspaceTab({ client, models }: { client: RpcClient; models: ModelDesc
             <span className="arc-row-label">Tool run summary</span>
             <span className="arc-row-meta">how a finished chain of tool calls is titled in the chat</span>
             <span className="arc-spacer" />
-            <select className="arc-input arc-input-sm" value={groupSummary} onChange={(e) => { const v = e.target.value as typeof groupSummary; setGroupSummary(v); client.send({ type: SET, key: "arc.appearance.toolGroupSummary", value: v }); }}>
+            <select className="arc-input arc-input-sm" value={groupSummary} onChange={(e) => setGroupSummary(e.target.value as typeof groupSummary)}>
               <option value="count">count</option>
               <option value="tools">top tools</option>
               <option value="ai">summary</option>
@@ -2015,13 +2096,13 @@ function WorkspaceTab({ client, models }: { client: RpcClient; models: ModelDesc
             <span className="arc-row-label">Auto-open diff</span>
             <span className="arc-row-meta">stream file-edit diffs into the main-window diff editor as they're generated</span>
             <span className="arc-spacer" />
-            <Toggle checked={autoOpenDiff} onChange={(v) => { setAutoOpenDiff(v); client.send({ type: SET, key: "arc.diffView.autoOpen", value: v }); }} />
+            <Toggle checked={autoOpenDiff} onChange={setAutoOpenDiff} />
           </div></li>
           <li className="arc-row"><div className="arc-row-main">
             <span className="arc-row-label">UI font</span>
             <span className="arc-row-meta">font for the chat interface (self-hosted)</span>
             <span className="arc-spacer" />
-            <select className="arc-input arc-input-sm" value={fontFamily} onChange={(e) => { const v = e.target.value; setFontFamily(v); client.send({ type: SET, key: "arc.appearance.fontFamily", value: v }); applyFonts(v, customFontFamily, monoFontFamily, customMonoFontFamily); }}>
+            <select className="arc-input arc-input-sm" value={fontFamily} onChange={(e) => { const v = e.target.value; setFontFamily(v); applyFonts(v, customFontFamily, monoFontFamily, customMonoFontFamily); }}>
               {UI_FONT_OPTIONS.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
               <option value="custom">Custom...</option>
             </select>
@@ -2038,7 +2119,7 @@ function WorkspaceTab({ client, models }: { client: RpcClient; models: ModelDesc
             <span className="arc-row-label">Mono font</span>
             <span className="arc-row-meta">monospace font for code blocks and tool output (self-hosted)</span>
             <span className="arc-spacer" />
-            <select className="arc-input arc-input-sm" value={monoFontFamily} onChange={(e) => { const v = e.target.value; setMonoFontFamily(v); client.send({ type: SET, key: "arc.appearance.monoFontFamily", value: v }); applyFonts(fontFamily, customFontFamily, v, customMonoFontFamily); }}>
+            <select className="arc-input arc-input-sm" value={monoFontFamily} onChange={(e) => { const v = e.target.value; setMonoFontFamily(v); applyFonts(fontFamily, customFontFamily, v, customMonoFontFamily); }}>
               {MONO_FONT_OPTIONS.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
               <option value="custom">Custom...</option>
             </select>
@@ -2054,6 +2135,7 @@ function WorkspaceTab({ client, models }: { client: RpcClient; models: ModelDesc
         </ul>
       </Section>
       <ComposerSection client={client} />
+      <AutoModeSection client={client} providers={providers} />
       <ProxySection client={client} />
       <TitlesSection client={client} models={models} />
       <ImagesSection client={client} models={models} />
@@ -2064,7 +2146,7 @@ function WorkspaceTab({ client, models }: { client: RpcClient; models: ModelDesc
 }
 function AboutSection({ logoTextUri, version, client }: { logoTextUri: string; version: string; client: RpcClient }) {
   return (
-    <div className="arc-about" style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: "clamp(8px, 1.5vw, 16px)", padding: "clamp(24px, 4vw, 56px) 0" }}>
+    <div className="arc-about" data-section-slug="about" style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: "clamp(8px, 1.5vw, 16px)", padding: "clamp(24px, 4vw, 56px) 0" }}>
       <img className="arc-about-logo-text" src={logoTextUri} alt="Arc" style={{ width: "100%", maxWidth: 560, height: "auto" }} />
       <p className="arc-about-version" style={{ margin: 0, fontSize: "clamp(12px, 1.5vw, 17px)", fontWeight: 600 }}>v{version} <a href="#" onClick={(e) => { e.preventDefault(); const tag = version.replace(/[^0-9a-zA-Z.]/g, "").slice(0, 24); if (tag) client.send({ type: "ui/openExternal", url: `https://khrotu.org/blogs/arc-v${tag.replace(/\./g, "-")}-release` }); }} style={{ fontWeight: 400, fontSize: "clamp(10px, 1.1vw, 13px)" }}>(Update Log)</a></p>
       <p className="arc-about-alpha" style={{ display: "flex", gap: "clamp(4px, 0.8vw, 10px)", alignItems: "flex-start", fontSize: "clamp(11px, 1.2vw, 13px)", color: "var(--vscode-descriptionForeground)", margin: 0, maxWidth: 560 }}>
@@ -2077,13 +2159,6 @@ function AboutSection({ logoTextUri, version, client }: { logoTextUri: string; v
         <ExperimentalSection client={client} />
       </div>
     </div>
-  );
-}
-function Toggle({ checked, onChange }: { checked: boolean; onChange: (v: boolean) => void }) {
-  return (
-    <button className={`arc-toggle ${checked ? "is-on" : ""}`} role="switch" aria-checked={checked} onClick={() => onChange(!checked)}>
-      <span className="arc-toggle-knob" />
-    </button>
   );
 }
 function fuzzyMatch(query: string, target: string): boolean {
@@ -2106,4 +2181,81 @@ function searchCatalog(entries: ModelCatalogEntry[], query: string): ModelCatalo
     if (hit) out.push(e);
   }
   return out;
+}
+type SettingsSearchEntry = { tab: Tab; title: string; texts: string[] };
+type SettingsSearchResult = { tab: Tab; title: string; snippet: string; score: number };
+function scoreSettingsCandidate(query: string, candidate: string): number | null {
+  const q = query.trim().toLowerCase();
+  const c = candidate.toLowerCase();
+  if (!q || !c) return null;
+  const idx = c.indexOf(q);
+  if (idx >= 0) return idx + c.length * 0.001;
+  const words = q.split(/\s+/).filter(Boolean);
+  if (words.length > 0 && words.every((w) => c.includes(w))) {
+    const first = c.indexOf(words[0]);
+    return 1000 + (first >= 0 ? first : c.length) + c.length * 0.001;
+  }
+  if (words.length > 0 && words.every((w) => fuzzyMatch(w, c))) {
+    return 2000 + c.length * 0.001;
+  }
+  return null;
+}
+function searchSettings(
+  query: string,
+  models: ModelDescriptor[],
+  providers: ProviderSummary[],
+  toolCatalog: ToolSpec[],
+): SettingsSearchResult[] {
+  const q = query.trim();
+  if (!q) return [];
+  const toolTexts = toolCatalog.flatMap((t) => [t.name, t.description]);
+  const entries: SettingsSearchEntry[] = [
+    { tab: "models", title: "Models", texts: ["Models", "Add model", "model label", "context window", "max output tokens", "multimodal", "bind provider", "remote slug", ...models.map((m) => m.label)] },
+    { tab: "providers", title: "Providers", texts: ["Providers", "Add provider", "Set up", "Limited-time offer: free access to the MiMo-V2.6-Pro model for all users. Set up in one click.", "Internal", ...providers.map((p) => p.label), ...providers.map((p) => p.kind)] },
+    { tab: "agent", title: "System prompts", texts: ["System prompts", "Higher-precedence content overrides lower. Supports {{workspace}}, {{os}}, {{date}}.", "Global default", "built into the extension", "~/.arc/workspaces/*/prompt.md", "workspace prompt", "AGENTS.md / CLAUDE.md · ~/.arc/workspaces/*/instructions.md", "auto-loaded rules files", "~/.arc/workspaces/*/prompts/*.md", "per-mode prompt overrides"] },
+    { tab: "agent", title: "Modes", texts: ["Modes", "Custom agent modes with their own prompt, tools, write scope, and model.", "New mode", "Name, prompt, and at least one tool are required.", "Mode slug must be lowercase alphanumeric with hyphens only."] },
+    { tab: "agent", title: "Security", texts: ["Security", "Protection against prompt injection from untrusted content.", "Prompt-injection protection", "scans tool output, memory writes, skills, and repo instructions; quarantines high-confidence injections before they reach the model", "off (no scanning)", "balanced", "strict"] },
+    { tab: "agent", title: "Compaction", texts: ["Compaction", "Controls when and how conversation context is summarized.", "Strategy", "model-aware", "fixed", "Compact at", "% of context window", "Safety margin", "extra headroom below the learned output reserve"] },
+    { tab: "agent", title: "Memories", texts: ["Memories", "Persistent facts, preferences, and gotchas saved across sessions.", "No memories stored."] },
+    { tab: "agent", title: "Verification", texts: ["Verification", "Runs centralized ~/.arc workspace verification commands after edits and feeds failures back to the agent.", "Retry strategy", "how many times to retry after a failed verification", "off", "default", "custom...", "Max retries"] },
+    { tab: "agent", title: "Reasoning", texts: ["Reasoning", "How much the model reasons before responding on new chats.", "Default effort", "reasoning budget for new conversations", "none", "minimal", "low", "medium", "high", "xhigh", "max"] },
+    { tab: "tools", title: "Tool calls", texts: ["Tool calls"] },
+    { tab: "tools", title: "Enable/disable tool calls", texts: ["Enable/disable tool calls", "Pick a preset or unselect tools the agent doesn't need.", "Balanced (default)", "Custom…", ...toolTexts] },
+    { tab: "tools", title: "Shell", texts: ["Shell", "Approvals are in the chat top bar.", "Terminal", "the shell that interprets shell tool commands", "Run commands", "where shell tool commands execute", "Sandbox", "native OS sandboxing for Arc-handled shell commands (fails closed when unavailable)", "off", "read-only", "workspace", "system", "arc-handled", "integrated"] },
+    { tab: "tools", title: "Web search", texts: ["Web search", "API used by the web.search tool. Applies to new chats.", "Backend", "built-in (free)", "exa", "firecrawl", "parallel", "tavily", "API key"] },
+    { tab: "tools", title: "MCP", texts: ["MCP"] },
+    { tab: "tools", title: "Configured servers", texts: ["Configured servers", "MCP servers expose tools to the agent.", "Add server", "server name", "stdio", "http", "sse"] },
+    { tab: "tools", title: "Marketplace", texts: ["Marketplace", "Browse the official MCP registry for ready-to-install servers.", "filter by name..."] },
+    { tab: "tools", title: "Hooks", texts: ["Hooks", "Custom scripts on lifecycle events. Configured in ~/.arc/hooks.json or the centralized workspace hooks file.", "No hooks configured.", "session.start", "pre.tool", "post.tool", "stop"] },
+    { tab: "workspace", title: "Appearance", texts: ["Appearance", "Visual preferences for the chat interface.", "Pride logo", "when to show the pride variant in the welcome text and sidebar", "Tool call tree", "how tool call trees expand and collapse", "Tool run summary", "how a finished chain of tool calls is titled in the chat", "Auto-open diff", "stream file-edit diffs into the main-window diff editor as they're generated", "UI font", "font for the chat interface (self-hosted)", "Mono font", "monospace font for code blocks and tool output (self-hosted)"] },
+    { tab: "workspace", title: "Composer", texts: ["Composer", "Prompt handling before sending.", "Prompt polish", "rewrite prompts before sending", "off", "basic", "polish"] },
+    { tab: "workspace", title: "Auto mode", texts: ["Auto mode", "How Auto mode picks a model for each prompt.", "Routing quality", "model strength vs cost for Auto mode", "Route directly", "skip the routed-model confirmation and send immediately", "Router provider", "built-in difficulty model or OpenRouter Decisions", "Decisions model", "typed-judgment model used for routing"] },
+    { tab: "workspace", title: "Proxy", texts: ["Proxy", "Optional HTTP/HTTPS proxy URLs. Category settings override the fallback.", "URL", "fallback for all categories", "Provider", "model provider API calls (OpenAI, Anthropic, Ollama, etc.)", "Web", "web.fetch and web.search tools", "Shell", "sets HTTP_PROXY / HTTPS_PROXY env vars on shell commands"] },
+    { tab: "workspace", title: "Titles", texts: ["Titles", "How new chat titles are generated.", "Method", "first 40 chars"] },
+    { tab: "workspace", title: "Images", texts: ["Images", "How attached images are handled when the active model is not multimodal.", "Describe images with", "model used to describe images for non-VL models"] },
+    { tab: "workspace", title: "Sounds & Notifications", texts: ["Sounds & Notifications", "Attention sounds and OS notifications for agent activity.", "OS notifications", "show system notifications on agent events", "Enabled", "play sounds on agent events", "Sound", "style of the attention sound", "Volume", "audio loudness (0-100)", "Task complete", "when a turn finishes", "Approval needed", "when Arc asks for permission", "Errors", "when a turn fails"] },
+    { tab: "workspace", title: "Discord", texts: ["Discord", "Show the file the agent is editing as your Discord rich presence.", "Spoof RPC", "report agent file edits to Discord extensions"] },
+    { tab: "about", title: "About", texts: ["About", "beta testing", "Update Log", "Features, APIs, and configuration formats may change without notice."] },
+    { tab: "about", title: "Import data", texts: ["Import data", "Import data from...", "chat history", "Select an extension"] },
+    { tab: "about", title: "Delete user data", texts: ["Delete user data", "Chat history", "all saved chats", "Provider keys", "stored API keys and MCP secrets", "Checkpoints", "saved file-restore points", "Agent state", "persisted agent snapshots"] },
+    { tab: "about", title: "Experimental", texts: ["Experimental", "Enable OpenCode Zen backend debugging override"] },
+  ];
+  const results: SettingsSearchResult[] = [];
+  for (const entry of entries) {
+    let bestScore: number | null = null;
+    let bestSnippet: string | null = null;
+    for (const text of entry.texts) {
+      const s = scoreSettingsCandidate(q, text);
+      if (s == null) continue;
+      if (bestScore == null || s < bestScore) {
+        bestScore = s;
+        bestSnippet = text;
+      }
+    }
+    if (bestScore != null && bestSnippet != null) {
+      results.push({ tab: entry.tab, title: entry.title, snippet: bestSnippet, score: bestScore });
+    }
+  }
+  results.sort((a, b) => a.score - b.score || a.title.localeCompare(b.title));
+  return results;
 }

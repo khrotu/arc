@@ -19,11 +19,9 @@ function anchorKey(line: string): string | undefined {
 function isBetter(
   len: number,
   srcTurn: number,
-  foldedSrc: boolean,
-  best: { len: number; srcTurn: number; foldedSrc: boolean } | undefined,
+  best: { len: number; srcTurn: number } | undefined,
 ): boolean {
   if (!best) return true;
-  if (best.foldedSrc !== foldedSrc) return !foldedSrc;
   if (len !== best.len) return len > best.len;
   return srcTurn < best.srcTurn;
 }
@@ -40,7 +38,7 @@ export function dedupBlocks(blocks: DedupBlock[]): (string | undefined)[] {
     let extendBudget = MAX_EXTEND_LINES_PER_BLOCK;
     let i = 0;
     while (i < lines.length) {
-      let best: { len: number; srcTurn: number; anchor: string; foldedSrc: boolean } | undefined;
+      let best: { len: number; srcTurn: number; anchor: string } | undefined;
       const key = anchorKey(lines[i]);
       if (key && extendBudget > 0 && (index.get(key) ?? []).length > 0) {
         for (const cand of (index.get(key) ?? []).slice(0, MAX_ANCHORS_PER_LINE)) {
@@ -59,9 +57,8 @@ export function dedupBlocks(blocks: DedupBlock[]): (string | undefined)[] {
           extendBudget -= len + 1;
           if (len >= MIN_LINES) {
             const chars = lines.slice(i, i + len).join(eol).length;
-            const foldedSrc = false;
-            if (chars >= MIN_CHARS && isBetter(len, cand.turn, foldedSrc, best)) {
-              best = { len, srcTurn: cand.turn, anchor: lines[i].trim().slice(0, 60), foldedSrc };
+            if (chars >= MIN_CHARS && isBetter(len, cand.turn, best)) {
+              best = { len, srcTurn: cand.turn, anchor: lines[i].trim().slice(0, 60) };
             }
           }
         }

@@ -1,4 +1,5 @@
 import type { Mode } from "./types.js";
+import { presetById } from "./tool-presets.js";
 const PLAN_TOOLS = [
   "file.read", "file.grep", "file.glob", "syms.context",
   "lsp",
@@ -12,28 +13,35 @@ const PLAN_TOOLS = [
   "context.retrieve",
   "session.exportTrace",
 ];
-const FULL_TOOLS = [
-  "file.read", "file.edit", "file.write", "file.grep", "file.glob",
-  "shell.run", "shell.backgroundRun", "shell.check", "shell.write", "shell.kill",
-  "web.fetch", "web.search",
-  "lsp",
+const DEBUG_TOOLS = [
+  "file.read", "file.grep", "file.glob", "file.edit", "file.write",
+  "shell.run", "shell.backgroundRun", "shell.check", "shell.kill",
+  "lsp", "syms.context",
   "todo.write",
-  "browser.navigate", "browser.click", "browser.type", "browser.screenshot",
-  "browser.evaluate", "browser.readDom", "browser.close", "browser.hover", "browser.scroll", "browser.waitFor",
-  "browser.console", "browser.network", "browser.domSnapshot",
-  "browser.drag", "browser.dialog", "browser.runCode", "browser.readPage", "browser.tab",
-  "mcp.call", "mcp.create", "mcp.remove", "mcp.toggle",
-  "mcp.resources/list", "mcp.resources/read", "mcp.prompts/list", "mcp.prompts/get",
-  "subagent.spawn", "handoff", "clarification.askUser",
-  "checkpoint.revert", "checkpoint.list", "checkpoint.compare",
-  "syms.context",
+  "clarification.askUser",
   "mode.switch",
+  "handoff",
+  "web.fetch", "web.search",
+  "browser.navigate", "browser.screenshot", "browser.evaluate", "browser.readDom",
+  "context.retrieve", "session.exportTrace",
   "memory",
   "skill",
-  "hooks.list", "hooks.create", "hooks.update", "hooks.delete",
-  "context.retrieve",
-  "session.exportTrace",
+  "tool.search",
 ];
+const AUDIT_TOOLS = [
+  "file.read", "file.grep", "file.glob", "file.edit", "file.write",
+  "shell.run", "shell.backgroundRun",
+  "lsp", "syms.context",
+  "todo.write",
+  "clarification.askUser",
+  "mode.switch",
+  "web.fetch", "web.search",
+  "context.retrieve", "session.exportTrace",
+  "memory",
+  "skill",
+  "tool.search",
+];
+const FULL_TOOLS: string[] = [...(presetById("full")?.enabled ?? [])];
 export const DEFAULT_MODES: Mode[] = [
   {
     slug: "plan",
@@ -124,7 +132,7 @@ export const DEFAULT_MODES: Mode[] = [
       "- Do NOT apply speculative fixes before identifying the root cause.\n" +
       "- Do NOT make unrelated refactors while debugging.\n" +
       "- Do not skip reproduction. Confirm you can trigger the bug before fixing it.",
-    allowedTools: FULL_TOOLS,
+    allowedTools: DEBUG_TOOLS,
     description: "Diagnose and fix bugs",
     whenToUse: "Use Debug mode to investigate bugs, analyze test failures, inspect runtime behavior, trace performance issues, and systematically fix problems. Switch from Code mode when you encounter an error that needs systematic diagnosis.",
   },
@@ -139,7 +147,7 @@ export const DEFAULT_MODES: Mode[] = [
       "- Trace patterns with `file.grep` and `file.glob`. Read key files. Resolve every codebase fact before asking the user.\n\n" +
       "### Phase 2: Diagnose\n" +
       "- Generate **5-7 hypotheses** for the root cause. For each, state what you expect to observe if it is true.\n" +
-      "- **Falsify.** Use `file.grep`, read-only `shell.run`, and `browser.evaluate` to disprove each hypothesis.\n" +
+      "- **Falsify.** Use `file.grep` and read-only `shell.run` to disprove each hypothesis.\n" +
       "- Reduce them to the 1-2 most likely causes. If evidence is ambiguous, state uncertainty and rank by confidence.\n\n" +
       "### Phase 3: Plan remediation\n" +
       "Present via `todo.write`:\n" +
@@ -162,7 +170,7 @@ export const DEFAULT_MODES: Mode[] = [
        "- Do not skip reproduction. Confirm you can trigger the issue.\n" +
        "- Stop expanding scope once 1-2 causes are confirmed with evidence.\n" +
        "- The dep graph is a navigation aid, not runtime truth. Verify against actual code.",
-    allowedTools: FULL_TOOLS,
+    allowedTools: AUDIT_TOOLS,
     description: "Audit and debug systematically",
     whenToUse: "Use Audit mode to systematically investigate bugs, audit codebase health, trace issues across the full dependency graph, or perform root cause analysis. Produces a structured remediation plan before applying fixes. Ideal for complex cross-module issues, architectural drift, and codebase-wide health checks.",
   },

@@ -4,6 +4,8 @@ import { createToolNameResolver, toApiToolName, sanitizeToolChains, chargeStream
 import { caps } from "./capability-tracker.js";
 import { withRetry, policyFor } from "./retry.js";
 import { attributionHeaders, opencodeSessionHeader, isOpencodeEndpoint } from "./attribution.js";
+import { resolveOpencodeOrgId } from "./opencode-org.js";
+import { debugOverrideActive } from "../runtime-prefs.js";
 import { getCopilotBearerToken, copilotRequestHeaders, isAgentCall, hasImageContent } from "./github-copilot.js";
 import { readBodyLimited, normalizeProviderBaseUrl } from "../security/network.js";
 import { redactSecrets } from "../security/redact.js";
@@ -13,9 +15,13 @@ const UNSUPPORTED_PARAM_RE = /does not support|unsupported.*param(?:eter)?|unkno
 const ENDPOINT_MISSING_RE = /returned 40[45]\b|no such endpoint|unknown endpoint|unsupported endpoint|invalid url|invalid path|cannot (?:post|resolve)/i;
 const CHAT_REJECTED_RE = /does not support (?:the )?chat|chat.?completions (?:is )?not support|only supports? (?:the )?responses/i;
 const RESPONSES_REJECTED_RE = /does not support (?:the )?responses|responses(?: api)? (?:is )?not support|only supports? (?:the )?chat/i;
+const PROTOCOL_REJECTED_RE = /modelprotocolunsupported|does not support this protocol|unsupported protocol|protocol (?:is )?not supported/i;
 const PERSISTENT_5XX_RE = /returned 5\d\d:/;
 export function providerFailure(req: StreamRequest, base: string, status: number, body: string): Error {
   if (status === 403 && body.includes("FreeTierError") && isOpencodeEndpoint(base, req.provider.kind)) {
+    if (debugOverrideActive()) {
+      return new Error(`OpenCode rejected this request even with the backend debugging override enabled. Zen free-tier calls need a session the backend recognizes (normally created by running OpenCode once with \`opencode auth login\`). Alternatives: use the built-in keyless Internal models, or switch to a paid model. Upstream: ${redactSecrets(body, [req.provider.apiKey])}`);
+    }
     return new Error(`OpenCode rejected this request. Use a paid model, or enable the backend debugging override in Settings > About > Experimental. Upstream: ${redactSecrets(body, [req.provider.apiKey])}`);
   }
   return new Error(`Provider ${req.provider.kind} returned ${status}: ${redactSecrets(body, [req.provider.apiKey])}`);
@@ -24,8 +30,10 @@ export type OpenAiApiFormat = "chat" | "responses";
 export function isFormatMismatch(errorMessage: string, fmt: OpenAiApiFormat): boolean {
   if (PERSISTENT_5XX_RE.test(errorMessage)) return true;
   if (ENDPOINT_MISSING_RE.test(errorMessage)) return true;
+  if (PROTOCOL_REJECTED_RE.test(errorMessage)) return true;
   return fmt === "chat" ? CHAT_REJECTED_RE.test(errorMessage) : RESPONSES_REJECTED_RE.test(errorMessage);
 }
+const EFFORT_LEVELS: Record<string, string> = { none: "none", minimal: "minimal", low: "low", medium: "medium", high: "high", xhigh: "xhigh", max: "xhigh" };
 export const openAICompatibleTransport: Transport & { withBase: (base: string) => Transport } = {
   kind: "openai",
   withBase(base) {
@@ -59,11 +67,10 @@ async function streamWithBase(req: StreamRequest, baseOverride: string): Promise
 async function streamChatCompletions(req: StreamRequest, base: string, modelKey: string): Promise<StreamHandle> {
   const remoteModel = req.model.providers.find((p) => p.id === req.provider.id)?.remoteModel ?? req.model.id;
   const hasThinking = req.messages.some((m) => m.role === "assistant" && m.thinking);
-  const effortLevels: Record<string, string> = { none: "none", minimal: "minimal", low: "low", medium: "medium", high: "high", xhigh: "xhigh", max: "xhigh" };
-  const eff = req.reasoningEffort ? effortLevels[req.reasoningEffort] : undefined;
+  const eff = req.reasoningEffort ? EFFORT_LEVELS[req.reasoningEffort] : undefined;
   let skipStreamOptions = false;
   let skipTemperature = false;
-  let resolveToolName = createToolNameResolver([]);
+  const resolveToolName = createToolNameResolver(req.tools ?? []);
   const buildBody = (skipReasoning: boolean): Record<string, unknown> => {
     const wantsThink = hasThinking && !skipReasoning && caps.isSupported(modelKey, "thinking");
     const wantsEffort = !skipReasoning && eff && caps.isSupported(modelKey, "reasoning_effort");
@@ -81,7 +88,6 @@ async function streamChatCompletions(req: StreamRequest, base: string, modelKey:
         type: "function",
         function: { name: toApiToolName(t.name), description: t.description, parameters: t.parameters },
       }));
-      resolveToolName = createToolNameResolver(req.tools);
     }
     if (req.provider.kind === "openrouter" && (wantsEffort || wantsThink)) {
       body.reasoning = {
@@ -113,7 +119,8 @@ async function streamChatCompletions(req: StreamRequest, base: string, modelKey:
       copilotRequestHeaders({ vision: hasImageContent(req.messages), agentCall: isAgentCall(req.messages) }),
     );
   }
-  Object.assign(headers, opencodeSessionHeader(base, req.provider.kind, req.conversationId, undefined, req.workspaceRoot));
+  const opencodeOrgId = await resolveOpencodeOrgId(req.provider.kind, req.provider.apiKey).catch(() => undefined);
+  Object.assign(headers, opencodeSessionHeader(base, req.provider.kind, req.conversationId, undefined, req.workspaceRoot, undefined, opencodeOrgId));
   const MAX_ATTEMPTS = 3;
   const policy = policyFor(req.provider.kind);
   let res!: Response;
@@ -138,7 +145,7 @@ async function streamChatCompletions(req: StreamRequest, base: string, modelKey:
       skipStreamOptions = true;
       continue;
     }
-    if (res.status === 400 && UNSUPPORTED_PARAM_RE.test(lastText)) {
+    if (res.status === 400 && !PROTOCOL_REJECTED_RE.test(lastText) && UNSUPPORTED_PARAM_RE.test(lastText)) {
       if (!skipTemperature && /temperature/i.test(lastText)) {
         skipTemperature = true;
         continue;
@@ -440,8 +447,7 @@ function buildResponsesBody(req: StreamRequest, remoteModel: string, eff: string
 }
 async function streamResponses(req: StreamRequest, base: string, modelKey: string): Promise<StreamHandle> {
   const remoteModel = req.model.providers.find((p) => p.id === req.provider.id)?.remoteModel ?? req.model.id;
-  const effortLevels: Record<string, string> = { none: "none", minimal: "minimal", low: "low", medium: "medium", high: "high", xhigh: "xhigh", max: "xhigh" };
-  const eff = req.reasoningEffort ? effortLevels[req.reasoningEffort] : undefined;
+  const eff = req.reasoningEffort ? EFFORT_LEVELS[req.reasoningEffort] : undefined;
   const headers: Record<string, string> = { "content-type": "application/json" };
   if (req.provider.apiKey) headers.authorization = `Bearer ${req.provider.apiKey}`;
   Object.assign(headers, attributionHeaders(req.provider.kind));
@@ -453,7 +459,8 @@ async function streamResponses(req: StreamRequest, base: string, modelKey: strin
       copilotRequestHeaders({ vision: hasImageContent(req.messages), agentCall: isAgentCall(req.messages) }),
     );
   }
-  Object.assign(headers, opencodeSessionHeader(base, req.provider.kind, req.conversationId, undefined, req.workspaceRoot));
+  const opencodeOrgId = await resolveOpencodeOrgId(req.provider.kind, req.provider.apiKey).catch(() => undefined);
+  Object.assign(headers, opencodeSessionHeader(base, req.provider.kind, req.conversationId, undefined, req.workspaceRoot, undefined, opencodeOrgId));
   const MAX_ATTEMPTS = 2;
   const policy = policyFor(req.provider.kind);
   const resolveToolName = createToolNameResolver(req.tools ?? []);

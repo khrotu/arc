@@ -15,7 +15,7 @@ export async function loadMemory(workspaceRoot: string, scope: "workspace" | "gl
       const raw = await fs.readFile(path.resolve(store), "utf-8");
       const extra = parseMemoryMd(raw).map((e) => ({ ...e, category: `${e.category} (team)` }));
       entries = [...entries, ...extra];
-} catch {  }
+    } catch { }
   }
   return entries;
 }

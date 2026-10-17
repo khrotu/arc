@@ -16,15 +16,15 @@ function makeSink() {
   const sink: AgentEventSink = {
     message: (m) => messages.push(m),
     steps: (s) => { steps = s; },
-turnStart: () => {  },
-turnEnd: () => {  },
-usage: () => {  },
-handoff: () => {  },
+    turnStart: () => {  },
+    turnEnd: () => {  },
+    usage: () => {  },
+    handoff: () => {  },
     todo: (items) => { todos = items; },
-clarification: () => {  },
-done: () => {  },
-error: () => {  },
-compaction: () => {  },
+    clarification: () => {  },
+    done: () => {  },
+    error: () => {  },
+    compaction: () => {  },
   };
   return { sink, messages, getSteps: () => steps, getTodos: () => todos };
 }

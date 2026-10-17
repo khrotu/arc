@@ -152,9 +152,6 @@ const customTransportFactories = new Map<string, TransportFactory>();
 export function registerTransport(kind: string, factory: TransportFactory): void {
   customTransportFactories.set(kind, factory);
 }
-export function unregisterTransport(kind: string): void {
-  customTransportFactories.delete(kind);
-}
 import { openAICompatibleTransport } from "./openai-compatible.js";
 import { anthropicTransport } from "./anthropic.js";
 import { ollamaTransport } from "./ollama.js";

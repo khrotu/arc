@@ -49,7 +49,7 @@ export class FileContextTracker {
         if (raw !== undefined) {
           await fs.writeFile(`${this.opts.dbPath}.corrupt`, raw, "utf-8").catch(() => {});
         }
-      } catch {}
+      } catch { }
     } finally {
       this.loaded = true;
     }

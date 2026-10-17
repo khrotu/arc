@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { X } from "./icons";
+import { Toggle } from "./primitives";
 import type { RpcClient, HostEvent } from "../rpc";
 import type { ArcPrefs } from "@arc/host/protocol";
 function ExperimentalSection({ client }: { client: RpcClient }) {
@@ -30,7 +31,7 @@ function ExperimentalSection({ client }: { client: RpcClient }) {
     setAgreement("");
   };
   return (
-    <section className="arc-section">
+    <section className="arc-section" data-section-slug="experimental">
       <div className="arc-row-main" style={{ marginBottom: 8 }}>
         <span className="arc-row-label">Experimental</span>
       </div>
@@ -38,9 +39,7 @@ function ExperimentalSection({ client }: { client: RpcClient }) {
         <li className="arc-row"><div className="arc-row-main">
           <span className="arc-row-label">Enable OpenCode Zen backend debugging override</span>
           <span className="arc-spacer" />
-          <button className={`arc-toggle ${enabled ? "is-on" : ""}`} role="switch" aria-checked={enabled} onClick={() => flip(!enabled)}>
-            <span className="arc-toggle-knob" />
-          </button>
+          <Toggle checked={enabled} onChange={flip} />
         </div></li>
       </ul>
       {modalOpen && (

@@ -46,11 +46,6 @@ function extractDisplayName(rawName: unknown): string | undefined {
   }
   return trimmed;
 }
-export function isNumericVersionSuffix(suffix: string, prefixPart: string): boolean {
-  if (!/^\d+(\.\d+)*$/.test(suffix)) return false;
-  if (!prefixPart || !/\d$/.test(prefixPart)) return false;
-  return true;
-}
 export function stripVariantCandidates(id: string): string[] {
   const out: string[] = [];
   const seen = new Set<string>();
@@ -78,16 +73,9 @@ export function stripVariantCandidates(id: string): string[] {
     let stripped: string | undefined;
     if (bestIdx > 0) {
       const candidateBase = slashBase.slice(0, bestIdx);
-      const suffix = slashBase.slice(bestIdx + 1);
-      if (isNumericVersionSuffix(suffix, candidateBase)) {
-        const prefix = current.includes("/") ? current.slice(0, current.lastIndexOf("/") + 1) : "";
-        const candidate = prefix + candidateBase;
-        if (candidate !== current) stripped = candidate;
-      } else {
-        const prefix = current.includes("/") ? current.slice(0, current.lastIndexOf("/") + 1) : "";
-        const candidate = prefix + candidateBase;
-        if (candidate !== current) stripped = candidate;
-      }
+      const prefix = current.includes("/") ? current.slice(0, current.lastIndexOf("/") + 1) : "";
+      const candidate = prefix + candidateBase;
+      if (candidate !== current) stripped = candidate;
     }
     if (!stripped || stripped === current) break;
     push(stripped);

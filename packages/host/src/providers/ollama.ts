@@ -1,4 +1,5 @@
 import { AsyncEventQueue, readableToAsyncIterable } from "../util/stream.js";
+import { stripImageDataUrl } from "../util/images.js";
 import { makeProxyDispatcher } from "../util/proxy.js";
 import { createToolNameResolver, toApiToolName, sanitizeToolChains, chargeStreamContent, StreamContentLimitError, type StreamEvent, type StreamHandle, type StreamRequest, type StreamContentBudget, type Transport } from "./transport.js";
 import { readBodyLimited } from "../security/network.js";
@@ -17,11 +18,7 @@ export const ollamaTransport: Transport = {
         }
       }
     }
-function stripImagePrefix(url: string): string {
-  const m = url.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,([A-Za-z0-9+/=\s]+)$/);
-  return m ? m[2].replace(/\s+/g, "") : url;
-}
-  const resolveToolName = createToolNameResolver(req.tools ?? []);
+    const resolveToolName = createToolNameResolver(req.tools ?? []);
     const body: Record<string, unknown> = {
       model: remoteModel,
       stream: true,
@@ -30,7 +27,7 @@ function stripImagePrefix(url: string): string {
           const images = (m as any).images as { image_url: { url: string } }[] | undefined;
           const msg: Record<string, unknown> = { role: "tool", tool_name: toApiToolName(toolNameCache.get(m.toolCallId ?? "") ?? "unknown"), content: m.content };
           if (images?.length) {
-            msg.images = images.map((img) => stripImagePrefix(img.image_url.url));
+            msg.images = images.map((img) => stripImageDataUrl(img.image_url.url));
           }
           return msg;
         }
@@ -48,7 +45,7 @@ function stripImagePrefix(url: string): string {
         msg.content = m.content;
         const images = (m as any).images as { image_url: { url: string } }[] | undefined;
         if (m.role === "user" && images?.length) {
-          msg.images = images.map((img) => stripImagePrefix(img.image_url.url));
+          msg.images = images.map((img) => stripImageDataUrl(img.image_url.url));
         }
         return msg;
       }),
@@ -133,9 +130,9 @@ function stripImagePrefix(url: string): string {
         q.close();
       }
     })();
-  return {
-    events: q,
-    abort: () => { aborted = true; q.close(); },
-  };
+    return {
+      events: q,
+      abort: () => { aborted = true; q.close(); },
+    };
   },
 };

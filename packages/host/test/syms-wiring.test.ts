@@ -6,7 +6,6 @@ import { tools, type ToolContext } from "../src/agent/tools";
 import { TOOL_PARAM_SPECS } from "../src/agent/tool-specs";
 import { LOCAL_OUT, READ_TOOLS, prettyToolTitle } from "../src/agent/agent";
 import { DEFAULT_MODES } from "../src/modes/defaults";
-import { toolPhrasePair } from "../src/util/group-summary";
 function mockCtx(root: string): ToolContext {
   return { root, workspacePath: root } as unknown as ToolContext;
 }
@@ -29,10 +28,9 @@ describe("syms.context wiring", () => {
     expect(plan.allowedTools).toContain("syms.context");
     expect(code.allowedTools).toContain("syms.context");
   });
-  it("is a local read tool with summary phrases", () => {
+  it("is a local read tool", () => {
     expect(READ_TOOLS.has("syms.context")).toBe(true);
     expect(LOCAL_OUT.test("syms.context")).toBe(true);
-    expect(toolPhrasePair("syms.context")).toEqual(["Built", "code context"]);
     expect(prettyToolTitle("syms.context", { query: "auth flow" }, "processing")).toContain("auth flow");
   });
   it("rejects empty queries", async () => {

@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { ModelRegistry } from "../routing/registry.js";
 import { pickProvider } from "../routing/router.js";
-import { transportFor } from "../providers/transport.js";
+import { streamTextOnce } from "./oneshot.js";
 import type { ChatMessage, ModelDescriptor, ModelTier } from "../protocol/protocol.js";
 export type PolishLevel = "off" | "basic" | "polish";
 function polishSystemPrompt(level: Exclude<PolishLevel, "off">): string {
@@ -56,45 +56,18 @@ async function tryOnce(
     attempt.error = "no provider";
     return { attempt, outcome: { ok: false } };
   }
-  try {
-    const transport = transportFor(decision.provider);
-    const messages: ChatMessage[] = [
-      { id: randomUUID(), role: "system", content: polishSystemPrompt(level), ts: Date.now() },
-      { id: randomUUID(), role: "user", content: text, ts: Date.now() },
-    ];
-    const abort = new AbortController();
-    const timer = setTimeout(() => abort.abort(), 20_000);
-    try {
-      const stream = await transport.stream({
-        model,
-        provider: decision.provider,
-        messages,
-        signal: abort.signal,
-        proxyUrl,
-      });
-      let out = "";
-      let sawError = false;
-      let streamError = "";
-      for await (const ev of stream.events) {
-        if (ev.type === "text") out += ev.delta;
-        if (ev.type === "error") { sawError = true; streamError = ev.message; break; }
-        if (ev.type === "done") break;
-      }
-      const polished = out.trim();
-      if (!polished) {
-        attempt.error = sawError ? streamError : "empty response";
-        return { attempt, outcome: { ok: false } };
-      }
-      if (polished === text) {
-        attempt.error = "identical";
-        return { attempt, outcome: { ok: false } };
-      }
-      return { attempt, outcome: { ok: true, polished } };
-    } finally {
-      clearTimeout(timer);
-    }
-  } catch (e) {
-    attempt.error = (e as Error)?.message ?? String(e);
+  const messages: ChatMessage[] = [
+    { id: randomUUID(), role: "system", content: polishSystemPrompt(level), ts: Date.now() },
+    { id: randomUUID(), role: "user", content: text, ts: Date.now() },
+  ];
+  const { text: polished, error } = await streamTextOnce(registry, model, messages, { timeoutMs: 20_000, proxyUrl });
+  if (!polished) {
+    attempt.error = error ?? "empty response";
     return { attempt, outcome: { ok: false } };
   }
+  if (polished === text) {
+    attempt.error = "identical";
+    return { attempt, outcome: { ok: false } };
+  }
+  return { attempt, outcome: { ok: true, polished } };
 }

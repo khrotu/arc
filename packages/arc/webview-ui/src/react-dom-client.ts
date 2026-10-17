@@ -5,4 +5,3 @@ export function createRoot(container: Element | DocumentFragment): Root {
     render: (vnode: unknown) => render(vnode as never, container as HTMLElement),
   };
 }
-export const hydrateRoot = createRoot;

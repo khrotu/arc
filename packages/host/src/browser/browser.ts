@@ -369,7 +369,7 @@ export async function createBrowser(kind: BrowserKind = "chromium", headless = t
       tabs.delete(tabId);
       if (activeTabId === tabId) {
         const next = tabs.keys().next().value as string | undefined;
-        if (next) activeTabId = next;
+        activeTabId = next ?? "";
       }
       return { ok: true, output: `Closed tab '${tabId}'.` };
     },

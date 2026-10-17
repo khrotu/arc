@@ -3,6 +3,7 @@ import * as http from "node:http";
 import type { AddressInfo } from "node:net";
 import { McpClient } from "../../src/mcp/client";
 import { McpAggregator } from "../../src/mcp/mcp";
+import { selectOAuthScopes } from "../../src/mcp/oauth";
 interface Fake {
   url: string;
   close: () => Promise<void>;
@@ -58,6 +59,14 @@ const CHALLENGE = 'Bearer error="invalid_token", error_description="No access to
 const closers: (() => Promise<void>)[] = [];
 afterEach(async () => {
   while (closers.length) await closers.pop()!();
+});
+describe("MCP OAuth scope selection", () => {
+  it("uses explicit scopes first, resource scopes second, and omits scope otherwise", () => {
+    expect(selectOAuthScopes(["custom"], ["res"])).toEqual(["custom"]);
+    expect(selectOAuthScopes(undefined, ["res"])).toEqual(["res"]);
+    expect(selectOAuthScopes(undefined, undefined)).toBeUndefined();
+    expect(selectOAuthScopes([], ["res"])).toEqual([]);
+  });
 });
 describe("MCP opportunistic OAuth upgrade", () => {
   it("plain http transport runs the OAuth flow on a Bearer 401 and retries with the token", async () => {

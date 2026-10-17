@@ -64,6 +64,19 @@ export function baseCommand(cmd: string): string {
   const chain = commandChain(cmd);
   return chain.length > 0 ? chain[chain.length - 1] : "";
 }
+export function commandSegments(cmd: string): string[] {
+  const segs = cmd.split(/;|\r?\n|\|\||\||&&/).map((s) => s.trim()).filter(Boolean);
+  const extra: string[] = [];
+  for (const s of segs) {
+    for (const m of s.matchAll(/\$\(([^()]*)\)/g)) {
+      if (m[1].trim()) extra.push(m[1].trim());
+    }
+    for (const m of s.matchAll(/`([^`]*)`/g)) {
+      if (m[1].trim()) extra.push(m[1].trim());
+    }
+  }
+  return [...segs, ...extra];
+}
 export function commandChain(cmd: string): string[] {
   const chain: string[] = [];
   let s = cmd.trim();
@@ -136,10 +149,12 @@ export class SubagentRunner {
       requestApproval: async (description: string, meta?: import("../approvals/index.js").ApproveShellMeta): Promise<boolean> => {
         onApprovalRequest?.(description);
         const rawCmd = meta?.command ?? description.split("\n\n")[1] ?? "";
-        const chain = commandChain(rawCmd);
-        const blocked = blockedChains.some((rule) =>
-          rule.length === 1 ? chain.includes(rule[0]) : chain.length >= rule.length && rule.every((c, i) => chain[i] === c),
-        );
+        const blocked = commandSegments(rawCmd).some((seg) => {
+          const chain = commandChain(seg);
+          return blockedChains.some((rule) =>
+            rule.length === 1 ? chain.includes(rule[0]) : chain.length >= rule.length && rule.every((c, i) => chain[i] === c),
+          );
+        });
         if (blocked) {
           return false;
         }

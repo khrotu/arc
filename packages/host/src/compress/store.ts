@@ -14,12 +14,16 @@ export async function saveBlob(workspaceRoot: string, _toolName: string, content
   await fs.mkdir(dir, { recursive: true });
   const target = path.join(dir, `${full}.txt`);
   try {
-    await fs.writeFile(target, content, { encoding: "utf-8", mode: 0o600 });
+    await fs.access(target);
   } catch {
     try {
-      await fs.access(target);
+      await fs.writeFile(target, content, { encoding: "utf-8", mode: 0o600 });
     } catch {
-      throw new Error("failed to persist context blob");
+      try {
+        await fs.access(target);
+      } catch {
+        throw new Error("failed to persist context blob");
+      }
     }
   }
   await prune(dir);
@@ -72,13 +76,13 @@ async function prune(dir: string): Promise<void> {
       names
         .filter((n) => BLOB_NAME_RE.test(n))
         .map(async (n) => {
-        try {
-          const s = await fs.stat(path.join(dir, n));
-          return { name: n, size: s.size, mtimeMs: s.mtimeMs };
-        } catch {
-          return undefined;
-        }
-      }),
+          try {
+            const s = await fs.stat(path.join(dir, n));
+            return { name: n, size: s.size, mtimeMs: s.mtimeMs };
+          } catch {
+            return undefined;
+          }
+        }),
     );
     entries = stats.filter((s): s is { name: string; size: number; mtimeMs: number } => s !== undefined);
   } catch {
@@ -92,6 +96,6 @@ async function prune(dir: string): Promise<void> {
     try {
       await fs.unlink(path.join(dir, oldest.name));
       total -= oldest.size;
-    } catch {}
+    } catch { }
   }
 }

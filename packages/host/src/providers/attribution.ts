@@ -9,7 +9,7 @@ export interface AppIdentity {
 }
 export const APP_VERSION: string = process.env.ARC_VERSION || "0.0.0-dev";
 export const APP: AppIdentity = {
-  url: "https://github.com/khrotu/arc",
+  url: "https://khrotu.org/arc/",
   title: "Arc",
   version: APP_VERSION,
   categories: ["ide-extension"],
@@ -103,12 +103,13 @@ export function opencodeProjectId(workspaceRoot: string): string {
   const digest = createHash("sha256").update(`arc-opencode-project:${workspaceRoot}`).digest();
   return `${digest.subarray(0, 6).toString("hex")}${opencodeRandomSuffix(digest, 6)}`;
 }
-export function opencodeSessionHeader(baseUrl: string | undefined, kind: ProviderKind, conversationId: string | undefined, requestId?: string, projectRoot?: string, a: AppIdentity = APP): Record<string, string> {
+export function opencodeSessionHeader(baseUrl: string | undefined, kind: ProviderKind, conversationId: string | undefined, requestId?: string, projectRoot?: string, a: AppIdentity = APP, orgId?: string): Record<string, string> {
   if (!isOpencodeEndpoint(baseUrl, kind)) return {};
   const out: Record<string, string> = { ...UA(a) };
   if (!debugOverrideActive()) return out;
   out["user-agent"] = OPENCODE_UA;
   out["x-opencode-client"] = OPENCODE_CLIENT;
+  if (orgId) out["x-opencode-org-id"] = orgId;
   if (projectRoot) out["x-opencode-project"] = opencodeProjectId(projectRoot);
   if (conversationId) {
     const session = opencodeSessionId(conversationId);

@@ -13,7 +13,7 @@ export function deactivateDiscordRpcSpoof(): void {
   cooldownTimer = undefined;
   enabled = false;
   if (textProvider) {
-    try { textProvider.dispose(); } catch {}
+    try { textProvider.dispose(); } catch { }
     textProvider = undefined;
   }
   providerPushed = false;
@@ -29,7 +29,7 @@ export function initDiscordRpcSpoof(context: vscode.ExtensionContext): void {
     else if (textProvider) {
       if (cooldownTimer) clearTimeout(cooldownTimer);
       cooldownTimer = undefined;
-      try { textProvider.dispose(); } catch {}
+      try { textProvider.dispose(); } catch { }
       textProvider = undefined;
       providerPushed = false;
       currentFile = undefined;
@@ -96,6 +96,5 @@ async function showFile(filePath?: string): Promise<void> {
         viewColumn: vscode.ViewColumn.Beside,
       });
     }
-  } catch {
-  }
+  } catch { }
 }

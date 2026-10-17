@@ -22,15 +22,15 @@ Arc is built for speed and precision. It combines a sophisticated multi-model or
 
 ## Efficiency
 
-| Extension | VSIX Size (as of October 9th, 2026) |
+| Extension | VSIX Size (as of October 17th, 2026) |
 | :--- | :--- |
-| **Arc** | [**0.27 MB***](#faq-vsix-size) |
-| Cline | 9.08 MB |
+| **Arc** | [**0.28 MB***](#faq-vsix-size) |
+| Cline | 9.58 MB |
 | Roo Code | 30.84 MB |
 | Continue | 114.16 MB |
-| Claude Code | 120.01 MB |
-| Kilo Code | 135.78 MB |
-| Codex | 524.93 MB |
+| Claude Code | 124.41 MB |
+| Kilo Code | 133.14 MB |
+| Codex | 370.05 MB |
 
 Here are the sizes visualized:
 
@@ -42,10 +42,10 @@ By optimizing our dependency tree and focusing on native VS Code APIs, Arc stays
 
 ### Specialties
 
-- **One-click migration** from the tools you already use. Arc can automatically import chat histories and keys from Cline, Kilo Code, OpenCode, ZCode, and Continue, with support for more tools and data (memory, MCP, etc.) coming soon.
+- **One-click migration** from the tools you already use. Arc can automatically import chat histories, keys, MCP servers, skills, modes, rules, prompts, and memories (where available) from Cline, Continue, Kilo Code, OpenCode, Roo Code, and ZCode.
 - **Tiered model registry** (free/light/default/heavy). Start a task with a default model, and Arc intelligently starts subagents using free models for simple tasks, or hand off the entire chat to a heavy model for difficult ones.
-- **Auto mode (Beta)**. Auto mode automatically routes prompts to the cheapest model that can handle the task. Relying on an in-house fine-tuned model, Auto mode makes sub-10ms decisions at 0.757 AUC based on internal testing.
-- **Provider-agnostic** model aliases. One model alias can point to multiple providers, including 261 built-ins and custom providers, with multiple API keys per provider. Arc handles automatic failover, weighted load balancing, key rotation, and transparent switching on stall/error.
+- **Auto mode (Beta)** automatically routes prompts to the cheapest model that can handle the task. Relying on an in-house fine-tuned model trained on nearly 78,000 prompts, Auto mode makes sub-millisecond on-device decisions at 0.883 AUC based on internal testing.
+- **Provider-agnostic** model aliases. One model alias can point to multiple providers, including 320 built-ins and custom providers, with multiple API keys per provider. Arc handles automatic failover, weighted load balancing, key rotation, and transparent switching on stall/error.
 
 ### Tools
 

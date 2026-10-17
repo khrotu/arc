@@ -51,7 +51,7 @@ export class CheckpointStore {
       if (ignore.patterns.length || ignore.negations.length) {
         effectiveFiles = files.filter((f) => !ignore.isIgnored(f.replace(/\\/g, "/")));
       }
-} catch {  }
+    } catch { }
     await this.eachLimit(effectiveFiles, 32, async (rel) => {
       const abs = resolveAuthorizedPath(root, rel);
       let content: Buffer;
@@ -188,7 +188,7 @@ export class CheckpointStore {
           let current: Buffer | undefined;
           try {
             current = await fs.readFile(abs);
-          } catch {}
+          } catch { }
           const conflict = !!(current && CheckpointStore.hash(current) !== hash);
           const stored = await fs.readFile(this.blobPath(hash));
           const raw = this.opts.decrypt ? await this.opts.decrypt(stored) : stored;
@@ -199,12 +199,12 @@ export class CheckpointStore {
           let existingMode: number | undefined;
           try {
             existingMode = (await fs.stat(abs)).mode;
-          } catch {}
+          } catch { }
           if (existingMode !== undefined) {
             await fs.writeFile(abs, raw);
             try {
               await fs.chmod(abs, existingMode);
-            } catch {}
+            } catch { }
           } else {
             await fs.writeFile(abs, raw);
           }
@@ -272,14 +272,14 @@ export class CheckpointStore {
           if (!referenced.has(hash)) await fs.unlink(path.join(subDir, f)).catch(() => {});
         }));
       }));
-    } catch {}
+    } catch { }
   }
   async clear(root: string) {
     const dir = this.turnsDir(root);
     try {
       const entries = await fs.readdir(dir);
       await Promise.all(entries.map((e) => fs.unlink(path.join(dir, e))));
-} catch {  }
+    } catch { }
     this.metaCache.delete(root);
   }
   async compare(root: string, turnA: string, turnB: string): Promise<{ added: string[]; removed: string[]; modified: string[] }> {
@@ -322,7 +322,7 @@ export class CheckpointStore {
       const existing = await fs.readFile(blobPath);
       const raw = this.opts.decrypt ? await this.opts.decrypt(existing) : existing;
       if (CheckpointStore.hash(raw) === hash) return;
-    } catch {}
+    } catch { }
     const payload = this.opts.encrypt
       ? await this.opts.encrypt(Buffer.isBuffer(content) ? content : Buffer.from(content))
       : content;
@@ -333,15 +333,11 @@ export class CheckpointStore {
     } finally {
       await fs.unlink(tmp).catch(() => undefined);
     }
-    try {
-      const check = await fs.readFile(blobPath);
-      const checkRaw = this.opts.decrypt ? await this.opts.decrypt(check) : check;
-      if (CheckpointStore.hash(checkRaw) !== hash) {
-        await fs.unlink(blobPath).catch(() => undefined);
-        throw new Error(`blob verification failed for ${hash}`);
-      }
-    } catch (e) {
-      if ((e as Error)?.message?.includes("verification failed")) throw e;
+    const check = await fs.readFile(blobPath);
+    const checkRaw = this.opts.decrypt ? await this.opts.decrypt(check) : check;
+    if (CheckpointStore.hash(checkRaw) !== hash) {
+      await fs.unlink(blobPath).catch(() => undefined);
+      throw new Error(`blob verification failed for ${hash}`);
     }
   }
   private turnsDir(root: string): string {

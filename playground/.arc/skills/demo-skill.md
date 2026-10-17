@@ -9,18 +9,34 @@ This skill teaches conventions for working in the Arc Agent Playground.
 
 ## Edit conventions
 
-- Use `file.edit` for in-place changes, `file.write` for new files
-- Always run validation scripts after editing: `pwsh scripts/build.ps1` and `pwsh scripts/lint.ps1`
+- Use `file.edit` with a SEARCH/REPLACE block for in-place changes, `file.write` for new files
+- Always pass `runAfter` (e.g. `pwsh scripts/build.ps1`) or run validation afterward: `pwsh scripts/build.ps1` and `pwsh scripts/lint.ps1`
 - Check for `REPLACE_ME` sentinels with `file.grep` before finalizing
+- Verify with `lsp` scoped to the file (`path="src/index.ts"`), then workspace-wide
+- There is no `test.run` tool — run vitest via `shell.run` (`npx vitest run test/example.test.ts`)
 
 ## Shell conventions
 
 - PowerShell scripts use `pwsh` as the shell command
-- Background processes should be checked with `shell.check`
-- Interactive scripts need stdin via `shell.write`
+- Prefer one `shell.check` with `waitForExit: true` over polling loops
+- Prefer `shell.run` with `untilSuccess: true` over manual retries
+- Interactive scripts need stdin via `shell.write` (`inputEscaped` for `\n` / `\u0003`); stop servers with `shell.kill`
+- There are no `shell.customRun*` tools — chain `shell.run` calls or write a script
+- There are no `git.*` or `wait.*` tools — use `shell.run` for git CLI and condition waits
 
-## Test conventions
+## Search conventions
 
-- Run `test.run` with scope `test/example.test.ts` after making changes
-- Use `checkpoint.revert` if edits cause problems
-- Compare checkpoints with `checkpoint.compare` to review changes between turns
+- `syms.context` is whole-token symbol search (replaces the removed `file.semanticSearch`); paths, typos, and prose do NOT match — use `file.grep` for those
+- One `syms.context` call beats N grep/read round-trips; log the call-count difference
+
+## Memory / skill conventions
+
+- Skills load via `skill` with `name` (no `skill.read` / `skill.use`)
+- Memory is one `memory` tool with `action="list|add|edit|delete|note"` (no `memory.*` sub-tools)
+- Rules in `.arc/rules/` have no tool — read them with `file.read` / `file.glob`
+
+## Browser conventions
+
+- Tabs are managed with `browser.tab` (`action="list|new|switch|close"` — no `browser.newTab*` tools)
+- Intercept with `browser.intercept`, restore with `browser.unintercept`
+- Compare `browser.readDom` vs `browser.readPage` and log which answered faster

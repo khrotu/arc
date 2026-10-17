@@ -82,7 +82,7 @@ function scanBase64(text: string, hits: InjectionHit[]): void {
       const decoded = Buffer.from(normalized, "base64").toString("utf-8");
       if (!decoded || /�/.test(decoded.slice(0, 200))) continue;
       scanDecoded(decoded, hits);
-    } catch {}
+    } catch { }
   }
 }
 export function scanInjection(text: string, opts?: { html?: boolean }): InjectionReport {

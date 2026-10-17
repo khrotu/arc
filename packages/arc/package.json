@@ -1,8 +1,8 @@
 {
   "name": "arc-code",
   "displayName": "Arc",
-  "description": "0.27 MB provider-agnostic agentic harness. 261 providers with tiered model routing, multi-provider failover, and first-class security.",
-  "version": "0.7.5",
+  "description": "0.28 MB provider-agnostic agentic harness. 320 providers with tiered model routing, multi-provider failover, and first-class security.",
+  "version": "0.7.6",
   "publisher": "khrotu",
   "license": "Apache-2.0",
   "repository": {
@@ -541,7 +541,21 @@
         "arc.router.autoRoute": {
           "type": "boolean",
           "default": false,
-          "description": "When using the Auto model, skip the routed-model confirmation and send the message directly to the chosen model."
+          "description": "When using Auto mode, skip the routed-model confirmation and send the message directly to the chosen model."
+        },
+        "arc.router.provider": {
+          "type": "string",
+          "enum": [
+            "builtin",
+            "openrouter"
+          ],
+          "default": "builtin",
+          "description": "Model to be used to route Auto mode"
+        },
+        "arc.router.decisionsModel": {
+          "type": "string",
+          "default": "",
+          "description": "Model id used for openrouter-routed Auto mode."
         },
         "arc.router.modelUrl": {
           "type": "string",

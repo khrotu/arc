@@ -192,11 +192,11 @@ export class Agent {
     this.userRequestedMode = opts.userRequestedMode;
     this.sessionApprovals = opts.initialSessionApprovals
       ? {
-          autoApproveMode: opts.initialSessionApprovals.autoApproveMode ?? "off",
-          sessionCommandAllowlist: [...(opts.initialSessionApprovals.sessionCommandAllowlist ?? [])],
-          commandPrefixMemory: [...(opts.initialSessionApprovals.commandPrefixMemory ?? [])],
-          ...(opts.initialSessionApprovals.taskOverride ? { taskOverride: opts.initialSessionApprovals.taskOverride } : {}),
-        }
+        autoApproveMode: opts.initialSessionApprovals.autoApproveMode ?? "off",
+        sessionCommandAllowlist: [...(opts.initialSessionApprovals.sessionCommandAllowlist ?? [])],
+        commandPrefixMemory: [...(opts.initialSessionApprovals.commandPrefixMemory ?? [])],
+        ...(opts.initialSessionApprovals.taskOverride ? { taskOverride: opts.initialSessionApprovals.taskOverride } : {}),
+      }
       : initSession();
     const modeDef = opts.modeRegistry.get(this.currentMode);
     this.applyModeModelOverride(modeDef);
@@ -291,8 +291,7 @@ export class Agent {
     if (snapshot.browserTabs?.length && this.opts.restoreBrowserTabs) {
       try {
         await this.opts.restoreBrowserTabs(snapshot.browserTabs);
-      } catch {
-      }
+      } catch { }
     }
   }
   setAutoApproveMode(mode: "off" | "safe" | "allowlist" | "all"): void {
@@ -430,21 +429,10 @@ export class Agent {
     if (this.active) return;
     await this.runTurn();
   }
-  async stop() {
+  private interruptTools(): void {
     this.turnEpoch++;
-    void runHooks({
-      event: "stop",
-      workspaceRoot: this.opts.workspaceRoot,
-      sandboxProfile: this.opts.toolContext.sandboxProfile,
-      mode: this.currentMode,
-    }).catch(() => {});
     this.abortController?.abort();
     const killed = killActiveProcesses();
-    for (const [id, p] of this.pendingClarifications) {
-      clearTimeout(p.timer);
-      p.resolve("");
-      this.pendingClarifications.delete(id);
-    }
     for (let i = this.steps.length - 1; i >= 0; i--) {
       if (this.steps[i].pending && (this.steps[i].type === "tool")) {
         this.steps[i] = { ...this.steps[i], pending: false, interrupted: true };
@@ -453,6 +441,20 @@ export class Agent {
     if (killed.count > 0) {
       this.sink.steps(this.steps);
     }
+  }
+  async stop() {
+    this.interruptTools();
+    for (const [id, p] of this.pendingClarifications) {
+      clearTimeout(p.timer);
+      p.resolve("");
+      this.pendingClarifications.delete(id);
+    }
+    void runHooks({
+      event: "stop",
+      workspaceRoot: this.opts.workspaceRoot,
+      sandboxProfile: this.opts.toolContext.sandboxProfile,
+      mode: this.currentMode,
+    }).catch(() => {});
     this.active = false;
     if (this.turnCount > 0) {
       this.sink.turnEnd(`stop-${Date.now()}`, true);
@@ -526,17 +528,7 @@ export class Agent {
   }
   async guidance(text: string) {
     if (!this.active) return;
-    this.turnEpoch++;
-    this.abortController?.abort();
-    const killed = killActiveProcesses();
-    for (let i = this.steps.length - 1; i >= 0; i--) {
-      if (this.steps[i].pending && (this.steps[i].type === "tool")) {
-        this.steps[i] = { ...this.steps[i], pending: false, interrupted: true };
-      }
-    }
-    if (killed.count > 0) {
-      this.sink.steps(this.steps);
-    }
+    this.interruptTools();
     const stepId = `guidance-${randomUUID().slice(0, 6)}`;
     this.steps.push({
       id: stepId,
@@ -697,8 +689,8 @@ export class Agent {
             if (tc.name !== "todo.write") {
               const command = (tc.name === "shell.run" || tc.name === "shell.backgroundRun") ? String(tc.args.command ?? "")
                 : tc.name === "browser.runCode" ? String(tc.args.code ?? "")
-                : tc.name === "browser.evaluate" ? String(tc.args.script ?? "")
-                : undefined;
+                  : tc.name === "browser.evaluate" ? String(tc.args.script ?? "")
+                    : undefined;
               const title = prettyToolTitle(tc.name, tc.args, "processing");
               this.upsertToolStep(tc.id, tc.name, title, command);
             }
@@ -714,8 +706,8 @@ export class Agent {
             const partialArgs = parsePartialArgs(acc.argsJson);
             const command = (acc.name === "shell.run" || acc.name === "shell.backgroundRun") ? String(partialArgs.command ?? "")
               : acc.name === "browser.runCode" ? String(partialArgs.code ?? "")
-              : acc.name === "browser.evaluate" ? String(partialArgs.script ?? "")
-              : undefined;
+                : acc.name === "browser.evaluate" ? String(partialArgs.script ?? "")
+                  : undefined;
             const title = prettyToolTitle(acc.name, partialArgs, "processing");
             this.upsertToolStep(ev.id, acc.name, title, command);
             if ((acc.name === "file.write" || acc.name === "file.edit") && typeof partialArgs.path === "string" && partialArgs.path.length > 0) {
@@ -731,9 +723,9 @@ export class Agent {
                   const hunks = isWrite
                     ? streamDiffContent("", typeof partialArgs.content === "string" ? partialArgs.content : "")
                     : streamEditDiffHunks(
-                        typeof partialArgs.search === "string" ? partialArgs.search : "",
-                        typeof partialArgs.replace === "string" ? partialArgs.replace : "",
-                      );
+                      typeof partialArgs.search === "string" ? partialArgs.search : "",
+                      typeof partialArgs.replace === "string" ? partialArgs.replace : "",
+                    );
                   if (hunks.length > 0) {
                     const step = this.steps[stepIndex];
                     this.steps[stepIndex] = { ...step, diffHunks: hunks, filePath: partialArgs.path as string, pending: true };
@@ -1027,7 +1019,7 @@ export class Agent {
         const parsed = parseMcpToolSpec(tc.name);
         if (parsed) markUsed("mcp", parsed.server);
       }
-} catch {  }
+    } catch { }
     if (!MODE_FREE_TOOLS.has(tc.name)) {
       const modeDef = this.opts.modeRegistry.get(this.currentMode);
       if (modeDef && !modeDef.allowedTools.includes(tc.name)) {
@@ -1153,10 +1145,6 @@ export class Agent {
         sandboxProfile: this.opts.toolContext.sandboxProfile,
         mode: this.currentMode,
       }).catch(() => {});
-      if (!this.opts.isMain) {
-        this.denyTool(tc, "Subagents cannot spawn further subagents.");
-        return;
-      }
       const parent = this.getCurrentModel();
       if (!parent) {
         this.denyTool(tc, "No current model to spawn from.");
@@ -1482,7 +1470,7 @@ export class Agent {
       try {
         const blobId = await saveBlob(this.opts.workspaceRoot, "session.exportTrace", fullPayload);
         retrievalNote = `\n\nFull trace (${events.length} events, Markdown + complete JSON) archived: call \`context.retrieve\` with id "${blobId}" to re-read it in full.`;
-      } catch {}
+      } catch { }
       let fileNote = "";
       const reqPath = String(tc.args.path ?? "").trim();
       if (reqPath) {
@@ -1833,22 +1821,22 @@ export class Agent {
     if (!model) return "";
     const decision = pickProvider(this.registry, model);
     if (!decision) return "";
-      const transport = transportFor(decision.provider);
-      try {
-        const optsStr = options.map((o, i) => `${i + 1}. ${o}`).join("\n");
-        const prompt: ChatMessage[] = [
-          { id: randomUUID(), role: "system", content: `You are an agentic coding assistant. A subagent you delegated work to is asking for your approval. Answer with ONLY a single digit (1-${options.length}) corresponding to the option. Do not explain.`, ts: Date.now() },
-          { id: randomUUID(), role: "user", content: `${question}\n\nOptions:\n${optsStr}`, ts: Date.now() },
-        ];
-        const stream = await transport.stream({
-          model,
-          provider: decision.provider,
-          messages: prompt,
-          signal: AbortSignal.timeout(10_000),
-          proxyUrl: this.resolveProviderProxy(),
-          conversationId: this.conversationId,
-          workspaceRoot: this.opts.workspaceRoot,
-        });
+    const transport = transportFor(decision.provider);
+    try {
+      const optsStr = options.map((o, i) => `${i + 1}. ${o}`).join("\n");
+      const prompt: ChatMessage[] = [
+        { id: randomUUID(), role: "system", content: `You are an agentic coding assistant. A subagent you delegated work to is asking for your approval. Answer with ONLY a single digit (1-${options.length}) corresponding to the option. Do not explain.`, ts: Date.now() },
+        { id: randomUUID(), role: "user", content: `${question}\n\nOptions:\n${optsStr}`, ts: Date.now() },
+      ];
+      const stream = await transport.stream({
+        model,
+        provider: decision.provider,
+        messages: prompt,
+        signal: AbortSignal.timeout(10_000),
+        proxyUrl: this.resolveProviderProxy(),
+        conversationId: this.conversationId,
+        workspaceRoot: this.opts.workspaceRoot,
+      });
       let text = "";
       for await (const ev of stream.events) {
         if (ev.type === "text") text += ev.delta;
@@ -2076,7 +2064,7 @@ Rules: terse bullets; no pleasantries; never invent facts; preserve exact identi
         this.pushTimeline({ type: "context_compressed", turnId: "", toolName, kind: comp.kind, saved: comp.saved, ts: Date.now() });
         return comp.output;
       }
-    } catch {}
+    } catch { }
     const dir = path.join(getWorkspaceArcDir(this.opts.workspaceRoot), "tool_outputs");
     await fs.mkdir(dir, { recursive: true });
     const ts = new Date().toISOString().replace(/[:.]/g, "-");
@@ -2177,7 +2165,7 @@ function parsePartialArgs(json: string): Record<string, unknown> {
       out += ch;
     }
     return JSON.parse(out) as Record<string, unknown>;
-  } catch {}
+  } catch { }
   const result: Record<string, unknown> = {};
   for (const key of ["path", "file", "command", "pattern", "url", "query", "name", "question", "selector", "server", "tool", "slug", "id", "content", "replace", "search", "input"]) {
     const re = new RegExp(`"${key}"\\s*:\\s*"((?:[^"\\\\]|\\\\.)*)(?:"|$)`, "g");

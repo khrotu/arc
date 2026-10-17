@@ -1,16 +1,22 @@
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
+import { splitFrontmatter } from "../util/frontmatter.js";
 import type { SkillMetadata } from "./types.js";
 const MAX_SKILL_MD_BYTES = 256 * 1024;
+function str(v: unknown): string | undefined {
+  if (typeof v === "string") return v;
+  if (v === undefined || v === null) return undefined;
+  return String(v);
+}
 export async function parseSkillMd(filePath: string, scope: "workspace" | "global"): Promise<SkillMetadata | undefined> {
   const stat = await fs.stat(filePath).catch(() => undefined);
   if (stat && stat.size > MAX_SKILL_MD_BYTES) return undefined;
   const raw = await fs.readFile(filePath, "utf-8");
   if (raw.length > MAX_SKILL_MD_BYTES) return undefined;
   const frontmatter = extractFrontmatter(raw);
-  const name = (frontmatter?.name as string)?.trim() ?? path.basename(filePath, ".md");
+  const name = str(frontmatter?.name)?.trim() ?? path.basename(filePath, ".md");
   if (!/^[a-z0-9-]+$/.test(name)) return undefined;
-  const description = ((frontmatter?.description as string)?.trim() ?? firstHeading(raw))?.slice(0, 2000);
+  const description = (str(frontmatter?.description)?.trim() ?? firstHeading(raw))?.slice(0, 2000);
   if (!name || !description) return undefined;
   const skillDir = path.dirname(filePath);
   const shortDescription = description.slice(0, 120);
@@ -18,10 +24,11 @@ export async function parseSkillMd(filePath: string, scope: "workspace" | "globa
   const references = await listDirIfExists(path.join(skillDir, "references"));
   const assets = await listDirIfExists(path.join(skillDir, "assets"));
   const meta = frontmatter?.metadata as Record<string, unknown> | undefined;
+  const metaShort = str(meta?.["short-description"]);
   return {
     name,
     description,
-    shortDescription: (meta?.["short-description"] as string) ?? shortDescription,
+    shortDescription: metaShort ?? shortDescription,
     path: filePath,
     scope,
     scripts: scripts.map((s: string) => path.join(skillDir, "scripts", s)),
@@ -34,29 +41,16 @@ export async function readSkillBody(filePath: string): Promise<string> {
   return bodyAfterFrontmatter(raw).slice(0, MAX_SKILL_MD_BYTES);
 }
 function extractFrontmatter(raw: string): Record<string, unknown> | undefined {
-  const lines = raw.split(/\r?\n/);
-  if (lines[0]?.trim() !== "---") return undefined;
-  let end = -1;
-  for (let i = 1; i < lines.length; i++) {
-    if (lines[i].trim() === "---") { end = i; break; }
-  }
-  if (end === -1) return undefined;
-  const yamlText = lines.slice(1, end).join("\n");
-  return parseSimpleYaml(yamlText);
+  const block = splitFrontmatter(raw);
+  if (!block.found) return undefined;
+  return parseSimpleYaml(block.front.join("\n"));
 }
 function firstHeading(raw: string): string | undefined {
   const heading = raw.match(/^#\s+(.+)$/m)?.[1]?.trim();
   return heading || undefined;
 }
 function bodyAfterFrontmatter(raw: string): string {
-  const lines = raw.split(/\r?\n/);
-  if (lines[0]?.trim() !== "---") return raw;
-  let end = -1;
-  for (let i = 1; i < lines.length; i++) {
-    if (lines[i].trim() === "---") { end = i; break; }
-  }
-  if (end === -1) return raw;
-  return lines.slice(end + 1).join("\n").trim();
+  return splitFrontmatter(raw).body;
 }
 async function listDirIfExists(dir: string): Promise<string[]> {
   try {

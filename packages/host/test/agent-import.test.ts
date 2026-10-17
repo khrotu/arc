@@ -3,7 +3,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import * as fs from "node:fs";
 import * as fsp from "node:fs/promises";
-import { scanAgentImports, importAgentChats, importAgentCredentials, credentialTarget, maskKey } from "../src/import/import";
+import { scanAgentImports, importAgentChats, importAgentCredentials, credentialTarget, maskKey, importAgentExtras, groupsToAllowedTools } from "../src/import/import";
 import type { ImportedChat } from "../src/import/import";
 let home: string;
 let chats: ImportedChat[];
@@ -94,12 +94,88 @@ beforeAll(async () => {
     "  - model: claude-x",
     "    provider: anthropic",
     "    apiKey: sk-continue-key-abcdef",
+    "mcpServers:",
+    "  - name: cont-mcp",
+    "    command: npx",
   ].join("\n"));
+  fs.mkdirSync(path.join(home, ".continue", "prompts"), { recursive: true });
+  fs.writeFileSync(path.join(home, ".continue", "prompts", "review.md"), ["---", "name: review", "description: review code", "invokable: true", "---", "", "Review this code."].join("\n"));
+  fs.mkdirSync(path.join(home, ".continue", "rules"), { recursive: true });
+  fs.writeFileSync(path.join(home, ".continue", "rules", "style.md"), ["---", "name: style", "---", "", "Use tabs."].join("\n"));
+  fs.mkdirSync(path.join(home, ".continue", "mcpServers"), { recursive: true });
+  fs.writeFileSync(path.join(home, ".continue", "mcpServers", "extra.yaml"), ["- name: dir-mcp", "  command: uvx", "  args: [mcp-server]"].join("\n"));
   const opencode = makeSqlite(path.join(home, ".local", "share", "opencode", "opencode.db"));
   kiloSession(opencode, "oc-1", 2, 1700000050000);
   opencode.close();
   fs.mkdirSync(path.join(home, ".local", "share", "opencode"), { recursive: true });
   fs.writeFileSync(path.join(home, ".local", "share", "opencode", "auth.json"), JSON.stringify({ "openai": { apiKey: "sk-openai-opencode-9999" } }));
+  fs.mkdirSync(path.join(home, ".config", "opencode"), { recursive: true });
+  fs.writeFileSync(path.join(home, ".config", "opencode", "opencode.json"), JSON.stringify({
+    mcp: { "oc-mcp": { type: "stdio", command: ["npx", "-y", "srv"], enabled: true } },
+    instructions: ["Always use tabs."],
+  }));
+  fs.mkdirSync(path.join(home, ".config", "opencode", "skill", "oc-skill"), { recursive: true });
+  fs.writeFileSync(path.join(home, ".config", "opencode", "skill", "oc-skill", "SKILL.md"), ["---", "name: oc-skill", "description: oc skill desc", "---", "", "Do oc things."].join("\n"));
+  fs.mkdirSync(path.join(home, ".config", "opencode", "command"), { recursive: true });
+  fs.writeFileSync(path.join(home, ".config", "opencode", "command", "ship.md"), "# Ship\nShip it.");
+  fs.mkdirSync(path.join(home, ".cline", "data", "settings"), { recursive: true });
+  fs.writeFileSync(path.join(home, ".cline", "data", "settings", "cline_mcp_settings.json"), JSON.stringify({
+    mcpServers: {
+      "cline-mcp": { type: "stdio", command: "npx", args: ["-y", "srv"], env: { T: "1" } },
+      "cline-remote": { type: "sse", url: "https://example.com/sse" },
+    },
+  }));
+  fs.mkdirSync(path.join(home, ".cline", "skills", "cline-skill"), { recursive: true });
+  fs.writeFileSync(path.join(home, ".cline", "skills", "cline-skill", "SKILL.md"), ["---", "name: cline-skill", "description: cline skill desc", "---", "", "Cline skill body."].join("\n"));
+  fs.mkdirSync(path.join(home, ".cline", "workflows"), { recursive: true });
+  fs.writeFileSync(path.join(home, ".cline", "workflows", "deploy.md"), "# Deploy\nDeploy steps.");
+  fs.mkdirSync(path.join(home, ".cline", "rules"), { recursive: true });
+  fs.writeFileSync(path.join(home, ".cline", "rules", "general.md"), "# General\nBe nice.");
+  const rooTaskDir = path.join(appData, "Code", "User", "globalStorage", "rooveterinaryinc.roo-cline", "tasks", "roo-task-1");
+  fs.mkdirSync(rooTaskDir, { recursive: true });
+  fs.writeFileSync(path.join(rooTaskDir, "api_conversation_history.json"), JSON.stringify([
+    { role: "user", content: [{ type: "text", text: "hello roo" }], ts: 1700000001000 },
+    { role: "assistant", content: [{ type: "text", text: "hi roo" }], ts: 1700000002000 },
+  ]));
+  const rooBase = path.join(appData, "Code", "User", "globalStorage", "rooveterinaryinc.roo-cline");
+  fs.mkdirSync(path.join(rooBase, "settings"), { recursive: true });
+  fs.writeFileSync(path.join(rooBase, "secrets.json"), JSON.stringify({ openRouterApiKey: "sk-or-roo-key-12345678" }));
+  fs.writeFileSync(path.join(rooBase, "settings", "mcp_settings.json"), JSON.stringify({
+    mcpServers: { "roo-mcp": { command: "npx", args: ["-y", "roo-srv"] } },
+  }));
+  fs.writeFileSync(path.join(rooBase, "settings", "custom_modes.yaml"), [
+    "customModes:",
+    "  - slug: testmode",
+    "    name: Test Mode",
+    "    roleDefinition: You are a tester.",
+    "    groups: [read, edit]",
+  ].join("\n"));
+  fs.mkdirSync(path.join(home, ".roo", "skills", "roo-skill"), { recursive: true });
+  fs.writeFileSync(path.join(home, ".roo", "skills", "roo-skill", "SKILL.md"), ["---", "name: roo-skill", "description: roo skill desc", "---", "", "Roo skill body."].join("\n"));
+  fs.mkdirSync(path.join(home, ".roo", "commands"), { recursive: true });
+  fs.writeFileSync(path.join(home, ".roo", "commands", "plan.md"), "# Plan\nPlan body.");
+  fs.mkdirSync(path.join(home, ".roo", "rules"), { recursive: true });
+  fs.writeFileSync(path.join(home, ".roo", "rules", "general.md"), "# Roo rules\nBe helpful.");
+  const kiloBase = path.join(appData, "Code", "User", "globalStorage", "kilocode.kilo-code");
+  fs.mkdirSync(path.join(kiloBase, "settings"), { recursive: true });
+  fs.writeFileSync(path.join(kiloBase, "settings", "mcp_settings.json"), JSON.stringify({
+    mcpServers: { "kilo-mcp": { command: "npx", args: ["-y", "kilo-srv"] } },
+  }));
+  fs.writeFileSync(path.join(kiloBase, "settings", "custom_modes.yaml"), JSON.stringify({
+    customModes: [{ slug: "kilomode", name: "Kilo Mode", roleDefinition: "You are kilo.", groups: ["read"] }],
+  }));
+  fs.mkdirSync(path.join(home, ".kilo", "skills", "kilo-skill"), { recursive: true });
+  fs.writeFileSync(path.join(home, ".kilo", "skills", "kilo-skill", "SKILL.md"), ["---", "name: kilo-skill", "description: kilo skill desc", "---", "", "Kilo skill body."].join("\n"));
+  fs.mkdirSync(path.join(home, ".kilo", "rules"), { recursive: true });
+  fs.writeFileSync(path.join(home, ".kilo", "rules", "general.md"), "# Kilo rules\nBe concise.");
+  fs.mkdirSync(path.join(home, ".local", "share", "kilo", "memory", "proj-abc123"), { recursive: true });
+  fs.writeFileSync(path.join(home, ".local", "share", "kilo", "memory", "proj-abc123", "project.md"), "# Project memory\nPrefers tabs.");
+  fs.mkdirSync(path.join(home, ".zcode", "cli"), { recursive: true });
+  fs.writeFileSync(path.join(home, ".zcode", "cli", "config.json"), JSON.stringify({
+    mcp: { servers: { "z-mcp": { command: "npx", args: ["-y", "z-srv"] } } },
+  }));
+  fs.mkdirSync(path.join(home, ".zcode", "skills", "z-skill"), { recursive: true });
+  fs.writeFileSync(path.join(home, ".zcode", "skills", "z-skill", "SKILL.md"), ["---", "name: z-skill", "description: z skill desc", "---", "", "Z skill body."].join("\n"));
   chats = [];
 });
 afterAll(async () => {
@@ -127,7 +203,42 @@ describe("scanAgentImports", () => {
     expect(byAgent.get("Continue")?.credentials.length).toBe(1);
     expect(byAgent.get("OpenCode")?.chats).toBe(1);
     expect(byAgent.get("OpenCode")?.credentials.length).toBe(1);
-    expect(byAgent.has("ZCode")).toBe(false);
+    expect(byAgent.get("ZCode")?.mcpServers.map((m) => m.name)).toContain("z-mcp");
+    expect(byAgent.get("ZCode")?.skills.map((m) => m.name)).toContain("z-skill");
+  });
+  it("detects Roo Code chats and credentials separately from Cline", async () => {
+    const summaries = await scanAgentImports(home);
+    const roo = summaries.find((s) => s.agent === "Roo Code")!;
+    expect(roo).toBeDefined();
+    expect(roo.chats).toBe(1);
+    expect(roo.messages).toBe(2);
+    expect(roo.via).toContain("rooveterinaryinc.roo-cline");
+    expect(roo.credentials.length).toBe(1);
+    expect(roo.mcpServers.map((m) => m.name)).toContain("roo-mcp");
+    expect(roo.modes.map((m) => m.slug)).toContain("testmode");
+    expect(roo.skills.map((m) => m.name)).toContain("roo-skill");
+    expect(roo.prompts.map((m) => m.name)).toContain("plan");
+    expect(roo.rules.map((m) => m.name)).toContain("general");
+  });
+  it("scans MCPs, skills, rules, modes, memories, and prompts for every agent", async () => {
+    const summaries = await scanAgentImports(home);
+    const byAgent = new Map(summaries.map((s) => [s.agent, s]));
+    expect(byAgent.get("Cline")?.mcpServers.map((m) => m.name).sort()).toEqual(["cline-mcp", "cline-remote"]);
+    expect(byAgent.get("Cline")?.skills.map((m) => m.name)).toContain("cline-skill");
+    expect(byAgent.get("Cline")?.prompts.map((m) => m.name)).toContain("deploy");
+    expect(byAgent.get("Cline")?.rules.map((m) => m.name)).toContain("general");
+    expect(byAgent.get("Kilo Code")?.mcpServers.map((m) => m.name)).toContain("kilo-mcp");
+    expect(byAgent.get("Kilo Code")?.modes.map((m) => m.slug)).toContain("kilomode");
+    expect(byAgent.get("Kilo Code")?.skills.map((m) => m.name)).toContain("kilo-skill");
+    expect(byAgent.get("Kilo Code")?.memories.length).toBe(1);
+    expect(byAgent.get("Kilo Code")?.memories[0].content).toContain("Prefers tabs");
+    expect(byAgent.get("Continue")?.mcpServers.map((m) => m.name)).toEqual(expect.arrayContaining(["cont-mcp", "dir-mcp"]));
+    expect(byAgent.get("Continue")?.prompts.map((m) => m.name)).toContain("review");
+    expect(byAgent.get("Continue")?.rules.map((m) => m.name)).toContain("style");
+    expect(byAgent.get("OpenCode")?.mcpServers.map((m) => m.name)).toContain("oc-mcp");
+    expect(byAgent.get("OpenCode")?.skills.map((m) => m.name)).toContain("oc-skill");
+    expect(byAgent.get("OpenCode")?.prompts.map((m) => m.name)).toContain("ship");
+    expect(byAgent.get("OpenCode")?.rules[0].body).toContain("Always use tabs");
   });
 });
 describe("importAgentCredentials", () => {
@@ -242,7 +353,41 @@ describe("importAgentChats", () => {
     expect(out.every((c) => c.messages.length === 6)).toBe(true);
     expect(r.messages).toBe(18);
   });
+  it("imports Roo Code chats with the same Cline format but isolated paths", async () => {
+    const out: ImportedChat[] = [];
+    const r = await importAgentChats("Roo Code", home, (c) => out.push(c));
+    expect(r.chats).toBe(1);
+    expect(out.length).toBe(1);
+    expect(out[0].id).toContain("roo-task-1");
+    expect(out[0].messages.map((m) => m.content)).toEqual(["hello roo", "hi roo"]);
+    expect(out[0].title).toBe("hello roo");
+  });
   it("throws for unknown agents", async () => {
     await expect(importAgentChats("Nope", home, () => {})).rejects.toThrow("Unknown agent");
+  });
+});
+describe("importAgentExtras", () => {
+  it("selects MCPs, skills, modes, rules, prompts, and memories by key", async () => {
+    const summaries = await scanAgentImports(home);
+    const mcp = await importAgentExtras(summaries, "Cline", "mcp", ["mcp:cline-mcp"]);
+    expect(mcp.mcp.map((m) => m.name)).toEqual(["cline-mcp"]);
+    expect(mcp.mcp[0].transport.type).toBe("stdio");
+    const skills = await importAgentExtras(summaries, "Roo Code", "skill", ["skill:roo-skill"]);
+    expect(skills.skills[0].content).toContain("Roo skill body");
+    const modes = await importAgentExtras(summaries, "Roo Code", "mode", ["mode:testmode"]);
+    expect(modes.modes[0].roleDefinition).toContain("tester");
+    const mem = await importAgentExtras(summaries, "Kilo Code", "memory", ["memory:0:proj-abc123/project"]);
+    expect(mem.memories.length).toBe(1);
+    const rules = await importAgentExtras(summaries, "Continue", "rule", ["rule:style"]);
+    expect(rules.rules[0].body).toContain("Use tabs");
+    const prompts = await importAgentExtras(summaries, "Continue", "prompt", ["prompt:review"]);
+    expect(prompts.prompts[0].content).toContain("Review this code");
+    expect(await importAgentExtras(summaries, "Nope", "mcp", ["mcp:x"])).toEqual({ mcp: [], skills: [], memories: [], rules: [], modes: [], prompts: [] });
+  });
+  it("maps Kilo/Roo groups to Arc allowed tools", () => {
+    expect(groupsToAllowedTools(["read", "edit"])).toEqual(expect.arrayContaining(["file.read", "file.write", "file.edit"]));
+    expect(groupsToAllowedTools(["command"])).toContain("shell.run");
+    expect(groupsToAllowedTools(["mcp"])).toContain("mcp.call");
+    expect(groupsToAllowedTools([])).toContain("file.read");
   });
 });

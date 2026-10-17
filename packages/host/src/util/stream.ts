@@ -61,7 +61,7 @@ export function readableToAsyncIterable(stream: ReadableStream<Uint8Array>): Asy
     released = true;
     try {
       reader.releaseLock();
-    } catch {}
+    } catch { }
   };
   return {
     [Symbol.asyncIterator]() {
@@ -82,7 +82,7 @@ export function readableToAsyncIterable(stream: ReadableStream<Uint8Array>): Asy
           }
         },
         async return() {
-          try { await reader.cancel(); } catch {  }
+          try { await reader.cancel(); } catch { }
           release();
           return { value: undefined as unknown as string, done: true };
         },
