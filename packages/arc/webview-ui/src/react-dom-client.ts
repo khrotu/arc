@@ -1,4 +1,4 @@
-import { render } from "preact/compat";
+import { render } from "preact";
 type Root = { render: (vnode: unknown) => void };
 export function createRoot(container: Element | DocumentFragment): Root {
   return {

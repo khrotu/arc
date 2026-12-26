@@ -1,8 +1,8 @@
 import { describe, it, expect } from "vitest";
-import { compactAsync, compact, decideCompaction, estimateTokens, renderForSummary, COMPACTION_SUMMARY_HEADER, CompactionTracker } from "../src/compaction/compaction";
+import { compactAsync, compact, decideCompaction, estimateTokens, renderForSummary, stripOldImages, COMPACTION_SUMMARY_HEADER, CompactionTracker } from "../src/compaction/compaction";
 import type { ChatMessage, ModelDescriptor } from "../src/protocol/protocol";
 const m = (id: string, role: ChatMessage["role"], content: string, ts: number, extra: Partial<ChatMessage> = {}): ChatMessage => ({ id, role, content, ts, ...extra });
-const model: ModelDescriptor = { id: "m1", label: "Test", tier: "default", contextWindow: 100_000, costPer1mIn: 0, costPer1mOut: 0, providers: [] };
+const model: ModelDescriptor = { id: "m1", label: "Test", tier: "high", contextWindow: 100_000, costPer1mIn: 0, costPer1mOut: 0, providers: [] };
 describe("mid-conversation system messages", () => {
   it("folds mid-conversation system notes into the summary instead of hoisting them to the front", async () => {
     const sys = m("sys", "system", "base prompt", 0);
@@ -89,13 +89,35 @@ describe("decideCompaction margins", () => {
   });
 });
 describe("estimateTokens images", () => {
-  it("charges a fixed per-image token overhead independent of base64 length", () => {
+  it("charges payload-proportional tokens plus fixed overhead so large media triggers compaction (OOM guard)", () => {
     const plain = m("1", "user", "look", 0);
     const bigUrl = "data:image/png;base64," + "A".repeat(500_000);
     const twoImages = m("2", "user", "look", 0, { images: [{ type: "image_url", image_url: { url: bigUrl } }, { type: "image_url", image_url: { url: bigUrl } }] });
     const oneImage = m("3", "user", "look", 0, { images: [{ type: "image_url", image_url: { url: bigUrl } }] });
-    expect(estimateTokens([twoImages]) - estimateTokens([oneImage])).toBe(800);
-    expect(estimateTokens([oneImage]) - estimateTokens([plain])).toBe(800);
+    const t0 = estimateTokens([plain]);
+    const t1 = estimateTokens([oneImage]);
+    const t2 = estimateTokens([twoImages]);
+    expect(t1 - t0).toBeGreaterThan(100_000);
+    expect(t2 - t1).toBeGreaterThan(100_000);
+    const tiny = "data:image/png;base64,AAAA";
+    const tinyOne = m("4", "user", "look", 0, { images: [{ type: "image_url", image_url: { url: tiny } }] });
+    expect(estimateTokens([tinyOne]) - t0).toBeGreaterThanOrEqual(800);
+  });
+});
+describe("stripOldImages", () => {
+  it("keeps only the newest image message so history cost stays flat", () => {
+    const url = (c: string) => `data:image/png;base64,${c.repeat(10_000)}`;
+    const msgs: ChatMessage[] = [
+      m("1", "user", "first", 0, { images: [{ type: "image_url", image_url: { url: url("A") } }] }),
+      m("2", "user", "second", 1, { images: [{ type: "image_url", image_url: { url: url("B") } }] }),
+    ];
+    const before = estimateTokens(msgs);
+    expect(stripOldImages(msgs)).toBe(1);
+    expect(msgs[0].images).toBeUndefined();
+    expect(msgs[0].content).toContain("[image dropped; re-read if needed]");
+    expect(msgs[1].images).toHaveLength(1);
+    expect(estimateTokens(msgs)).toBeLessThan(before);
+    expect(stripOldImages(msgs)).toBe(0);
   });
 });
 describe("renderForSummary", () => {
@@ -119,15 +141,16 @@ describe("renderForSummary", () => {
   });
 });
 describe("compact sync parity", () => {
-  it("matches compactAsync segmentation", () => {
+  it("matches compactAsync segmentation", async () => {
     const msgs: ChatMessage[] = [
       m("sys", "system", "base", 0),
       m("n", "system", "note", 2, { noCompact: true }),
       ...Array.from({ length: 9 }, (_, i) => m(`q${i}`, i % 2 === 0 ? "user" : "assistant", `q ${i}`, 10 + i)),
     ];
     const syncOut = compact(msgs, undefined, () => "sync sum");
-    const asyncOut = compactAsync;
-    void asyncOut;
+    const asyncOut = await compactAsync(msgs, async () => "sync sum");
+    const norm = (arr: ChatMessage[]) => arr.map(({ id, ts, ...rest }) => rest);
+    expect(norm(asyncOut)).toEqual(norm(syncOut));
     expect(syncOut.length).toBeLessThan(msgs.length);
     expect(syncOut.some((mm) => mm.id === "n")).toBe(true);
     expect(syncOut[0].id).toBe("sys");

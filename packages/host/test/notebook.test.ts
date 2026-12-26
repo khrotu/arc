@@ -15,17 +15,9 @@ function sampleNotebook(): NotebookDocument {
   };
 }
 describe("notebook source join/split round-trip", () => {
-  it("joins array-of-lines source into a single string", () => {
+  it("round-trips array-lines through join then split", () => {
+    expect(splitSource(joinSource(["a\n", "b\n", "c"]))).toEqual(["a\n", "b\n", "c"]);
     expect(joinSource(["a\n", "b\n", "c"])).toBe("a\nb\nc");
-  });
-  it("splits a string back into nbformat-style lines", () => {
-    expect(splitSource("a\nb\nc")).toEqual(["a\n", "b\n", "c"]);
-  });
-  it("round-trips through join then split", () => {
-    const original = ["line one\n", "line two\n", "line three"];
-    expect(splitSource(joinSource(original))).toEqual(original);
-  });
-  it("handles empty source", () => {
     expect(joinSource(undefined)).toBe("");
     expect(splitSource("")).toEqual([]);
   });

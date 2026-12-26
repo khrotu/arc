@@ -2,6 +2,7 @@ import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { getArcDir, getWorkspaceArcDir } from "../arc-dir.js";
 import type { MemoryEntry } from "./types.js";
+import { settled } from "../util/error.js";
 export async function loadMemory(workspaceRoot: string, scope: "workspace" | "global" = "workspace", teamStores?: string[]): Promise<MemoryEntry[]> {
   const p = memoryPath(workspaceRoot, scope);
   let entries: MemoryEntry[] = [];
@@ -19,18 +20,17 @@ export async function loadMemory(workspaceRoot: string, scope: "workspace" | "gl
   }
   return entries;
 }
-const memoryChains = new Map<string, Promise<unknown>>();
-function chainMemory<T>(key: string, fn: () => Promise<T>): Promise<T> {
-  const prior = memoryChains.get(key) ?? Promise.resolve();
-  const task = prior.then(fn);
+const memChains = new Map<string, Promise<unknown>>();
+function chain<T>(key: string, fn: () => Promise<T>): Promise<T> {
+  const task = (memChains.get(key) ?? Promise.resolve()).then(fn);
   const tracked = task.catch(() => undefined).finally(() => {
-    if (memoryChains.get(key) === tracked) memoryChains.delete(key);
+    if (memChains.get(key) === tracked) memChains.delete(key);
   });
-  memoryChains.set(key, tracked);
+  memChains.set(key, tracked);
   return task;
 }
 export async function addMemory(workspaceRoot: string, category: string, content: string, scope: "workspace" | "global" = "workspace"): Promise<MemoryEntry> {
-  return chainMemory(`${workspaceRoot}::${scope}`, async () => {
+  return chain(`${workspaceRoot}::${scope}`, async () => {
     const entries = await loadMemory(workspaceRoot, scope);
     const entry: MemoryEntry = {
       category,
@@ -44,7 +44,7 @@ export async function addMemory(workspaceRoot: string, category: string, content
   });
 }
 export async function editMemory(workspaceRoot: string, index: number, content: string, scope: "workspace" | "global" = "workspace"): Promise<boolean> {
-  return chainMemory(`${workspaceRoot}::${scope}`, async () => {
+  return chain(`${workspaceRoot}::${scope}`, async () => {
     const entries = await loadMemory(workspaceRoot, scope);
     if (index < 0 || index >= entries.length) return false;
     entries[index].content = content;
@@ -54,7 +54,7 @@ export async function editMemory(workspaceRoot: string, index: number, content: 
   });
 }
 export async function deleteMemory(workspaceRoot: string, index: number, scope: "workspace" | "global" = "workspace"): Promise<boolean> {
-  return chainMemory(`${workspaceRoot}::${scope}`, async () => {
+  return chain(`${workspaceRoot}::${scope}`, async () => {
     const entries = await loadMemory(workspaceRoot, scope);
     if (index < 0 || index >= entries.length) return false;
     entries.splice(index, 1);
@@ -86,12 +86,11 @@ async function saveMemory(workspaceRoot: string, entries: MemoryEntry[], scope: 
     await fs.writeFile(tmp, lines.join("\n"), "utf-8");
     await fs.rename(tmp, p);
   } finally {
-    await fs.unlink(tmp).catch(() => undefined);
+    await settled(fs.unlink(tmp));
   }
 }
 function sanitizeCategory(cat: unknown): string {
-  const s = typeof cat === "string" ? cat.replace(/[\r\n]+/g, " ").trim().slice(0, 80) : "";
-  return s || "general";
+  return typeof cat === "string" && cat.replace(/[\r\n]+/g, " ").trim().slice(0, 80) || "general";
 }
 function encodeContent(s: string): string {
   return String(s ?? "").replace(/\\/g, "\\\\").replace(/\r\n/g, "\\n").replace(/[\n\r]/g, "\\n");
@@ -99,12 +98,9 @@ function encodeContent(s: string): string {
 function decodeContent(s: string): string {
   let out = "";
   for (let i = 0; i < s.length; i++) {
-    if (s[i] === "\\" && i + 1 < s.length && (s[i + 1] === "n" || s[i + 1] === "\\")) {
-      out += s[i + 1] === "n" ? "\n" : "\\";
-      i++;
-      continue;
-    }
-    out += s[i];
+    if (s[i] === "\\" && s[i + 1] === "n") { out += "\n"; i++; }
+    else if (s[i] === "\\" && s[i + 1] === "\\") { out += "\\"; i++; }
+    else out += s[i];
   }
   return out;
 }

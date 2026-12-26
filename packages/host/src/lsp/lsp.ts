@@ -11,7 +11,20 @@ export interface DiagnosticLite {
 }
 export class LspBridge {
   constructor(public root: string) {}
+  private problemsCache: { at: number; result: DiagnosticLite[] } | undefined;
+  private static readonly PROBLEMS_CACHE_MS = 2000;
   async allProblems(): Promise<DiagnosticLite[]> {
+    const now = Date.now();
+    const hit = this.problemsCache;
+    if (hit && now - hit.at < LspBridge.PROBLEMS_CACHE_MS) return hit.result.slice();
+    const result = await this.allProblemsUncached();
+    this.problemsCache = { at: now, result };
+    return result.slice();
+  }
+  clearProblemsCache(): void {
+    this.problemsCache = undefined;
+  }
+  private async allProblemsUncached(): Promise<DiagnosticLite[]> {
     const out: DiagnosticLite[] = [];
     const MAX = 500;
     for (const [uri, diags] of vscode.languages.getDiagnostics()) {
@@ -55,6 +68,7 @@ export class LspBridge {
   }
 }
 function toLite(uri: vscode.Uri, d: vscode.Diagnostic): DiagnosticLite {
+  const code = typeof d.code === "object" && d.code !== null ? d.code.value : d.code;
   return {
     file: vscode.workspace.asRelativePath(uri),
     line: d.range.start.line + 1,
@@ -62,7 +76,7 @@ function toLite(uri: vscode.Uri, d: vscode.Diagnostic): DiagnosticLite {
     severity: severityName(d.severity),
     message: d.message,
     source: d.source,
-    code: typeof d.code === "object" && d.code ? d.code.value : (d.code as string | number | undefined),
+    code: code as string | number | undefined,
   };
 }
 function severityName(s: vscode.DiagnosticSeverity | undefined): DiagnosticLite["severity"] {

@@ -59,26 +59,24 @@ export function foldRepeatedBlocks(text: string, maxBlock = 64, maxLines = 20_00
   let folded = false;
   let i = 0;
   while (i < lines.length) {
-    let best: { k: number; d: number } | undefined;
-    const remaining = lines.length - i;
-    const maxK = Math.min(maxBlock, remaining, i);
+    let best: { k: number } | undefined;
+    const maxK = Math.min(maxBlock, lines.length - i, i);
     for (let k = maxK; k >= 3; k--) {
-      const d = k;
-      if (d > i) continue;
+      if (k > i) continue;
       let match = true;
       for (let o = 0; o < k; o++) {
-        if (lines[i + o] !== lines[i - d + o]) {
+        if (lines[i + o] !== lines[i - k + o]) {
           match = false;
           break;
         }
       }
       if (match) {
-        best = { k, d };
+        best = { k };
         break;
       }
     }
     if (best) {
-      out.push(`... (repeats ${best.k} lines from ${best.d} lines back)`);
+      out.push(`... (repeats ${best.k} lines from ${best.k} lines back)`);
       i += best.k;
       folded = true;
     } else {
@@ -124,13 +122,13 @@ export function searchHeading(text: string): string {
     }
     const m = line.match(GREP_ROW_RE);
     if (m && m[1].length < 260 && !/\s{2,}/.test(m[1])) {
-      const [, p, n, rest] = m;
-      if (p !== curPath) {
-        curPath = p;
-        out.push(`##> ${p}`);
+      const [, file, num, tail] = m;
+      if (file !== curPath) {
+        curPath = file;
+        out.push(`##> ${file}`);
         folded = true;
       }
-      out.push(`${n}:${rest}`);
+      out.push(`${num}:${tail}`);
       continue;
     }
     curPath = "";
@@ -184,11 +182,11 @@ export function diffStripIndex(text: string): string {
     .join(detectEol(text));
 }
 function acceptFold(original: string, folded: string, unfold: (s: string) => string): string | undefined {
-  if (folded.length >= original.length) return undefined;
+  if (folded.length >= original.length) return;
   try {
-    if (unfold(folded) !== original) return undefined;
+    if (unfold(folded) !== original) return;
   } catch {
-    return undefined;
+    return;
   }
   return folded;
 }

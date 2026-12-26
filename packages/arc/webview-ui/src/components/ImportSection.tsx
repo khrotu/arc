@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { Section } from "./primitives";
 import type { RpcClient, HostEvent } from "../rpc";
 import type { ProviderKind } from "@arc/host/protocol";
 type ImportAgentSummaryPreview = {
@@ -24,7 +25,7 @@ function ImportSection({ client }: { client: RpcClient }) {
   const [importedKeys, setImportedKeys] = useState<Set<string>>(new Set());
   const [status, setStatus] = useState<ImportStatus>({ kind: "idle" });
   useEffect(() => {
-    const off = client.on((e: HostEvent) => {
+    const off = client.onType(["import/scanResult", "import/chatProgress", "import/chatDone", "import/extrasDone"], (e: HostEvent) => {
       if (e.type === "import/scanResult") {
         setAgents(e.agents as unknown as ImportAgentSummaryPreview[]);
         setStatus({ kind: "idle" });
@@ -49,16 +50,17 @@ function ImportSection({ client }: { client: RpcClient }) {
     client.send({ type: "import/scan" });
   }, [client]);
   const agent = agents?.find((a) => a.agent === selected);
+  const shorten = (s: string, n = 60) => (s.length > n ? `${s.slice(0, n - 1).trimEnd()}...` : s);
   const items: ImportItem[] = agent
     ? [
-      ...(agent.chats > 0 ? [{ id: `${agent.agent}|chats`, kind: "chats" as const, label: "chat history", meta: `(${agent.chats} chat${agent.chats === 1 ? "" : "s"}, ${agent.messages} message${agent.messages === 1 ? "" : "s"})` }] : []),
-      ...agent.credentials.map((c) => ({ id: `${agent.agent}|${c.key}`, kind: "cred" as const, label: c.label, meta: `[${c.keyPreview}]`, key: c.key })),
-      ...(agent.mcpServers ?? []).map((m) => ({ id: `${agent.agent}|mcp:${m.name}`, kind: "mcp" as const, label: `MCP ${m.name}`, meta: `[${m.transport}${m.enabled ? "" : ", disabled"}]`, extraKey: `mcp:${m.name}` })),
-      ...(agent.skills ?? []).map((m) => ({ id: `${agent.agent}|skill:${m.name}`, kind: "skill" as const, label: `Skill ${m.name}`, meta: `(${m.description.slice(0, 60)})`, extraKey: `skill:${m.name}` })),
-      ...(agent.modes ?? []).map((m) => ({ id: `${agent.agent}|mode:${m.slug}`, kind: "mode" as const, label: `Mode ${m.slug}`, meta: `(${m.name})`, extraKey: `mode:${m.slug}` })),
-      ...(agent.rules ?? []).map((m) => ({ id: `${agent.agent}|rule:${m.name}`, kind: "rule" as const, label: `Rule ${m.name}`, meta: `(${m.preview.slice(0, 60)})`, extraKey: `rule:${m.name}` })),
-      ...(agent.prompts ?? []).map((m) => ({ id: `${agent.agent}|prompt:${m.name}`, kind: "prompt" as const, label: `Prompt ${m.name}`, meta: `(${m.preview.slice(0, 60)})`, extraKey: `prompt:${m.name}` })),
-      ...(agent.memories ?? []).map((m, i) => ({ id: `${agent.agent}|memory:${i}:${m.category}`, kind: "memory" as const, label: `Memory ${m.category}`, meta: `(${m.preview.slice(0, 60)})`, extraKey: `memory:${i}:${m.category}` })),
+      ...(agent.chats > 0 ? [{ id: `${agent.agent}|chats`, kind: "chats" as const, label: "Chat history", meta: `${agent.chats} chat${agent.chats === 1 ? "" : "s"} | ${agent.messages} message${agent.messages === 1 ? "" : "s"}` }] : []),
+      ...agent.credentials.map((c) => ({ id: `${agent.agent}|${c.key}`, kind: "cred" as const, label: c.label, meta: c.keyPreview, key: c.key })),
+      ...(agent.mcpServers ?? []).map((m) => ({ id: `${agent.agent}|mcp:${m.name}`, kind: "mcp" as const, label: `MCP ${m.name}`, meta: `${m.transport}${m.enabled ? "" : " | disabled"}`, extraKey: `mcp:${m.name}` })),
+      ...(agent.skills ?? []).map((m) => ({ id: `${agent.agent}|skill:${m.name}`, kind: "skill" as const, label: `Skill ${m.name}`, meta: shorten(m.description), extraKey: `skill:${m.name}` })),
+      ...(agent.modes ?? []).map((m) => ({ id: `${agent.agent}|mode:${m.slug}`, kind: "mode" as const, label: `Mode ${m.slug}`, meta: m.name, extraKey: `mode:${m.slug}` })),
+      ...(agent.rules ?? []).map((m) => ({ id: `${agent.agent}|rule:${m.name}`, kind: "rule" as const, label: `Rule ${m.name}`, meta: shorten(m.preview), extraKey: `rule:${m.name}` })),
+      ...(agent.prompts ?? []).map((m) => ({ id: `${agent.agent}|prompt:${m.name}`, kind: "prompt" as const, label: `Prompt ${m.name}`, meta: shorten(m.preview), extraKey: `prompt:${m.name}` })),
+      ...(agent.memories ?? []).map((m, i) => ({ id: `${agent.agent}|memory:${i}:${m.category}`, kind: "memory" as const, label: `Memory ${m.category}`, meta: shorten(m.preview), extraKey: `memory:${i}:${m.category}` })),
     ]
     : [];
   const toggle = (id: string) => {
@@ -123,14 +125,14 @@ function ImportSection({ client }: { client: RpcClient }) {
     });
   };
   return (
-    <section className="arc-section" data-section-slug="import-data">
+    <Section title="Import data" description="Copy chats, credentials, and settings from other agentic extensions.">
       {status.kind === "scanning" && <p className="arc-section-desc">Scanning for other agentic extensions...</p>}
       {status.kind === "error" && <p className="arc-section-desc" style={{ color: "var(--vscode-errorForeground)" }}>{status.text}</p>}
       {agents?.length === 0 && <p className="arc-section-desc">No other agentic extension data found on this machine.</p>}
       {agents !== undefined && agents.length > 0 && (
         <>
           <div className="arc-row-main" style={{ marginBottom: 8 }}>
-            <span className="arc-row-label">Import data from...</span>
+            <span className="arc-row-label">Source</span>
             <span className="arc-spacer" />
             <select className="arc-input arc-input-sm" value={selected} onChange={(e) => { setSelected(e.target.value); setChecked(new Set()); }} disabled={importing} style={{ maxWidth: 220 }}>
               <option value="">Select an extension</option>
@@ -169,7 +171,7 @@ function ImportSection({ client }: { client: RpcClient }) {
           </div>
         </>
       )}
-    </section>
+    </Section>
   );
 }
 export { ImportSection };

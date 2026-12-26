@@ -1,28 +1,28 @@
-import type { CodeSymbol } from "./extract.js";
+import { matchCjkRuns, type CodeSymbol } from "./extract.js";
 const STOP = new Set(
   "the,a,an,and,or,of,to,in,on,for,with,from,show,find,list,get,all,please,how,what,why,where,which,that,this,these,those,is,are,was,were,be,by,as,at,it,its,into,implement,create,add,fix,update,using,use,used,file,code,function,class".split(
     ",",
   ),
 );
+function cjkBigrams(text: string, out: Set<string>, cap = 500): void {
+  for (const run of matchCjkRuns(text)) {
+    for (let i = 0; i + 1 < run.length && out.size < cap; i++) out.add(run.slice(i, i + 2));
+  }
+}
 export function tokenizeQuery(text: string): string[] {
   const out = text
     .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
     .toLowerCase()
     .split(/[^a-z0-9_]+/)
     .filter((t) => t.length >= 2 && !STOP.has(t));
-  const cjk = text.match(/[\u3000-\u303f\u3040-\u309f\u30a0-\u30ff\uff00-\uffef\u4e00-\u9fff\u3400-\u4dbf\uac00-\ud7af]{2,}/g) ?? [];
-  for (const run of cjk) {
-    for (let i = 0; i + 1 < run.length && out.length < 500; i++) out.push(run.slice(i, i + 2));
-  }
-  return out;
+  const cjk = new Set<string>();
+  cjkBigrams(text, cjk);
+  return [...out, ...cjk].slice(0, 500);
 }
 export function extractSymbolTokens(query: string): string[] {
   const out = new Set<string>();
-  const cjkRuns = query.match(/[\u3000-\u303f\u3040-\u309f\u30a0-\u30ff\uff00-\uffef\u4e00-\u9fff\u3400-\u4dbf\uac00-\ud7af]{2,}/g) ?? [];
-  for (const run of cjkRuns) {
-    out.add(run.toLowerCase());
-    for (let i = 0; i + 1 < run.length && out.size < 200; i++) out.add(run.slice(i, i + 2).toLowerCase());
-  }
+  for (const run of matchCjkRuns(query)) out.add(run.toLowerCase());
+  cjkBigrams(query.toLowerCase(), out, 200);
   const re = /[A-Za-z_][A-Za-z0-9_]*(?:::[A-Za-z_][A-Za-z0-9_]*)*/g;
   let m: RegExpExecArray | null;
   while ((m = re.exec(query)) !== null) {
@@ -62,7 +62,7 @@ export function extractPhrases(query: string): string[] {
   while ((m = re.exec(query)) !== null) out.push((m[1] ?? m[2]).toLowerCase());
   return out;
 }
-const KIND_BOOST: Record<string, number> = {
+const BOOST: Record<string, number> = {
   function: 2.0,
   method: 2.0,
   class: 1.5,
@@ -99,12 +99,12 @@ export function scoreSymbol(
     if (queryTokens.has(t)) score += 5;
   }
   const sigTokens = new Set(symbol.signature.toLowerCase().split(/[^a-z0-9_]+/));
-  const sigCjk = symbol.signature.match(/[\u3000-\u303f\u3040-\u309f\u30a0-\u30ff\uff00-\uffef\u4e00-\u9fff\u3400-\u4dbf\uac00-\ud7af]{2,}/g) ?? [];
+  const sigCjk = matchCjkRuns(symbol.signature);
   for (const run of sigCjk) {
     for (let i = 0; i + 1 < run.length; i++) sigTokens.add(run.slice(i, i + 2));
   }
   for (const q of queryTokens) if (sigTokens.has(q)) score += 1.5;
-  score *= KIND_BOOST[symbol.kind] ?? 1.0;
+  score *= BOOST[symbol.kind] ?? 1.0;
   score *= symbol.isExported ? 1.5 : 0.9;
   score *= pathBoost(symbol.file);
   if (symbol.isTest) score *= 0.4;

@@ -26,13 +26,13 @@ export interface AffinityOptions {
 }
 const STICKY_CONTEXT_TOKENS = 10_000;
 const STICKY_SCORE_MARGIN = 25;
-const affinityByModel = new Map<string, string>();
-export function resetAffinity(): void { affinityByModel.clear(); }
+const affinity = new Map<string, string>();
+export function resetAffinity(): void { affinity.clear(); }
 function stickyRef(refs: ProviderRef[], modelId: string, opts?: AffinityOptions): ProviderRef | undefined {
-  const id = opts?.preferProviderId ?? affinityByModel.get(modelId);
-  if (!id) return undefined;
+  const id = opts?.preferProviderId ?? affinity.get(modelId);
+  if (!id) return;
   const ref = refs.find((r) => r.id === id);
-  if (!ref || perf.isOpen(ref.id, modelId)) return undefined;
+  if (!ref || perf.isOpen(ref.id, modelId)) return;
   const tokens = opts?.promptTokens;
   if (tokens === undefined || tokens >= STICKY_CONTEXT_TOKENS) return ref;
   let best = 0;
@@ -43,7 +43,11 @@ function stickyRef(refs: ProviderRef[], modelId: string, opts?: AffinityOptions)
     }
   }
   if (perf.score(ref.id, modelId) >= best - STICKY_SCORE_MARGIN) return ref;
-  return undefined;
+  return;
+}
+function rankRefs(refs: ProviderRef[], modelId: string, rerank?: boolean): ProviderRef[] {
+  if (!rerank) return refs;
+  return [...refs].sort((a, b) => perf.score(b.id, modelId) - perf.score(a.id, modelId) || a.priority - b.priority);
 }
 export function withProviderOverrides(model: ModelDescriptor, ref?: ProviderRef): ModelDescriptor {
   if (!ref) return model;
@@ -57,16 +61,55 @@ export function withProviderOverrides(model: ModelDescriptor, ref?: ProviderRef)
     costPer1mCacheWrite: ref.costPer1mCacheWrite ?? model.costPer1mCacheWrite,
   };
 }
+export interface ModelPricing {
+  input: number;
+  output: number;
+}
+export interface ModelPickOptions {
+  tier: ModelTier;
+  preferModelId?: string;
+  maxCostPer1mIn?: number;
+  maxCostPer1mOut?: number;
+}
+function hasPriceLimit(opts: ModelPickOptions): boolean {
+  return opts.maxCostPer1mIn !== undefined || opts.maxCostPer1mOut !== undefined;
+}
+export function modelPricing(registry: ModelRegistry, model: ModelDescriptor): ModelPricing {
+  let best: ModelPricing = { input: model.costPer1mIn, output: model.costPer1mOut };
+  for (const ref of registry.providersFor(model.id)) {
+    const input = ref.costPer1mIn ?? model.costPer1mIn;
+    const output = ref.costPer1mOut ?? model.costPer1mOut;
+    if (input + output < best.input + best.output) best = { input, output };
+  }
+  return best;
+}
+export function fitsModelPrice(registry: ModelRegistry, model: ModelDescriptor, opts: Pick<ModelPickOptions, "maxCostPer1mIn" | "maxCostPer1mOut">): boolean {
+  if (opts.maxCostPer1mIn === undefined && opts.maxCostPer1mOut === undefined) return true;
+  const price = modelPricing(registry, model);
+  if (opts.maxCostPer1mIn !== undefined && price.input > opts.maxCostPer1mIn) return false;
+  if (opts.maxCostPer1mOut !== undefined && price.output > opts.maxCostPer1mOut) return false;
+  return true;
+}
+export function pickModel(registry: ModelRegistry, opts: ModelPickOptions): ModelDescriptor | undefined {
+  if (opts.preferModelId) {
+    const m = registry.get(opts.preferModelId);
+    if (m && m.tier === opts.tier && fitsModelPrice(registry, m, opts)) return m;
+  }
+  if (!hasPriceLimit(opts)) return registry.firstByTier(opts.tier);
+  const matching = registry.list().filter((m) => m.tier === opts.tier && fitsModelPrice(registry, m, opts));
+  if (!matching.length) return;
+  return matching.sort((a, b) => {
+    const pa = modelPricing(registry, a);
+    const pb = modelPricing(registry, b);
+    return (pa.input + pa.output) - (pb.input + pb.output);
+  })[0];
+}
 export function pickForTier(
   registry: ModelRegistry,
   tier: ModelTier,
   preferModelId?: string,
 ): ModelDescriptor | undefined {
-  if (preferModelId) {
-    const m = registry.get(preferModelId);
-    if (m && m.tier === tier) return m;
-  }
-  return registry.firstByTier(tier);
+  return pickModel(registry, { tier, preferModelId });
 }
 export function pickProvider(
   registry: ModelRegistry,
@@ -75,7 +118,7 @@ export function pickProvider(
 ): { provider: ProviderConfig; ref: ProviderRef } | undefined {
   const refs = registry.providersFor(model.id);
   const len = refs.length;
-  if (!len) return undefined;
+  if (!len) return;
   if (len === 1) {
     const pr = registry.resolveProvider(refs[0]);
     return pr ? { provider: pr, ref: refs[0] } : undefined;
@@ -85,32 +128,23 @@ export function pickProvider(
     const pr = registry.resolveProvider(sticky);
     if (pr) return { provider: pr, ref: sticky };
   }
-  let ranked = refs;
-  if (opts?.rerank) {
-    ranked = [...refs].sort((a, b) => {
-      const d = perf.score(b.id, model.id) - perf.score(a.id, model.id);
-      return d !== 0 ? d : a.priority - b.priority;
-    });
-  }
+  let ranked = rankRefs(refs, model.id, opts?.rerank);
   const tw = ranked.reduce((s, r) => s + (r.weight ?? 0), 0);
   if (tw > 0) {
     const ok: ProviderRef[] = [];
     let okWeight = 0;
-    for (let i = 0; i < ranked.length; i++) {
-      const r = ranked[i];
+    for (const r of ranked) {
       if (!perf.isOpen(r.id, model.id)) { ok.push(r); okWeight += r.weight ?? 0; }
     }
     const pool = ok.length ? ok : ranked;
     const w = ok.length ? okWeight : tw;
     let p = Math.random() * w;
-    for (let i = 0; i < pool.length; i++) {
-      const r = pool[i];
+    for (const r of pool) {
       p -= r.weight ?? 0;
       if (p <= 0) { const pr = registry.resolveProvider(r); if (pr) return { provider: pr, ref: r }; }
     }
   }
-  for (let i = 0; i < ranked.length; i++) {
-    const r = ranked[i];
+  for (const r of ranked) {
     if (perf.isOpen(r.id, model.id)) continue;
     const pr = registry.resolveProvider(r);
     if (pr) return { provider: pr, ref: r };
@@ -128,21 +162,16 @@ export function resetFailures(): void { perf.clearCircuitBreakers(); }
 function* orderedRefs(registry: ModelRegistry, model: ModelDescriptor, opts?: { rerank?: boolean } & AffinityOptions): Generator<ProviderRef> {
   const refs = registry.providersFor(model.id);
   if (!refs.length) return;
-  const sorted = opts?.rerank
-    ? [...refs].sort((a, b) => {
-      const d = perf.score(b.id, model.id) - perf.score(a.id, model.id);
-      return d !== 0 ? d : a.priority - b.priority;
-    })
-    : refs;
+  const sorted = rankRefs(refs, model.id, opts?.rerank);
   const sticky = stickyRef(refs, model.id, opts);
   if (sticky) {
     yield sticky;
-    for (let i = 0; i < sorted.length; i++) {
-      if (sorted[i].id !== sticky.id) yield sorted[i];
+    for (const r of sorted) {
+      if (r.id !== sticky.id) yield r;
     }
     return;
   }
-  for (let i = 0; i < sorted.length; i++) yield sorted[i];
+  for (const r of sorted) yield r;
 }
 async function tryEach<T>(
   registry: ModelRegistry,
@@ -168,7 +197,7 @@ async function tryEach<T>(
         try {
           const out = await fn(ref, effProv, attempt++);
           perf.recordSuccess(ref.id, model.id, Date.now() - t0);
-          affinityByModel.set(model.id, ref.id);
+          affinity.set(model.id, ref.id);
           return out;
         } catch (e) {
           lastErr = e;
@@ -260,9 +289,7 @@ function wrapStall(handle: StreamHandle, pid: string, stallMs: number, firstByte
           if (got && sTimer) {
             clearTimeout(sTimer);
             sTimer = setTimeout(onStall, stallMs);
-          } else if (!got && fbTimer) {
-            fbExtensions++;
-            if (fbExtensions > 30) continue;
+          } else if (!got && fbTimer && fbExtensions++ < 30) {
             clearTimeout(fbTimer);
             fbTimer = setTimeout(onFirstByteTimeout, firstByteMs);
           }
@@ -320,26 +347,41 @@ async function primeFirstEvent(raw: StreamHandle, pid: string, mid: string, firs
       try { await iter.return?.(); } catch { }
       throw new Error(first.value.message || `Provider ${pid} failed before first byte`);
     }
-    const q = new AsyncEventQueue<StreamEvent>();
-    q.push(first.value);
-    void (async () => {
-      try {
-        let r = await iter.next();
-        while (!r.done) {
-          q.push(r.value);
-          r = await iter.next();
-        }
-      } catch (e) {
-        q.push({ type: "error", message: (e as Error)?.message ?? String(e) });
-      } finally {
-        q.close();
-      }
-    })();
+    const firstValue = first.value;
+    let finished = false;
+    const events: AsyncIterable<StreamEvent> = {
+      [Symbol.asyncIterator]() {
+        let started = false;
+        return {
+          async next(): Promise<IteratorResult<StreamEvent>> {
+            if (finished) return { value: undefined, done: true };
+            if (!started) {
+              started = true;
+              return { value: firstValue, done: false };
+            }
+            try {
+              const r = await iter.next();
+              if (r.done) finished = true;
+              return r;
+            } catch (e) {
+              finished = true;
+              return { value: { type: "error", message: (e as Error)?.message ?? String(e) }, done: false };
+            }
+          },
+          async return(): Promise<IteratorResult<StreamEvent>> {
+            finished = true;
+            try { await iter.return?.(); } catch { }
+            return { value: undefined, done: true };
+          },
+        };
+      },
+    };
     return {
-      events: q,
+      events,
       abort: () => {
+        finished = true;
         try { raw.abort(); } catch { }
-        try { q.close(); } catch { }
+        try { void iter.return?.(); } catch { }
       },
     };
   } catch (e) {
@@ -349,11 +391,21 @@ async function primeFirstEvent(raw: StreamHandle, pid: string, mid: string, firs
     throw e;
   }
 }
-export function estimateCost(model: ModelDescriptor, usage: { prompt: number; completion: number; thinking?: number }, ref?: Pick<ProviderRef, "costPer1mIn" | "costPer1mOut">): number {
-  const t = usage.thinking ?? 0;
-  const per1mIn = ref?.costPer1mIn ?? model.costPer1mIn;
-  const per1mOut = ref?.costPer1mOut ?? model.costPer1mOut;
-  return (usage.prompt / 1_000_000) * per1mIn + (usage.completion / 1_000_000) * per1mOut + (t / 1_000_000) * per1mOut;
+type Priced = Pick<ModelDescriptor, "costPer1mIn" | "costPer1mOut" | "costPer1mCacheRead" | "costPer1mCacheWrite">;
+type PricedRef = Pick<ProviderRef, "costPer1mIn" | "costPer1mOut" | "costPer1mCacheRead" | "costPer1mCacheWrite">;
+function rates(model: Priced, ref?: PricedRef): { inRate: number; outRate: number; readRate: number; writeRate: number } {
+  const inRate = ref?.costPer1mIn ?? model.costPer1mIn;
+  const outRate = ref?.costPer1mOut ?? model.costPer1mOut;
+  return {
+    inRate,
+    outRate,
+    readRate: ref?.costPer1mCacheRead ?? model.costPer1mCacheRead ?? inRate,
+    writeRate: ref?.costPer1mCacheWrite ?? model.costPer1mCacheWrite ?? inRate,
+  };
+}
+export function estimateCost(model: ModelDescriptor, usage: { prompt: number; completion: number; thinking?: number }, ref?: PricedRef): number {
+  const { inRate, outRate } = rates(model, ref);
+  return ((usage.prompt * inRate) + ((usage.completion + (usage.thinking ?? 0)) * outRate)) / 1_000_000;
 }
 export interface CostBreakdown {
   total: number;
@@ -363,20 +415,17 @@ export interface CostBreakdown {
   output: number;
 }
 export function costBreakdown(
-  model: Pick<ModelDescriptor, "costPer1mIn" | "costPer1mOut" | "costPer1mCacheRead" | "costPer1mCacheWrite">,
+  model: Priced,
   usage: { prompt: number; completion: number; thinking?: number; cacheRead?: number; cacheWrite?: number },
-  ref?: Pick<ProviderRef, "costPer1mIn" | "costPer1mOut" | "costPer1mCacheRead" | "costPer1mCacheWrite">,
+  ref?: PricedRef,
 ): CostBreakdown {
-  const per1mIn = ref?.costPer1mIn ?? model.costPer1mIn;
-  const per1mOut = ref?.costPer1mOut ?? model.costPer1mOut;
-  const per1mRead = ref?.costPer1mCacheRead ?? model.costPer1mCacheRead ?? per1mIn;
-  const per1mWrite = ref?.costPer1mCacheWrite ?? model.costPer1mCacheWrite ?? per1mIn;
-  const outputCost = ((usage.completion + (usage.thinking ?? 0)) / 1_000_000) * per1mOut;
+  const { inRate, outRate, readRate, writeRate } = rates(model, ref);
+  const outputCost = ((usage.completion + (usage.thinking ?? 0)) / 1_000_000) * outRate;
   const hit = Math.min(Math.max(0, usage.cacheRead ?? 0), usage.prompt);
   const miss = Math.max(0, usage.prompt - hit);
   const writePortion = Math.min(Math.max(0, usage.cacheWrite ?? 0), miss);
-  const readCost = (hit / 1_000_000) * per1mRead;
-  const writeCost = (writePortion / 1_000_000) * per1mWrite;
-  const plainCost = ((miss - writePortion) / 1_000_000) * per1mIn;
+  const readCost = (hit / 1_000_000) * readRate;
+  const writeCost = (writePortion / 1_000_000) * writeRate;
+  const plainCost = ((miss - writePortion) / 1_000_000) * inRate;
   return { total: readCost + writeCost + plainCost + outputCost, cacheRead: readCost, cacheWrite: writeCost, plainInput: plainCost, output: outputCost };
 }

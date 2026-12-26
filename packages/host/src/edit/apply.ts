@@ -1,4 +1,5 @@
 import { diffLines } from "./line-diff.js";
+import { detectEol } from "../compress/lossless.js";
 import type { LineChange as Change } from "./line-diff.js";
 export type { LineChange } from "./line-diff.js";
 export interface ApplyEditInput {
@@ -16,27 +17,8 @@ export interface ApplyEditResult {
   error?: string;
 }
 const NL = /\r\n?|\n/;
-function usesCrlf(s: string): boolean {
-  const crlf = (s.match(/\r\n/g) ?? []).length;
-  const lf = (s.match(/(?<!\r)\n/g) ?? []).length;
-  return crlf > lf;
-}
 function normalizeLines(s: string): string {
   return s.split(NL).map((l) => l.replace(/[ \t]+$/, "")).join("\n");
-}
-function findIndex(haystack: string, needle: string): number {
-  if (!needle) return -1;
-  return haystack.indexOf(needle);
-}
-function findRegex(haystack: string, needle: string): { index: number; length: number } | null {
-  if (!needle || needle.length > 256 * 1024) return null;
-  let m: RegExpExecArray | null;
-  try {
-    m = new RegExp(needle.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "m").exec(haystack);
-  } catch {
-    return null;
-  }
-  return m ? { index: m.index, length: m[0].length } : null;
 }
 function lineStartOffsets(s: string): { start: number; termLen: number }[] {
   const out = [{ start: 0, termLen: 0 }];
@@ -47,6 +29,10 @@ function lineStartOffsets(s: string): { start: number; termLen: number }[] {
     out.push({ start: m.index + m[0].length, termLen: 0 });
   }
   return out;
+}
+function spliceAt(before: string, at: { index: number; length: number }, replace: string, strategy: ApplyEditResult["strategy"]): ApplyEditResult {
+  const after = before.slice(0, at.index) + replace + before.slice(at.index + at.length);
+  return { ok: true, after, matches: 1, strategy, diff: diffLines(before, after) };
 }
 function windowedMatch(haystack: string, needle: string): { index: number; length: number } | null {
   const needleLines = needle.split(NL);
@@ -109,24 +95,21 @@ export function tryExtractDiffBlock(text: string): { search: string; replace: st
   if (!text) return null;
   if (!HAS_DIFF_MARKER.test(text) && !DIFF_OPEN.test(text)) return null;
   const lines = text.split(/\r\n?|\n/);
-  let searchStart = -1;
+  let start = -1;
+  let div = -1;
+  let close = -1;
   for (let i = 0; i < lines.length; i++) {
-    if (DIFF_OPEN.test(lines[i])) { searchStart = i; break; }
+    if (start < 0) {
+      if (DIFF_OPEN.test(lines[i])) start = i;
+    } else if (div < 0) {
+      if (DIFF_DIVIDER.test(lines[i])) div = i;
+    } else if (DIFF_CLOSE.test(lines[i])) {
+      close = i;
+      break;
+    }
   }
-  if (searchStart === -1) return null;
-  let dividerIdx = -1;
-  for (let i = searchStart + 1; i < lines.length; i++) {
-    if (DIFF_DIVIDER.test(lines[i])) { dividerIdx = i; break; }
-  }
-  if (dividerIdx === -1) return null;
-  let closeIdx = -1;
-  for (let i = dividerIdx + 1; i < lines.length; i++) {
-    if (DIFF_CLOSE.test(lines[i])) { closeIdx = i; break; }
-  }
-  if (closeIdx === -1) return null;
-  const search = lines.slice(searchStart + 1, dividerIdx).join("\n");
-  const replace = lines.slice(dividerIdx + 1, closeIdx).join("\n");
-  return { search, replace };
+  if (start < 0 || div < 0 || close < 0) return null;
+  return { search: lines.slice(start + 1, div).join("\n"), replace: lines.slice(div + 1, close).join("\n") };
 }
 export function applyEdit(input: ApplyEditInput): ApplyEditResult {
   const { before, search, replace, replaceAll } = input;
@@ -151,49 +134,19 @@ export function applyEdit(input: ApplyEditInput): ApplyEditResult {
     const normSearch = normalizeLines(search);
     if (norm.includes(normSearch)) {
       const w = windowedMatch(before, search);
-      if (w) {
-        const after = before.slice(0, w.index) + replace + before.slice(w.index + w.length);
-        return { ok: true, after, matches: 1, strategy: "trim", diff: diffLines(before, after) };
-      }
+      if (w) return spliceAt(before, w, replace, "trim");
       const normResult = finalize(norm, normSearch, normalizeLines(replace), replaceAll, "trim");
-      if (normResult.ok && usesCrlf(before)) {
+      if (normResult.ok && detectEol(before) === "\r\n") {
         const after = normResult.after.replace(/\n/g, "\r\n");
         return { ...normResult, after, diff: diffLines(before, after) };
       }
       return normResult;
     }
     const wLoose = windowedMatchLoose(before, search);
-    if (wLoose) {
-      const after = before.slice(0, wLoose.index) + replace + before.slice(wLoose.index + wLoose.length);
-      return { ok: true, after, matches: 1, strategy: "fuzzy", diff: diffLines(before, after) };
-    }
+    if (wLoose) return spliceAt(before, wLoose, replace, "fuzzy");
   }
-  {
-    const w = windowedMatch(before, search);
-    if (w) {
-      const after = before.slice(0, w.index) + replace + before.slice(w.index + w.length);
-      return {
-        ok: true,
-        after,
-        matches: 1,
-        strategy: "fuzzy",
-        diff: diffLines(before, after),
-      };
-    }
-  }
-  {
-    const r = findRegex(before, search);
-    if (r) {
-      const after = before.slice(0, r.index) + replace + before.slice(r.index + r.length);
-      return {
-        ok: true,
-        after,
-        matches: 1,
-        strategy: "regex",
-        diff: diffLines(before, after),
-      };
-    }
-  }
+  const w = windowedMatch(before, search);
+  if (w) return spliceAt(before, w, replace, "fuzzy");
   return {
     ok: false,
     after: before,
@@ -211,7 +164,7 @@ function finalize(before: string, search: string, replace: string, replaceAll: b
     count = parts.length - 1;
     after = parts.join(replace);
   } else {
-    const idx = findIndex(before, search);
+    const idx = search ? before.indexOf(search) : -1;
     if (idx >= 0) {
       after = before.slice(0, idx) + replace + before.slice(idx + search.length);
       count = 1;

@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { Agent, type AgentEventSink } from "../src/agent/agent";
+import { Agent, type AgentEventSink, type AgentOptions } from "../src/agent/agent";
 import { ModelRegistry } from "../src/routing/registry";
 import { CheckpointStore } from "../src/checkpoint/store";
 import { ModeRegistry } from "../src/modes/index";
@@ -32,7 +32,7 @@ describe("Agent mode gate", () => {
     const registry = new ModelRegistry();
     registry.load({
       models: [{
-        id: "m1", label: "Test", tier: "default", contextWindow: 8000,
+        id: "m1", label: "Test", tier: "high", contextWindow: 8000,
         costPer1mIn: 0, costPer1mOut: 0,
         providers: [{ id: "p1", kind: "openai-compatible", priority: 0, remoteModel: "test" }],
       }],
@@ -46,7 +46,7 @@ describe("Agent mode gate", () => {
       enabledTools: new Set(),
       mode: "plan",
       modeRegistry: new ModeRegistry(),
-      toolContext: { root: tmp, workspacePath: tmp } as any,
+      toolContext: { root: tmp, workspacePath: tmp } as unknown as AgentOptions["toolContext"],
     });
     return { agent, messages, tmp };
   }
@@ -78,7 +78,7 @@ describe("Agent parallel tool execution", () => {
     const registry = new ModelRegistry();
     registry.load({
       models: [{
-        id: "m1", label: "Test", tier: "default", contextWindow: 8000,
+        id: "m1", label: "Test", tier: "high", contextWindow: 8000,
         costPer1mIn: 0, costPer1mOut: 0,
         providers: [{ id: "p1", kind: "openai-compatible", priority: 0, remoteModel: "test" }],
       }],
@@ -92,7 +92,7 @@ describe("Agent parallel tool execution", () => {
       enabledTools: new Set(),
       mode: "code",
       modeRegistry: new ModeRegistry(),
-      toolContext: {} as any,
+      toolContext: {},
     });
     const calls = [
       { id: "a", name: "shell.run", args: { command: "echo a" } },
@@ -109,7 +109,7 @@ describe("Agent parallel tool execution", () => {
     const registry = new ModelRegistry();
     registry.load({
       models: [{
-        id: "m1", label: "Test", tier: "default", contextWindow: 8000,
+        id: "m1", label: "Test", tier: "high", contextWindow: 8000,
         costPer1mIn: 0, costPer1mOut: 0,
         providers: [{ id: "p1", kind: "openai-compatible", priority: 0, remoteModel: "test" }],
       }],
@@ -123,7 +123,7 @@ describe("Agent parallel tool execution", () => {
       enabledTools: new Set(),
       mode: "code",
       modeRegistry: new ModeRegistry(),
-      toolContext: {} as any,
+      toolContext: {},
     });
     const calls = [
       { id: "a", name: "file.read", args: {} },
@@ -143,7 +143,7 @@ describe("Agent parallel tool execution", () => {
     const registry = new ModelRegistry();
     registry.load({
       models: [{
-        id: "m1", label: "Test", tier: "default", contextWindow: 8000,
+        id: "m1", label: "Test", tier: "high", contextWindow: 8000,
         costPer1mIn: 0, costPer1mOut: 0,
         providers: [{ id: "p1", kind: "openai-compatible", priority: 0, remoteModel: "test" }],
       }],
@@ -157,7 +157,7 @@ describe("Agent parallel tool execution", () => {
       enabledTools: new Set(),
       mode: "code",
       modeRegistry: new ModeRegistry(),
-      toolContext: {} as any,
+      toolContext: {},
     });
     const calls = [
       { id: "a", name: "shell.run", args: {} },
@@ -177,7 +177,7 @@ describe("Agent parallel tool execution", () => {
     const registry = new ModelRegistry();
     registry.load({
       models: [{
-        id: "m1", label: "Test", tier: "default", contextWindow: 8000,
+        id: "m1", label: "Test", tier: "high", contextWindow: 8000,
         costPer1mIn: 0, costPer1mOut: 0,
         providers: [{ id: "p1", kind: "openai-compatible", priority: 0, remoteModel: "test" }],
       }],
@@ -191,7 +191,7 @@ describe("Agent parallel tool execution", () => {
       enabledTools: new Set(),
       mode: "code",
       modeRegistry: new ModeRegistry(),
-      toolContext: {} as any,
+      toolContext: {},
     });
     const calls = [
       { id: "a", name: "handoff", args: {} },

@@ -43,24 +43,17 @@ export function joinSource(source: string | string[] | undefined): string {
 export function splitSource(text: string): string[] {
   if (!text) return [];
   const parts = text.split("\n");
-  const out: string[] = [];
-  for (let i = 0; i < parts.length; i++) {
-    const isLast = i === parts.length - 1;
-    if (isLast) {
-      if (parts[i] !== "") out.push(parts[i]);
-    } else {
-      out.push(parts[i] + "\n");
-    }
-  }
+  const out = parts.slice(0, -1).map((p) => `${p}\n`);
+  if (parts[parts.length - 1] !== "") out.push(parts[parts.length - 1]);
   return out;
 }
 const MAX_NOTEBOOK_BYTES = 8 * 1024 * 1024;
 const MAX_CELL_TEXT = 24 * 1024;
 const MAX_IMAGES = 8;
 export function parseNotebook(raw: string): NotebookDocument {
-  if (raw.length > MAX_NOTEBOOK_BYTES) throw new Error(`Notebook too large (${(raw.length / 1048576).toFixed(1)}MB > 8MB).`);
+  if (raw.length > MAX_NOTEBOOK_BYTES) throw new Error(`Notebook too large (${(raw.length / 1048576).toFixed(1)}MB > 8MB)`);
   const doc = JSON.parse(raw) as NotebookDocument;
-  if (!doc || !Array.isArray(doc.cells)) throw new Error("Invalid notebook: missing 'cells' array.");
+  if (!doc || !Array.isArray(doc.cells)) throw new Error("Invalid notebook: missing 'cells' array");
   return doc;
 }
 export function serializeNotebook(doc: NotebookDocument): string {
@@ -74,21 +67,24 @@ export function listCells(doc: NotebookDocument): CellSummary[] {
   });
 }
 export function summarizeOutputs(outputs: NotebookOutputRaw[] | undefined): CellOutputSummary {
-  const textParts: string[] = [];
+  const texts: string[] = [];
   const images: string[] = [];
   for (const o of outputs ?? []) {
     if (o.output_type === "stream") {
-      textParts.push(joinSource(o.text));
+      texts.push(joinSource(o.text));
     } else if (o.output_type === "execute_result" || o.output_type === "display_data") {
       const data = o.data ?? {};
-      if (data["image/png"]) images.push(`data:image/png;base64,${joinSource(data["image/png"])}`);
-      else if (data["image/jpeg"]) images.push(`data:image/jpeg;base64,${joinSource(data["image/jpeg"])}`);
-      if (data["text/plain"]) textParts.push(joinSource(data["text/plain"]));
+      const png = joinSource(data["image/png"]);
+      const jpeg = joinSource(data["image/jpeg"]);
+      if (png) images.push(`data:image/png;base64,${png}`);
+      else if (jpeg) images.push(`data:image/jpeg;base64,${jpeg}`);
+      const plain = joinSource(data["text/plain"]);
+      if (plain) texts.push(plain);
     } else if (o.output_type === "error") {
-      textParts.push(`${o.ename ?? "Error"}: ${o.evalue ?? ""}\n${(o.traceback ?? []).join("\n")}`.trim());
+      texts.push(`${o.ename ?? "Error"}: ${o.evalue ?? ""}\n${(o.traceback ?? []).join("\n")}`.trim());
     }
   }
-  return { text: truncateCellText(textParts.join("\n").trim()), images: images.slice(0, MAX_IMAGES) };
+  return { text: truncateCellText(texts.join("\n").trim()), images: images.slice(0, MAX_IMAGES) };
 }
 function truncateCellText(text: string): string {
   if (text.length <= MAX_CELL_TEXT) return text;
@@ -96,7 +92,7 @@ function truncateCellText(text: string): string {
 }
 function requireCell(doc: NotebookDocument, index: number): NotebookCellRaw {
   const cell = doc.cells[index];
-  if (!cell) throw new Error(`Cell index ${index} out of range (notebook has ${doc.cells.length} cell(s)).`);
+  if (!cell) throw new Error(`Cell index ${index} out of range (notebook has ${doc.cells.length} cell(s))`);
   return cell;
 }
 export function readCell(doc: NotebookDocument, index: number): CellDetail {

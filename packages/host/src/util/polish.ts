@@ -1,14 +1,17 @@
 import { randomUUID } from "node:crypto";
 import { ModelRegistry } from "../routing/registry.js";
 import { pickProvider } from "../routing/router.js";
-import { streamTextOnce } from "./oneshot.js";
+import { collectTierModels, streamTextOnce } from "./oneshot.js";
 import type { ChatMessage, ModelDescriptor, ModelTier } from "../protocol/protocol.js";
 export type PolishLevel = "off" | "basic" | "polish";
+const POLISH_PROMPTS: Record<Exclude<PolishLevel, "off">, string> = {
+  basic:
+    "You are a prompt editor. Fix ONLY grammar and spelling errors in the user's message. Keep the meaning, structure, and every technical detail (paths, commands, code, filenames) identical. Do not add, remove, or rewrite anything beyond corrections. Reply with ONLY the corrected text - no quotes, no explanations, no prefix.",
+  polish:
+    "You are a prompt editor for an agentic coding assistant. Improve the user's prompt: fix grammar and spelling, sharpen clarity and intent, organize jumbled instructions into a logical order, and make the goal explicit. Keep every technical detail (paths, commands, code, filenames, error strings) verbatim and preserve the original meaning exactly. Reply with ONLY the polished prompt - no quotes, no explanations, no prefix.",
+};
 function polishSystemPrompt(level: Exclude<PolishLevel, "off">): string {
-  if (level === "basic") {
-    return "You are a prompt editor. Fix ONLY grammar and spelling errors in the user's message. Keep the meaning, structure, and every technical detail (paths, commands, code, filenames) identical. Do not add, remove, or rewrite anything beyond corrections. Reply with ONLY the corrected text - no quotes, no explanations, no prefix.";
-  }
-  return "You are a prompt editor for an agentic coding assistant. Improve the user's prompt: fix grammar and spelling, sharpen clarity and intent, organize jumbled instructions into a logical order, and make the goal explicit. Keep every technical detail (paths, commands, code, filenames, error strings) verbatim and preserve the original meaning exactly. Reply with ONLY the polished prompt - no quotes, no explanations, no prefix.";
+  return POLISH_PROMPTS[level];
 }
 export type PolishAttempt = { model: string; provider: string; error?: string };
 export type PolishOutcome =
@@ -20,20 +23,10 @@ export async function polishPrompt(
   level: Exclude<PolishLevel, "off">,
   proxyUrl?: string,
 ): Promise<PolishOutcome> {
-  const candidates: ModelDescriptor[] = [];
-  const seen = new Set<string>();
-  const tierPrefs = level === "basic" ? (["free", "light"] as ModelTier[]) : (["light"] as ModelTier[]);
-  for (const tier of tierPrefs) {
-    for (const m of registry.list()) {
-      if (m.tier !== tier || seen.has(m.id)) continue;
-      if (pickProvider(registry, m)) {
-        seen.add(m.id);
-        candidates.push(m);
-      }
-    }
-  }
+  const tierPrefs = level === "basic" ? (["low", "medium"] as ModelTier[]) : (["medium"] as ModelTier[]);
+  const candidates = collectTierModels(registry, tierPrefs);
   const cur = registry.getCurrent();
-  if (cur && !seen.has(cur.id) && pickProvider(registry, cur)) candidates.push(cur);
+  if (cur && !candidates.some((m) => m.id === cur.id) && pickProvider(registry, cur)) candidates.push(cur);
   if (!candidates.length) return { ok: false, reason: "no-model", attempts: [] };
   const attempts: PolishAttempt[] = [];
   for (const model of candidates) {

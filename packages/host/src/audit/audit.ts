@@ -2,6 +2,7 @@ import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { createHash, createHmac } from "node:crypto";
 import { getWorkspaceArcDir } from "../arc-dir.js";
+import { settled } from "../util/error.js";
 export interface AuditEntry {
   seq: number;
   ts: string;
@@ -25,9 +26,9 @@ interface AuditSecurity {
 }
 let security: AuditSecurity = {};
 export function configureAuditSecurity(next: AuditSecurity): void { security = next; }
-function computeHash(prevHash: string, seq: number, ts: string, type: string, data: unknown): string {
+function entryHash(key: string | undefined, prevHash: string, seq: number, ts: string, type: string, data: unknown): string {
   const payload = JSON.stringify({ seq, ts, type, data, prevHash });
-  return createHash("sha256").update(payload).digest("hex");
+  return key ? createHmac("sha256", key).update(payload).digest("hex") : createHash("sha256").update(payload).digest("hex");
 }
 export function auditLogPath(workspaceRoot: string): string {
   return path.join(getWorkspaceArcDir(workspaceRoot), "audit.jsonl");
@@ -44,29 +45,64 @@ export async function readAuditLog(filePath: string): Promise<AuditEntry[]> {
     throw error;
   }
 }
-const appendChains = new Map<string, Promise<unknown>>();
+const chains = new Map<string, Promise<unknown>>();
 const LOCK_STALE_MS = 5_000;
 const LOCK_ACQUIRE_ATTEMPTS = 600;
 const LOCK_ACQUIRE_WAIT_MS = 25;
 const MAX_ENTRY_DATA_BYTES = 64 * 1024;
+const HEAD_BATCH_MS = 1000;
+interface CachedHead {
+  seq: number;
+  hash: string;
+  size: number;
+  mtimeMs: number;
+}
+const headCache = new Map<string, CachedHead>();
+const pendingHeadFlush = new Map<string, { hash: string; timer: ReturnType<typeof setTimeout> }>();
+export function clearAuditHeadCache(): void {
+  for (const [, p] of pendingHeadFlush) clearTimeout(p.timer);
+  pendingHeadFlush.clear();
+  headCache.clear();
+}
+function scheduleHeadFlush(workspaceRoot: string, hash: string): void {
+  const existing = pendingHeadFlush.get(workspaceRoot);
+  if (existing) {
+    existing.hash = hash;
+    return;
+  }
+  const timer = setTimeout(() => {
+    const cur = pendingHeadFlush.get(workspaceRoot);
+    pendingHeadFlush.delete(workspaceRoot);
+    void settled(security.setHead?.(workspaceRoot, cur?.hash ?? hash));
+  }, HEAD_BATCH_MS);
+  try {
+    timer.unref?.();
+  } catch { }
+  pendingHeadFlush.set(workspaceRoot, { hash, timer });
+}
 async function readLastAuditEntry(filePath: string): Promise<AuditEntry | undefined> {
   let fh: fs.FileHandle | undefined;
   try {
     fh = await fs.open(filePath, "r");
     const { size } = await fh.stat();
-    if (size === 0) return undefined;
+    if (size === 0) return;
     const tailLen = Math.min(size, 8192);
     const buf = Buffer.alloc(tailLen);
     await fh.read(buf, 0, tailLen, size - tailLen);
-    const lines = buf.toString("utf-8").split("\n").filter((l) => l.trim().length > 0);
-    if (!lines.length) return undefined;
-    if (tailLen < size && !buf.toString("utf-8").includes("\n")) return (await readAuditLog(filePath)).at(-1);
-    return JSON.parse(lines[lines.length - 1]) as AuditEntry;
+    const tail = buf.toString("utf-8");
+    const lines = tail.split("\n").filter((l) => l.trim().length > 0);
+    if (!lines.length) return;
+    if (tailLen < size && !tail.includes("\n")) return (await readAuditLog(filePath)).at(-1);
+    try {
+      return JSON.parse(lines[lines.length - 1]) as AuditEntry;
+    } catch {
+      return (await readAuditLog(filePath)).at(-1);
+    }
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
     throw error;
   } finally {
-    await fh?.close().catch(() => undefined);
+    await settled(fh?.close());
   }
 }
 async function acquireFileLock(filePath: string): Promise<fs.FileHandle> {
@@ -77,30 +113,111 @@ async function acquireFileLock(filePath: string): Promise<fs.FileHandle> {
       if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
       const stale = await fs.stat(lockPath).then((stat) => Date.now() - stat.mtimeMs > LOCK_STALE_MS).catch(() => false);
       if (stale) { await fs.rm(lockPath, { force: true }); continue; }
-      if (attempt === LOCK_ACQUIRE_ATTEMPTS - 1) throw new Error("Timed out acquiring audit log lock.");
+      if (attempt === LOCK_ACQUIRE_ATTEMPTS - 1) throw new Error("Timed out acquiring audit log lock");
       await new Promise((resolve) => setTimeout(resolve, LOCK_ACQUIRE_WAIT_MS));
     }
   }
-  throw new Error("Timed out acquiring audit log lock.");
+  throw new Error("Timed out acquiring audit log lock");
+}
+async function writeAuditEntry(filePath: string, key: string | undefined, seq: number, prevHash: string, type: string, data: unknown): Promise<AuditEntry> {
+  const ts = new Date().toISOString();
+  const truncated = truncateEntryData(data);
+  const entry: AuditEntry = { seq, ts, type, data: truncated, prevHash, hash: "", algorithm: key ? "hmac-sha256" : "sha256" };
+  entry.hash = entryHash(key, prevHash, seq, ts, type, entry.data);
+  await fs.appendFile(filePath, JSON.stringify(entry) + "\n", { encoding: "utf-8", mode: 0o600 });
+  return entry;
+}
+function isGapResumeEntry(last: AuditEntry, anchoredHead: string): boolean {
+  if (last.type !== "audit_gap" || typeof last.data !== "object" || last.data === null) return false;
+  return (last.data as Record<string, unknown>).previousHead === anchoredHead;
+}
+function effectiveHead(workspaceRoot: string): Promise<string | undefined> {
+  const pending = pendingHeadFlush.get(workspaceRoot);
+  if (pending) return Promise.resolve(pending.hash);
+  return security.getHead?.(workspaceRoot) ?? Promise.resolve(undefined);
+}
+async function flushHeadNow(workspaceRoot: string, hash: string): Promise<void> {
+  const pending = pendingHeadFlush.get(workspaceRoot);
+  if (pending) {
+    clearTimeout(pending.timer);
+    pendingHeadFlush.delete(workspaceRoot);
+    await security.setHead?.(workspaceRoot, pending.hash);
+    return;
+  }
+  await security.setHead?.(workspaceRoot, hash);
+}
+async function readLastCached(filePath: string): Promise<AuditEntry | undefined> {
+  let stat: { size: number; mtimeMs: number } | undefined;
+  try {
+    const st = await fs.stat(filePath);
+    stat = { size: st.size, mtimeMs: st.mtimeMs };
+  } catch {
+    headCache.delete(filePath);
+    return;
+  }
+  const cached = headCache.get(filePath);
+  if (cached && cached.size === stat.size && cached.mtimeMs === stat.mtimeMs) {
+    return { seq: cached.seq, ts: "", type: "__cached__", data: null, prevHash: "", hash: cached.hash };
+  }
+  const last = await readLastAuditEntry(filePath);
+  if (last && stat.size > 0) {
+    headCache.set(filePath, { seq: last.seq, hash: last.hash, size: stat.size, mtimeMs: stat.mtimeMs });
+  } else if (!last) {
+    headCache.delete(filePath);
+  }
+  return last;
+}
+function noteAppended(filePath: string, entry: AuditEntry): void {
+  headCache.delete(filePath);
+  fs.stat(filePath).then((st) => {
+    headCache.set(filePath, { seq: entry.seq, hash: entry.hash, size: st.size, mtimeMs: st.mtimeMs });
+  }).catch(() => {
+    headCache.delete(filePath);
+  });
 }
 export async function appendAuditEntry(workspaceRoot: string, type: string, data: unknown): Promise<AuditEntry> {
   const filePath = auditLogPath(workspaceRoot);
-  const prior = appendChains.get(filePath) ?? Promise.resolve();
+  const prior = chains.get(filePath) ?? Promise.resolve();
+  let trackedRef: Promise<unknown> | undefined;
   const task = prior.then(async () => {
     await fs.mkdir(path.dirname(filePath), { recursive: true, mode: 0o700 });
     const lock = await acquireFileLock(filePath);
     try {
-      const last = await readLastAuditEntry(filePath);
-      const anchoredHead = await security.getHead?.(workspaceRoot);
-      if (anchoredHead && last?.hash !== anchoredHead) throw new Error("Audit log is missing, truncated, or rolled back relative to its protected anchor.");
-      const seq = last ? last.seq + 1 : 0;
-      const ts = new Date().toISOString();
-      const prevHash = last?.hash ?? GENESIS_HASH;
       const key = await security.getKey?.(workspaceRoot);
-      const entry: AuditEntry = { seq, ts, type, data: truncateEntryData(data), prevHash, hash: "", algorithm: key ? "hmac-sha256" : "sha256" };
-      entry.hash = computeAuthenticatedHash(key, prevHash, seq, ts, type, entry.data);
-      await fs.appendFile(filePath, JSON.stringify(entry) + "\n", { encoding: "utf-8", mode: 0o600 });
-      await security.setHead?.(workspaceRoot, entry.hash);
+      let last = await readLastCached(filePath);
+      const anchoredHead = await effectiveHead(workspaceRoot);
+      if (anchoredHead && last?.hash !== anchoredHead) {
+        if (last && last.type !== "__cached__" && (last.prevHash === anchoredHead || isGapResumeEntry(last, anchoredHead))) {
+          await flushHeadNow(workspaceRoot, last.hash);
+        } else if (last && last.type === "__cached__" && last.hash !== anchoredHead) {
+          const fresh = await readLastAuditEntry(filePath);
+          if (fresh && (fresh.prevHash === anchoredHead || isGapResumeEntry(fresh, anchoredHead))) {
+            await flushHeadNow(workspaceRoot, fresh.hash);
+            last = fresh;
+          } else if (!fresh) {
+            last = await writeAuditEntry(filePath, key, 0, GENESIS_HASH, "audit_gap", { resumed: true, previousHead: anchoredHead });
+            noteAppended(filePath, last);
+            await flushHeadNow(workspaceRoot, last.hash);
+          } else {
+            throw new Error("Audit log is missing, truncated, or rolled back relative to its protected anchor");
+          }
+        } else if (!last) {
+          last = await writeAuditEntry(filePath, key, 0, GENESIS_HASH, "audit_gap", { resumed: true, previousHead: anchoredHead });
+          noteAppended(filePath, last);
+          await flushHeadNow(workspaceRoot, last.hash);
+        } else {
+          throw new Error("Audit log is missing, truncated, or rolled back relative to its protected anchor");
+        }
+      }
+      const seq = last ? last.seq + 1 : 0;
+      const prevHash = last?.hash ?? GENESIS_HASH;
+      const entry = await writeAuditEntry(filePath, key, seq, prevHash, type, data);
+      noteAppended(filePath, entry);
+      if (chains.get(filePath) === trackedRef || chains.get(filePath) === undefined) {
+        await flushHeadNow(workspaceRoot, entry.hash);
+      } else {
+        scheduleHeadFlush(workspaceRoot, entry.hash);
+      }
       return entry;
     } finally {
       await lock.close();
@@ -108,9 +225,10 @@ export async function appendAuditEntry(workspaceRoot: string, type: string, data
     }
   });
   const tracked = task.catch(() => undefined).finally(() => {
-    if (appendChains.get(filePath) === tracked) appendChains.delete(filePath);
+    if (chains.get(filePath) === tracked) chains.delete(filePath);
   });
-  appendChains.set(filePath, tracked);
+  trackedRef = tracked;
+  chains.set(filePath, tracked);
   return task;
 }
 function truncateEntryData(data: unknown): unknown {
@@ -132,9 +250,7 @@ export function verifyAuditChain(entries: AuditEntry[], key?: string): AuditVeri
     if (e.prevHash !== prevHash) {
       return { ok: false, entries: entries.length, brokenAtSeq: e.seq, reason: "prevHash does not match the preceding entry's hash" };
     }
-    const expectedHash = e.algorithm === "hmac-sha256"
-      ? computeAuthenticatedHash(key, e.prevHash, e.seq, e.ts, e.type, e.data)
-      : computeHash(e.prevHash, e.seq, e.ts, e.type, e.data);
+    const expectedHash = entryHash(e.algorithm === "hmac-sha256" ? key : undefined, e.prevHash, e.seq, e.ts, e.type, e.data);
     if (expectedHash !== e.hash) {
       return { ok: false, entries: entries.length, brokenAtSeq: e.seq, reason: "hash mismatch - entry has been tampered with" };
     }
@@ -151,10 +267,6 @@ export async function verifyAuditLogFile(filePath: string, workspaceRoot?: strin
   const result = verifyAuditChain(entries, key);
   if (!result.ok || !workspaceRoot) return result;
   const expectedHead = await security.getHead?.(workspaceRoot);
-  if (!expectedHead || expectedHead !== entries[entries.length - 1]?.hash) return { ok: false, entries: entries.length, reason: "audit head does not match the protected anchor" };
+  if (!expectedHead || expectedHead !== entries.at(-1)?.hash) return { ok: false, entries: entries.length, reason: "audit head does not match the protected anchor" };
   return result;
-}
-function computeAuthenticatedHash(key: string | undefined, prevHash: string, seq: number, ts: string, type: string, data: unknown): string {
-  const payload = JSON.stringify({ seq, ts, type, data, prevHash });
-  return key ? createHmac("sha256", key).update(payload).digest("hex") : computeHash(prevHash, seq, ts, type, data);
 }

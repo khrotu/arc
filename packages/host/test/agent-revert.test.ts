@@ -37,7 +37,7 @@ afterEach(async () => {
 async function makeAgent(initialMessages: ChatMessage[], archived: ChatMessage[], workspaceRoot: string) {
   const registry = new ModelRegistry();
   registry.load({
-    models: [{ id: "m1", label: "Test", tier: "default", contextWindow: 8000, costPer1mIn: 0, costPer1mOut: 0, providers: [] }],
+    models: [{ id: "m1", label: "Test", tier: "high", contextWindow: 8000, costPer1mIn: 0, costPer1mOut: 0, providers: [] }],
     providers: [],
   });
   const store = new CheckpointStore({ dir: path.join(workspaceRoot, ".ckpt") });

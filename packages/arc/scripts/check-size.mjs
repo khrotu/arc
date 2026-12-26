@@ -7,20 +7,20 @@ const MAX_KB = 500;
 try {
   const files = readdirSync(pkgDir).filter((f) => f.endsWith(".vsix"));
   if (files.length === 0) {
-    console.log("No VSIX found in package directory.");
+    console.log("INFO build VSIX check skipped: no artifact");
     process.exit(0);
   }
   const vsixPath = resolve(pkgDir, files[0]);
   const info = statSync(vsixPath);
   const kb = info.size / 1024;
   const mb = (kb / 1024).toFixed(3);
-  console.log(`VSIX: ${kb.toFixed(1)} KB (${mb} MB) - ${files[0]}`);
+  console.log(`INFO build VSIX built: ${kb.toFixed(1)} KB (${mb} MB)`);
   if (kb > MAX_KB) {
-    console.error(`ERROR: VSIX exceeds ${MAX_KB} KB budget (${kb.toFixed(1)} KB)`);
+    console.error(`ERROR build VSIX budget exceeded: ${kb.toFixed(1)} KB`);
     process.exit(1);
   }
-  console.log(`OK: within ${MAX_KB} KB budget`);
+  console.log(`INFO build VSIX budget check passed`);
 } catch (e) {
-  console.error(`Error: ${e.message}`);
+  console.error(`ERROR build VSIX check failed: ${e.message}`);
   process.exit(0);
 }

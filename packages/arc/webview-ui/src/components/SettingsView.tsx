@@ -25,15 +25,14 @@ type Props = {
   serverStates: Record<string, { running: boolean; pid?: number; error?: string; starting?: boolean }>;
   setServerStates: React.Dispatch<React.SetStateAction<Record<string, { running: boolean; pid?: number; error?: string; starting?: boolean }>>>;
 };
-const TIERS: ModelTier[] = ["heavy", "default", "light", "free"];
-const TIER_ORDER: Record<ModelTier, number> = { heavy: 0, default: 1, light: 2, free: 3 };
+const TIERS: ModelTier[] = ["max", "high", "medium", "low"];
+const byLabel = (a: { label: string }, b: { label: string }) => a.label.localeCompare(b.label, undefined, { sensitivity: "base" });
 const stopKbd = (e: { stopPropagation(): void }) => e.stopPropagation();
 const SET = "config/set";
 const MD = "model default";
 const T_CACHE_R = "Cache-read (hit) price per 1M tokens; falls back to the input price when empty";
 const T_CACHE_W = "Cache-write (miss) price per 1M tokens; falls back to the input price when empty";
 const BTN_SM = { padding: "3px 10px", fontSize: 11 } as const;
-const DD_BG = "var(--vscode-dropdown-background, var(--vscode-input-background, #2d2d2d))";
 type Tab = "models" | "providers" | "agent" | "tools" | "workspace" | "about";
 const TABS: { value: Tab; label: string }[] = [
   { value: "models", label: "Models" },
@@ -50,6 +49,15 @@ export default function SettingsModal({ client, onClose, models, providers, mono
   const navNonceRef = useRef(0);
   const modalBodyRef = useRef<HTMLElement | null>(null);
   const logoTextUri = monoLogoText;
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || e.defaultPrevented) return;
+      if (document.querySelectorAll(".arc-modal-overlay").length > 1) return;
+      onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
   const searchResults = useMemo(() => {
     const q = settingsQuery.trim();
     if (!q) return null;
@@ -81,7 +89,7 @@ export default function SettingsModal({ client, onClose, models, providers, mono
   }, [navTarget, tab]);
   return (
     <div className="arc-modal-overlay" onClick={onClose}>
-      <div className="arc-modal" onClick={(e) => e.stopPropagation()}>
+      <div className="arc-modal" role="dialog" aria-modal="true" aria-label="Settings" onClick={(e) => e.stopPropagation()}>
         <header className="arc-modal-head">
           <nav className="arc-settings-tabs">
             {TABS.map((t) => (
@@ -148,9 +156,6 @@ export default function SettingsModal({ client, onClose, models, providers, mono
     </div>
   );
 }
-function TierDot({ tier }: { tier: ModelTier }) {
-  return <span className={`arc-tier-dot arc-tier-${tier}`} />;
-}
 function ModelMultimodalCheckbox({ modelId, client }: { modelId: string; client: RpcClient }) {
   const [checked, setChecked] = useState(false);
   useEffect(() => {
@@ -181,7 +186,7 @@ function ModelsTab({ client, providers, models, providerCatalog, onSwitchTab }: 
   const [query, setQuery] = useState("");
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
   const [label, setLabel] = useState("");
-  const [tier, setTier] = useState<ModelTier>("default");
+  const [tier, setTier] = useState<ModelTier>("high");
   const [ctx, setCtx] = useState<number | "">("");
   const [maxOut, setMaxOut] = useState<number | "">("");
   const [costIn, setCostIn] = useState<number | undefined>(undefined);
@@ -204,12 +209,10 @@ function ModelsTab({ client, providers, models, providerCatalog, onSwitchTab }: 
     client.send({ type: "model/catalog", query: "" });
   }, [adding, catalog, client]);
   useEffect(() => {
-    const off = client.on((e: HostEvent) => {
-      if (e.type === "model/catalogResult") {
-        setCatalog(e.entries);
-        setCatalogReloading(false);
-        setCatalogReloadError(e.reloadError ?? null);
-      }
+    const off = client.onType("model/catalogResult", (e) => {
+      setCatalog(e.entries);
+      setCatalogReloading(false);
+      setCatalogReloadError(e.reloadError ?? null);
     });
     return off;
   }, [client]);
@@ -219,7 +222,7 @@ function ModelsTab({ client, providers, models, providerCatalog, onSwitchTab }: 
     client.send({ type: "model/catalog", query: "", reload: true });
   };
   const openAdd = () => {
-    setSelectedKey(null); setLabel(""); setTier("default"); setCtx(""); setMaxOut(""); setCostIn(undefined); setCostOut(undefined); setCostCacheRead(undefined); setCostCacheWrite(undefined);
+    setSelectedKey(null); setLabel(""); setTier("high"); setCtx(""); setMaxOut(""); setCostIn(undefined); setCostOut(undefined); setCostCacheRead(undefined); setCostCacheWrite(undefined);
     setMultimodal(false); setBindIds([]); setSlugs({}); setOvrs({}); setOvrOpen(new Set());
     setQuery(""); setProvAdding(false); setAdding(true);
   };
@@ -306,7 +309,7 @@ function ModelsTab({ client, providers, models, providerCatalog, onSwitchTab }: 
   const filtered = useMemo(() => searchCatalog(catalog ?? [], query), [catalog, query]);
   const selected = catalog?.find((e) => e.key === selectedKey) ?? null;
   const enabledProviders = providers.filter((p) => p.enabled);
-  const availableInAdd = enabledProviders.filter((p) => !bindIds.includes(p.id));
+  const availableInAdd = enabledProviders.filter((p) => !bindIds.includes(p.id)).sort(byLabel);
   const add = () => {
     const existingModel = selected?.existingModelId ? models.find((m) => m.id === selected.existingModelId) : undefined;
     if (existingModel) {
@@ -468,7 +471,7 @@ function ModelsTab({ client, providers, models, providerCatalog, onSwitchTab }: 
         <div className="arc-form">
           <div className="arc-form-row">
             <div style={{ position: "relative", minWidth: 220 }}>
-              <input className="arc-input" placeholder="search models..." value={query} onChange={(e) => setQuery(e.target.value)} autoFocus onKeyDown={stopKbd} style={{ width: "100%" }} />
+              <input className="arc-input" placeholder="Search models..." value={query} onChange={(e) => setQuery(e.target.value)} autoFocus onKeyDown={stopKbd} style={{ width: "100%" }} />
               {query && filtered.length > 0 && (
                 <ul className="arc-provider-menu" style={{ maxHeight: 240 }}>
                   {filtered.slice(0, 40).map((e) => (
@@ -477,21 +480,21 @@ function ModelsTab({ client, providers, models, providerCatalog, onSwitchTab }: 
                 </ul>
               )}
             </div>
-            <input className="arc-input" placeholder="model label" value={label} onChange={(e) => setLabel(e.target.value)} onKeyDown={(e) => e.key === "Enter" && add()} />
+            <input className="arc-input" placeholder="Model label" value={label} onChange={(e) => setLabel(e.target.value)} onKeyDown={(e) => e.key === "Enter" && add()} />
           </div>
           {catalog !== null && catalog.length === 0 && <p className="arc-empty">No models found on the configured providers. Enter details manually.</p>}
           <div className="arc-form-row">
-            <select className="arc-input" value={tier} onChange={(e) => setTier(e.target.value as ModelTier)}>
+            <select className="arc-input" title="Model tier" aria-label="Model tier" value={tier} onChange={(e) => setTier(e.target.value as ModelTier)}>
               {TIERS.map((t) => <option key={t} value={t}>{t}</option>)}
             </select>
-            <input className="arc-input" type="number" placeholder="context window" value={ctx || ""} onChange={(e) => setCtx(Number(e.target.value))} onKeyDown={stopKbd} />
-            <input className="arc-input" type="number" placeholder="max output tokens" value={maxOut || ""} onChange={(e) => setMaxOut(Number(e.target.value))} onKeyDown={stopKbd} />
+            <input className="arc-input" type="number" placeholder="Context window" value={ctx || ""} onChange={(e) => setCtx(Number(e.target.value))} onKeyDown={stopKbd} />
+            <input className="arc-input" type="number" placeholder="Max output tokens" value={maxOut || ""} onChange={(e) => setMaxOut(Number(e.target.value))} onKeyDown={stopKbd} />
           </div>
           <div className="arc-form-row">
-            <input className="arc-input" type="number" step="0.0001" placeholder="$/1M input" value={costIn ?? ""} onChange={(e) => setCostIn(e.target.value === "" ? undefined : Number(e.target.value))} onKeyDown={stopKbd} />
-            <input className="arc-input" type="number" step="0.0001" placeholder="$/1M output" value={costOut ?? ""} onChange={(e) => setCostOut(e.target.value === "" ? undefined : Number(e.target.value))} onKeyDown={stopKbd} />
-            <input className="arc-input" type="number" step="0.00001" placeholder="$/1M cache hit (optional)" title={T_CACHE_R} value={costCacheRead ?? ""} onChange={(e) => setCostCacheRead(e.target.value === "" ? undefined : Number(e.target.value))} onKeyDown={stopKbd} />
-            <input className="arc-input" type="number" step="0.00001" placeholder="$/1M cache write (optional)" title={T_CACHE_W} value={costCacheWrite ?? ""} onChange={(e) => setCostCacheWrite(e.target.value === "" ? undefined : Number(e.target.value))} onKeyDown={stopKbd} />
+            <input className="arc-input" type="number" step="0.0001" placeholder="$ / 1M in" value={costIn ?? ""} onChange={(e) => setCostIn(e.target.value === "" ? undefined : Number(e.target.value))} onKeyDown={stopKbd} />
+            <input className="arc-input" type="number" step="0.0001" placeholder="$ / 1M out" value={costOut ?? ""} onChange={(e) => setCostOut(e.target.value === "" ? undefined : Number(e.target.value))} onKeyDown={stopKbd} />
+            <input className="arc-input" type="number" step="0.00001" placeholder="$ / 1M cache hit (optional)" title={T_CACHE_R} value={costCacheRead ?? ""} onChange={(e) => setCostCacheRead(e.target.value === "" ? undefined : Number(e.target.value))} onKeyDown={stopKbd} />
+            <input className="arc-input" type="number" step="0.00001" placeholder="$ / 1M cache write (optional)" title={T_CACHE_W} value={costCacheWrite ?? ""} onChange={(e) => setCostCacheWrite(e.target.value === "" ? undefined : Number(e.target.value))} onKeyDown={stopKbd} />
             <label className="arc-check" style={{ display: "inline-flex", alignItems: "center", gap: 4, whiteSpace: "nowrap" }}>
               <input type="checkbox" checked={multimodal} onChange={(e) => setMultimodal(e.target.checked)} />
               <span style={{ fontSize: 12 }}>multimodal</span>
@@ -509,7 +512,7 @@ function ModelsTab({ client, providers, models, providerCatalog, onSwitchTab }: 
                     <span className="arc-bind-kind">{prov?.kind ?? ""}</span>
                     <input
                       className="arc-input arc-input-sm arc-bind-slug"
-                      placeholder="remote slug (e.g. gpt-4o)"
+                      placeholder="Remote slug (e.g. gpt-4o)"
                       value={slugs[pid] ?? ""}
                       onChange={(e) => setSlugs((prev) => ({ ...prev, [pid]: e.target.value }))}
                       onKeyDown={stopKbd}
@@ -529,13 +532,13 @@ function ModelsTab({ client, providers, models, providerCatalog, onSwitchTab }: 
                   </div>
                   {ovrOpen.has(`add:${pid}`) && (
                     <div className="arc-bind-ovrs">
-                      <label className="arc-field" title="Image input for this provider">
+                      <div className="arc-field" title="Image input for this provider">
                         <span className="arc-field-label">Modality</span>
                         <label className="arc-check">
                           <input type="checkbox" checked={o.image ?? false} onChange={(e) => setOvr({ image: e.target.checked })} />
                           <span style={{ fontSize: 12 }}>multimodal</span>
                         </label>
-                      </label>
+                      </div>
                       <label className="arc-field">
                         <span className="arc-field-label">Context window</span>
                         <input className="arc-input arc-input-sm" type="number" placeholder={MD} value={o.ctx} onChange={(e) => setOvr({ ctx: e.target.value })} onKeyDown={stopKbd} />
@@ -569,10 +572,10 @@ function ModelsTab({ client, providers, models, providerCatalog, onSwitchTab }: 
               {enabledProviders.length === 0 ? (
                 <span className="arc-bind-hint">No providers yet. Add one below or from the Providers tab.</span>
               ) : availableInAdd.length === 0 ? (
-                <span className="arc-bind-hint">all providers bound</span>
+                <span className="arc-bind-hint">All providers bound</span>
               ) : (
                 <select className="arc-input arc-input-sm" value="" onChange={(e) => e.target.value && setBindIds((arr) => [...arr, e.target.value])}>
-                  <option value="">+ bind provider...</option>
+                  <option value="">+ Bind provider...</option>
                   {availableInAdd.map((p) => <option key={p.id} value={p.id}>{p.label} ({p.kind})</option>)}
                 </select>
               )}
@@ -585,9 +588,9 @@ function ModelsTab({ client, providers, models, providerCatalog, onSwitchTab }: 
             <div className="arc-form" style={{ border: "1px solid var(--arc-line)", borderRadius: 6, padding: 8 }}>
               <div className="arc-form-row">
                 <div style={{ position: "relative", minWidth: 200, flex: 1 }}>
-                  <input className="arc-input" placeholder="search providers..." value={provSearch} onChange={(e) => setProvSearch(e.target.value)} style={{ width: "100%" }} onKeyDown={stopKbd} />
+                  <input className="arc-input" placeholder="Search providers..." value={provSearch} onChange={(e) => setProvSearch(e.target.value)} style={{ width: "100%" }} onKeyDown={stopKbd} />
                   {provSearch && filteredProv.length > 0 && (
-                    <ul style={{ position: "absolute", top: "100%", left: 0, right: 0, zIndex: 50, maxHeight: 180, overflowY: "auto", background: DD_BG, border: "1px solid var(--vscode-input-border, var(--arc-line))", borderRadius: 6, marginTop: 2, padding: "4px 0", listStyle: "none", margin: "2px 0 0 0" }}>
+                    <ul className="arc-provider-menu" style={{ maxHeight: 180 }}>
                       {filteredProv.slice(0, 30).map((p) => (
                         <li key={p.kind} role="option" className="arc-provider-opt"
                           onClick={() => { setProvKind(p.kind); setProvLabel(p.label); setProvBaseUrl(""); setProvSearch(""); }}>{p.label}</li>
@@ -595,13 +598,13 @@ function ModelsTab({ client, providers, models, providerCatalog, onSwitchTab }: 
                     </ul>
                   )}
                 </div>
-                <input className="arc-input" placeholder={provSpec?.label ?? "label"} value={provLabel} onChange={(e) => setProvLabel(e.target.value)} onKeyDown={(e) => e.key === "Enter" && addProviderInline()} />
+                <input className="arc-input" placeholder={provSpec?.label ?? "Label"} value={provLabel} onChange={(e) => setProvLabel(e.target.value)} onKeyDown={(e) => e.key === "Enter" && addProviderInline()} />
               </div>
               {provKind !== "vscode-lm" && (
                 <input className="arc-input" placeholder={provSpec?.defaultBaseUrl || "https://..."} value={provBaseUrl} onChange={(e) => setProvBaseUrl(e.target.value)} onKeyDown={stopKbd} />
               )}
               {provKind !== "vscode-lm" && (
-                <input className="arc-input" type="password" placeholder="api key (optional)" value={provKey} onChange={(e) => setProvKey(e.target.value)} onKeyDown={(e) => e.key === "Enter" && addProviderInline()} />
+                <input className="arc-input" type="password" placeholder="API key (optional)" value={provKey} onChange={(e) => setProvKey(e.target.value)} onKeyDown={(e) => e.key === "Enter" && addProviderInline()} />
               )}
               {provKind === "github-copilot" && (
                 <span className="arc-row-meta" style={{ fontSize: 11 }}>Paste a GitHub token with Copilot access (OAuth gho_/ghu_ or PAT with Copilot scope). It is exchanged automatically for a short-lived Copilot token.</span>
@@ -623,12 +626,11 @@ function ModelsTab({ client, providers, models, providerCatalog, onSwitchTab }: 
       )}
       {models.length === 0 && !adding && <p className="arc-empty">No models yet.</p>}
       <ul className="arc-rows">
-        {[...models].sort((a, b) => (TIER_ORDER[a.tier] ?? 99) - (TIER_ORDER[b.tier] ?? 99)).map((m) => {
-          const available = providers.filter((p) => !m.providers.some((mp) => mp.id === p.id));
+        {[...models].sort(byLabel).map((m) => {
+          const available = providers.filter((p) => !m.providers.some((mp) => mp.id === p.id)).sort(byLabel);
           return (
             <li key={m.id} className="arc-row">
               <div className="arc-row-main">
-                <TierDot tier={m.tier} />
                 {renamingId === m.id ? (
                   <input
                     className="arc-input arc-input-sm"
@@ -642,7 +644,7 @@ function ModelsTab({ client, providers, models, providerCatalog, onSwitchTab }: 
                 ) : (
                   <span className="arc-row-label">{m.label}</span>
                 )}
-                <select className="arc-input arc-input-sm" value={m.tier} onChange={(e) => { client.send({ type: "model/remove", modelId: m.id }); client.send({ type: "model/add", model: { ...m, tier: e.target.value as ModelTier } }); }}>
+                <select className="arc-input arc-input-sm" title={`Tier for ${m.label}`} aria-label={`Tier for ${m.label}`} value={m.tier} onChange={(e) => { client.send({ type: "model/remove", modelId: m.id }); client.send({ type: "model/add", model: { ...m, tier: e.target.value as ModelTier } }); }}>
                   {TIERS.map((t) => <option key={t} value={t}>{t}</option>)}
                 </select>
                 <span className="arc-spacer" />
@@ -654,20 +656,20 @@ function ModelsTab({ client, providers, models, providerCatalog, onSwitchTab }: 
               </div>
               {ovrOpen.has(`base:${m.id}`) && (
                 <div className="arc-row-sub" key={`edit-${m.id}`}>
-                  <label className="arc-field arc-field-check" title="Accepts image input">
+                  <div className="arc-field arc-field-check" title="Accepts image input">
                     <span className="arc-field-label">Modality</span>
                     <label className="arc-check">
                       <ModelMultimodalCheckbox modelId={m.id} client={client} />
                       <span style={{ fontSize: 12 }}>multimodal</span>
                     </label>
-                  </label>
+                  </div>
                   <label className="arc-field">
                     <span className="arc-field-label">Context window</span>
-                    <input className="arc-input arc-input-sm" type="number" placeholder="auto" defaultValue={m.contextWindow || ""} onBlur={(e) => { const v = Number(e.target.value); if (v && v !== m.contextWindow) { client.send({ type: "model/remove", modelId: m.id }); client.send({ type: "model/add", model: { ...m, contextWindow: v } }); } }} onKeyDown={stopKbd} />
+                    <input className="arc-input arc-input-sm" type="number" placeholder="Auto" defaultValue={m.contextWindow || ""} onBlur={(e) => { const v = Number(e.target.value); if (v && v !== m.contextWindow) { client.send({ type: "model/remove", modelId: m.id }); client.send({ type: "model/add", model: { ...m, contextWindow: v } }); } }} onKeyDown={stopKbd} />
                   </label>
                   <label className="arc-field">
                     <span className="arc-field-label">Max output</span>
-                    <input className="arc-input arc-input-sm" type="number" placeholder="auto" defaultValue={m.maxOutputTokens ?? ""} onBlur={(e) => { const v = Number(e.target.value) || undefined; if (v !== (m.maxOutputTokens ?? undefined)) { client.send({ type: "model/remove", modelId: m.id }); client.send({ type: "model/add", model: { ...m, maxOutputTokens: v } }); } }} onKeyDown={stopKbd} />
+                    <input className="arc-input arc-input-sm" type="number" placeholder="Auto" defaultValue={m.maxOutputTokens ?? ""} onBlur={(e) => { const v = Number(e.target.value) || undefined; if (v !== (m.maxOutputTokens ?? undefined)) { client.send({ type: "model/remove", modelId: m.id }); client.send({ type: "model/add", model: { ...m, maxOutputTokens: v } }); } }} onKeyDown={stopKbd} />
                   </label>
                   <label className="arc-field">
                     <span className="arc-field-label">$ / 1M in</span>
@@ -698,7 +700,7 @@ function ModelsTab({ client, providers, models, providerCatalog, onSwitchTab }: 
                         <span className="arc-bind-kind">{prov?.kind ?? p.kind}</span>
                         <input
                           className="arc-input arc-input-sm arc-bind-slug"
-                          placeholder="remote slug (e.g. gpt-4o)"
+                          placeholder="Remote slug (e.g. gpt-4o)"
                           value={p.remoteModel ?? ""}
                           onBlur={(e) => client.send({ type: "model/bindUpdate", modelId: m.id, providerId: p.id, remoteModel: e.target.value.trim() || undefined })}
                         />
@@ -709,13 +711,13 @@ function ModelsTab({ client, providers, models, providerCatalog, onSwitchTab }: 
                       </div>
                       {ovrOpen.has(ovrKey) && (
                         <div className="arc-bind-ovrs">
-                          <label className="arc-field" title="Image input for this provider">
+                          <div className="arc-field" title="Image input for this provider">
                             <span className="arc-field-label">Modality</span>
                             <label className="arc-check">
                               <input type="checkbox" defaultChecked={p.imageInput ?? false} onChange={(e) => client.send({ type: "model/bindUpdate", modelId: m.id, providerId: p.id, imageInput: e.target.checked })} />
                               <span style={{ fontSize: 12 }}>multimodal</span>
                             </label>
-                          </label>
+                          </div>
                           <label className="arc-field" key={`ovr-ctx-${p.id}-${p.contextWindow ?? ""}`}>
                             <span className="arc-field-label">Context window</span>
                             <input className="arc-input arc-input-sm" type="number" placeholder={MD} defaultValue={p.contextWindow ?? ""} onBlur={(e) => { const v = e.target.value === "" ? 0 : Number(e.target.value); if (v !== (p.contextWindow ?? 0)) client.send({ type: "model/bindUpdate", modelId: m.id, providerId: p.id, contextWindow: v }); }} onKeyDown={stopKbd} />
@@ -747,12 +749,12 @@ function ModelsTab({ client, providers, models, providerCatalog, onSwitchTab }: 
                 })}
                 <li className="arc-bind arc-bind-add">
                   {providers.length === 0 ? (
-                    <button className="arc-link" onClick={() => onSwitchTab("providers")}>Add a provider first →</button>
+                    <button className="arc-link" onClick={() => onSwitchTab("providers")}>Add a provider first</button>
                   ) : available.length === 0 ? (
-                    <span className="arc-bind-hint">all providers bound</span>
+                    <span className="arc-bind-hint">All providers bound</span>
                   ) : (
                     <select className="arc-input arc-input-sm" value="" onChange={(e) => e.target.value && bind(m, e.target.value)}>
-                      <option value="">+ bind provider...</option>
+                      <option value="">+ Bind provider...</option>
                       {available.map((p) => <option key={p.id} value={p.id}>{p.label} ({p.kind})</option>)}
                     </select>
                   )}
@@ -774,18 +776,14 @@ function ProvidersTab({ client, providers, models, providerCatalog, serverStates
   const [apiKeys, setApiKeys] = useState<string[]>([""]);
   const [startCommand, setStartCommand] = useState("");
   const [providerSearch, setProviderSearch] = useState("");
-  const [internalSetup, setInternalSetup] = useState<{ phase: string; pct: number; error?: string } | null>(null);
-  const hasInternal = providers.some((p) => p.label === "Internal" && p.enabled);
-  const showBanner = !hasInternal || !!internalSetup;
+  const [modelsOpen, setModelsOpen] = useState<Set<string>>(new Set());
+  const [catalog, setCatalog] = useState<ModelCatalogEntry[] | null>(null);
+  const [catalogLoading, setCatalogLoading] = useState(false);
   useEffect(() => {
-    const off = client.on((e: HostEvent) => {
-      if (e.type === "provider/internalSetupProgress") {
-        setInternalSetup({ phase: e.phase, pct: e.pct, error: e.error });
-      }
-      if (e.type === "provider/list") {
-        if (e.providers.some((p) => p.label === "Internal" && p.enabled)) {
-          setInternalSetup((prev) => (prev && prev.pct < 100 ? prev : null));
-        }
+    const off = client.onType(["model/catalogResult", "provider/serverState"], (e: HostEvent) => {
+      if (e.type === "model/catalogResult") {
+        setCatalog(e.entries);
+        setCatalogLoading(false);
       }
       if (e.type === "provider/serverState") {
         setServerStates((prev) => ({ ...prev, [e.providerId]: { running: e.running, pid: e.pid, error: e.error, starting: false } }));
@@ -794,11 +792,21 @@ function ProvidersTab({ client, providers, models, providerCatalog, serverStates
     client.send({ type: "provider/list" });
     return off;
   }, [client]);
-  const setupInternal = () => {
-    setInternalSetup({ phase: "Starting...", pct: 0 });
-    client.send({ type: "provider/setupInternal" });
-  };
   const spec = providerCatalog.find((p) => p.kind === kind);
+  const toggleModels = (id: string) => {
+    setModelsOpen((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else {
+        next.add(id);
+        if (catalog === null && !catalogLoading) {
+          setCatalogLoading(true);
+          client.send({ type: "model/catalog", query: "" });
+        }
+      }
+      return next;
+    });
+  };
   const add = () => {
     if (!label.trim()) return;
     const keys = kind === "vscode-lm" ? [] : apiKeys.map((k) => k.trim()).filter(Boolean);
@@ -823,9 +831,9 @@ function ProvidersTab({ client, providers, models, providerCatalog, serverStates
         <div className="arc-form">
           <div className="arc-form-row">
             <div style={{ position: "relative", minWidth: 220 }}>
-              <input className="arc-input" placeholder="search providers..." value={providerSearch} onChange={(e) => setProviderSearch(e.target.value)} autoFocus style={{ width: "100%" }} />
+              <input className="arc-input" placeholder="Search providers..." value={providerSearch} onChange={(e) => setProviderSearch(e.target.value)} autoFocus style={{ width: "100%" }} />
               {providerSearch && filteredProviders.length > 0 && (
-                <ul style={{ position: "absolute", top: "100%", left: 0, right: 0, zIndex: 50, maxHeight: 200, overflowY: "auto", background: DD_BG, border: "1px solid var(--vscode-input-border, var(--arc-line))", borderRadius: 6, marginTop: 2, padding: "4px 0", listStyle: "none", margin: "2px 0 0 0" }}>
+                <ul className="arc-provider-menu" style={{ maxHeight: 200 }}>
                   {filteredProviders.slice(0, 30).map((p) => (
                     <li key={p.kind} role="option" className="arc-provider-opt"
                       onClick={() => { setKind(p.kind); setLabel(p.label); setBaseUrl(""); setProviderSearch(""); }}>{p.label}</li>
@@ -833,14 +841,14 @@ function ProvidersTab({ client, providers, models, providerCatalog, serverStates
                 </ul>
               )}
             </div>
-            <input className="arc-input" placeholder={spec?.label ?? "label"} value={label} onChange={(e) => setLabel(e.target.value)} />
+            <input className="arc-input" placeholder={spec?.label ?? "Label"} value={label} onChange={(e) => setLabel(e.target.value)} />
           </div>
           {kind !== "vscode-lm" && (
             <input className="arc-input" placeholder={spec?.defaultBaseUrl || "https://..."} value={baseUrl} onChange={(e) => setBaseUrl(e.target.value)} />
           )}
           {kind !== "vscode-lm" && apiKeys.map((k, i) => (
             <div key={i} className="arc-form-row" style={{ gap: 6 }}>
-              <input className="arc-input" type="password" placeholder={i === 0 ? "api key" : "additional api key (optional)"} value={k} onChange={(e) => setApiKeys((arr) => arr.map((x, j) => (j === i ? e.target.value : x)))} onKeyDown={(e) => e.key === "Enter" && add()} />
+              <input className="arc-input" type="password" placeholder={i === 0 ? "API key" : "Additional API key (optional)"} value={k} onChange={(e) => setApiKeys((arr) => arr.map((x, j) => (j === i ? e.target.value : x)))} onKeyDown={(e) => e.key === "Enter" && add()} />
               {i > 0 && <button className="arc-iconbtn" onClick={() => setApiKeys((arr) => arr.filter((_, j) => j !== i))} title="Discard"><X size={13} /></button>}
             </div>
           ))}
@@ -854,7 +862,7 @@ function ProvidersTab({ client, providers, models, providerCatalog, serverStates
             <span className="arc-row-meta" style={{ fontSize: 11 }}>Uses models from the VS Code Copilot extension; VS Code will ask for consent on first use.</span>
           )}
           {(baseUrl.startsWith("http://127.") || baseUrl.startsWith("http://localhost")) && (
-            <input className="arc-input" placeholder="start command (runs from ~)" value={startCommand} onChange={(e) => setStartCommand(e.target.value)} />
+            <input className="arc-input" placeholder="Start command (runs from ~)" value={startCommand} onChange={(e) => setStartCommand(e.target.value)} />
           )}
           <div className="arc-form-actions">
             <button className="arc-btn" onClick={add}><Check size={14} /> Save</button>
@@ -862,37 +870,9 @@ function ProvidersTab({ client, providers, models, providerCatalog, serverStates
           </div>
         </div>
       )}
-      {providers.length === 0 && !adding && !showBanner && <p className="arc-empty">No providers yet.</p>}
-      {showBanner && (
-        <div className="arc-provider-banner">
-          <p className="arc-provider-banner-text">
-            Limited-time offer: free access to the MiMo-V2.6-Pro model for all users. Set up in one click.
-          </p>
-          {!internalSetup || (internalSetup.error || internalSetup.pct >= 100) ? (
-            <div className="arc-provider-banner-actions">
-              {internalSetup?.error ? (
-                <>
-                  <span className="arc-provider-banner-error">{internalSetup.error}</span>
-                  <button className="arc-btn" onClick={setupInternal}>Retry</button>
-                </>
-              ) : internalSetup && internalSetup.pct >= 100 ? (
-                <span className="arc-provider-banner-done">Ready. See "Internal" provider below.</span>
-              ) : (
-                <button className="arc-btn" onClick={setupInternal}>Set up</button>
-              )}
-            </div>
-          ) : (
-            <div className="arc-provider-banner-progress">
-              <div className="arc-progress-bar">
-                <div className="arc-progress-fill" style={{ width: `${internalSetup.pct}%` }} />
-              </div>
-              <p className="arc-progress-text">{internalSetup.phase}</p>
-            </div>
-          )}
-        </div>
-      )}
+      {providers.length === 0 && !adding && <p className="arc-empty">No providers yet.</p>}
       <ul className="arc-rows">
-        {providers.map((p) => {
+        {[...providers].sort(byLabel).map((p) => {
           const bound = models.filter((m) => m.providers.some((mp) => mp.id === p.id));
           if (editingId === p.id) {
             return <li key={p.id} className="arc-row"><EditProviderForm client={client} provider={p} onDone={() => setEditingId(null)} /></li>;
@@ -912,17 +892,176 @@ function ProvidersTab({ client, providers, models, providerCatalog, serverStates
                 )}
                 <span className="arc-spacer" />
                 <Toggle checked={p.enabled} onChange={(enabled) => client.send({ type: "provider/toggle", providerId: p.id, enabled })} />
+                <button className="arc-iconbtn" onClick={() => toggleModels(p.id)} title={modelsOpen.has(p.id) ? "Hide provider models" : "Show provider models"} aria-expanded={modelsOpen.has(p.id)}>
+                  {modelsOpen.has(p.id) ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+                </button>
                 <button className="arc-iconbtn" onClick={() => setEditingId(p.id)} title="Edit"><Pencil size={14} /></button>
                 <button className="arc-iconbtn" onClick={() => client.send({ type: "provider/remove", providerId: p.id })} title="Remove"><Trash2 size={14} /></button>
               </div>
+              {modelsOpen.has(p.id) && (
+                <div className="arc-provider-models">
+                  <ProviderModelsExplorer provider={p} models={models} catalog={catalog} catalogLoading={catalogLoading} />
+                </div>
+              )}
               {ss?.error && <div className="arc-row-sub" style={{ color: "var(--vscode-errorForeground, #f48771)" }}>{ss.error}</div>}
               {ss?.starting && !ss?.error && <div className="arc-row-sub">Starting...</div>}
-              {bound.length > 0 && <div className="arc-row-sub">bound to {bound.map((m) => m.label).join(", ")}</div>}
+              {bound.length > 0 && !modelsOpen.has(p.id) && <div className="arc-row-sub">Bound to {bound.map((m) => m.label).join(", ")}</div>}
             </li>
           );
         })}
       </ul>
     </Section>
+  );
+}
+type ExplorerRow = {
+  key: string;
+  label: string;
+  tier?: string;
+  context?: number;
+  maxOut?: number;
+  priceIn?: number;
+  priceOut?: number;
+  cacheRead?: number;
+  cacheWrite?: number;
+  remoteSlug?: string;
+};
+const ROW_RENDER_LIMIT = 300;
+function ProviderModelsExplorer({ provider, models, catalog, catalogLoading }: { provider: ProviderSummary; models: ModelDescriptor[]; catalog: ModelCatalogEntry[] | null; catalogLoading: boolean }) {
+  const [query, setQuery] = useState("");
+  const [expandedIds, setExpandedIds] = useState<Set<string>>(new Set());
+  const toggleExpanded = (key: string) => {
+    setExpandedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  };
+  const rows = useMemo(() => {
+    const out: ExplorerRow[] = [];
+    if (catalog) {
+      const seenModels = new Set<string>();
+      for (const e of catalog) {
+        const ref = e.providers.find((r) => r.providerId === provider.id);
+        if (!ref) continue;
+        const boundModel = e.existingModelId ? models.find((m) => m.id === e.existingModelId) : undefined;
+        const isBound = !!boundModel && boundModel.providers.some((mp) => mp.id === provider.id);
+        if (isBound && boundModel) seenModels.add(boundModel.id);
+        out.push({
+          key: e.key,
+          label: isBound && boundModel ? boundModel.label : e.label,
+          tier: isBound ? boundModel?.tier : undefined,
+          context: e.contextLength ?? (isBound ? boundModel?.contextWindow : undefined) ?? undefined,
+          maxOut: e.maxOutputTokens ?? (isBound ? boundModel?.maxOutputTokens : undefined),
+          priceIn: e.priceIn ?? (isBound ? boundModel?.costPer1mIn : undefined),
+          priceOut: e.priceOut ?? (isBound ? boundModel?.costPer1mOut : undefined),
+          cacheRead: e.priceCacheRead ?? (isBound ? boundModel?.costPer1mCacheRead : undefined),
+          cacheWrite: e.priceCacheWrite ?? (isBound ? boundModel?.costPer1mCacheWrite : undefined),
+          remoteSlug: ref.slug,
+        });
+      }
+      for (const m of models) {
+        if (!m.providers.some((mp) => mp.id === provider.id) || seenModels.has(m.id)) continue;
+        const ref = m.providers.find((mp) => mp.id === provider.id);
+        out.push({
+          key: `model:${m.id}`,
+          label: m.label,
+          tier: m.tier,
+          context: m.contextWindow || undefined,
+          maxOut: m.maxOutputTokens,
+          priceIn: m.costPer1mIn,
+          priceOut: m.costPer1mOut,
+          cacheRead: m.costPer1mCacheRead,
+          cacheWrite: m.costPer1mCacheWrite,
+          remoteSlug: ref?.remoteModel,
+        });
+      }
+    } else {
+      for (const m of models) {
+        if (!m.providers.some((mp) => mp.id === provider.id)) continue;
+        const ref = m.providers.find((mp) => mp.id === provider.id);
+        out.push({
+          key: m.id,
+          label: m.label,
+          tier: m.tier,
+          context: m.contextWindow || undefined,
+          maxOut: m.maxOutputTokens,
+          priceIn: m.costPer1mIn,
+          priceOut: m.costPer1mOut,
+          cacheRead: m.costPer1mCacheRead,
+          cacheWrite: m.costPer1mCacheWrite,
+          remoteSlug: ref?.remoteModel,
+        });
+      }
+    }
+    out.sort((a, b) => a.label.localeCompare(b.label, undefined, { sensitivity: "base" }));
+    return out;
+  }, [catalog, models, provider.id]);
+  const q = normModelQuery(query);
+  const filtered = q
+    ? rows.filter((r) => fuzzyModelMatch(q, normModelQuery(r.label)) || (r.remoteSlug ? fuzzyModelMatch(q, normModelQuery(r.remoteSlug)) : false))
+    : rows;
+  const capped = filtered.slice(0, ROW_RENDER_LIMIT);
+  return (
+    <div className="arc-provider-models-body">
+      <input
+        className="arc-input arc-input-sm arc-provider-models-search"
+        placeholder={`Search ${provider.label} models...`}
+        value={query}
+        onChange={(e) => setQuery(e.target.value)}
+        onKeyDown={stopKbd}
+        aria-label={`Search models for provider ${provider.label}`}
+      />
+      <div className="arc-provider-models-list" role="list">
+        {catalog === null ? (
+          <p className="arc-empty">{catalogLoading ? "Loading models..." : "Model catalog unavailable."}</p>
+        ) : filtered.length === 0 ? (
+          <p className="arc-empty">
+            {rows.length === 0
+              ? "No models found for this provider."
+              : `No models match "${query.trim()}".`}
+          </p>
+        ) : (
+          <>
+            {filtered.length > ROW_RENDER_LIMIT && (
+              <p className="arc-row-meta" style={{ padding: "0 8px 4px" }}>
+                Showing first {ROW_RENDER_LIMIT} of {filtered.length}. Refine the search to narrow it down.
+              </p>
+            )}
+            {capped.map((r) => {
+              const open = expandedIds.has(r.key);
+              return (
+                <div key={r.key} className="arc-provider-model" role="listitem">
+                  <button
+                    className={`arc-provider-model-head${open ? " is-open" : ""}`}
+                    onClick={() => toggleExpanded(r.key)}
+                    aria-expanded={open}
+                  >
+                    <span className="arc-row-label" title={r.label}>{r.label}</span>
+                    {r.remoteSlug && <code className="arc-row-code" title={r.remoteSlug}>{r.remoteSlug}</code>}
+                    <span className="arc-spacer" />
+                    {open ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+                  </button>
+                  {open && (
+                    <dl className="arc-provider-model-details">
+                      <div><dt>Label</dt><dd>{r.label}</dd></div>
+                      <div><dt>Tier</dt><dd>{r.tier ?? "—"}</dd></div>
+                      <div><dt>Remote model</dt><dd>{r.remoteSlug ?? "—"}</dd></div>
+                      <div><dt>Context window</dt><dd>{r.context ? r.context.toLocaleString() : "—"}</dd></div>
+                      <div><dt>Max output</dt><dd>{r.maxOut != null ? r.maxOut.toLocaleString() : "—"}</dd></div>
+                      <div><dt>$ / 1M in</dt><dd>{r.priceIn ?? "—"}</dd></div>
+                      <div><dt>$ / 1M out</dt><dd>{r.priceOut ?? "—"}</dd></div>
+                      <div><dt>$ / 1M cache hit</dt><dd>{r.cacheRead ?? "—"}</dd></div>
+                      <div><dt>$ / 1M cache write</dt><dd>{r.cacheWrite ?? "—"}</dd></div>
+                    </dl>
+                  )}
+                </div>
+              );
+            })}
+          </>
+        )}
+      </div>
+    </div>
   );
 }
 function EditProviderForm({ client, provider, onDone }: { client: RpcClient; provider: ProviderSummary; onDone: () => void }) {
@@ -951,7 +1090,7 @@ function EditProviderForm({ client, provider, onDone }: { client: RpcClient; pro
   return (
     <div className="arc-form" style={{ width: "100%" }}>
       <div className="arc-form-row">
-        <input className="arc-input" placeholder="label" value={label} onChange={(e) => setLabel(e.target.value)} autoFocus />
+        <input className="arc-input" placeholder="Provider label" value={label} onChange={(e) => setLabel(e.target.value)} autoFocus />
       </div>
       <input className="arc-input" placeholder="https://..." value={baseUrl} onChange={(e) => setBaseUrl(e.target.value)} />
       {keyCount > 0 && Array.from({ length: keyCount }, (_, i) => {
@@ -971,9 +1110,9 @@ function EditProviderForm({ client, provider, onDone }: { client: RpcClient; pro
         </div>
       ))}
       <button className="arc-btn-ghost" style={{ alignSelf: "flex-start", padding: "3px 10px", fontSize: 11 }} onClick={() => setAdded((arr) => [...arr, ""])}><Plus size={12} /> Add another key</button>
-      {keyCount > 1 && <span className="arc-row-meta" style={{ fontSize: 11 }}>keys rotate across requests and retry attempts</span>}
+      {keyCount > 1 && <span className="arc-row-meta" style={{ fontSize: 11 }}>Keys rotate across requests and retries.</span>}
       {isLocal && (
-        <input className="arc-input" placeholder="start command (runs from ~)" value={startCmd} onChange={(e) => setStartCmd(e.target.value)} />
+        <input className="arc-input" placeholder="Start command (runs from ~)" value={startCmd} onChange={(e) => setStartCmd(e.target.value)} />
       )}
       <div className="arc-form-actions">
         <button className="arc-btn" onClick={save}><Check size={14} /> Save</button>
@@ -985,7 +1124,7 @@ function EditProviderForm({ client, provider, onDone }: { client: RpcClient; pro
 function McpCategory({ client }: { client: RpcClient }) {
   const [servers, setServers] = useState<{ name: string; enabled: boolean; transport: "stdio" | "http" | "sse"; toolCount: number; status: string; oauth?: boolean }[]>([]);
   useEffect(() => {
-    const off = client.on((e: HostEvent) => { if (e.type === "mcp/list") setServers(e.servers); });
+    const off = client.onType("mcp/list", (e) => { setServers(e.servers); });
     client.send({ type: "mcp/list" });
     return off;
   }, [client]);
@@ -1048,8 +1187,8 @@ function McpServersSection({ client, servers }: { client: RpcClient; servers: { 
   const [showDebug, setShowDebug] = useState(false);
   const logRef = useRef<HTMLPreElement>(null);
   useEffect(() => {
-    const off = client.on((e: any) => {
-      if (e.type === "mcp/testResult") { setTestResults((prev) => ({ ...prev, [e.server ?? testing]: e.output ?? "(no response)" })); setTesting(null); }
+    const off = client.onType(["mcp/testResult", "mcp/traffic"], (e) => {
+      if (e.type === "mcp/testResult") { setTestResults((prev) => ({ ...prev, [String(e.server ?? testing)]: e.output ?? "(no response)" })); setTesting(null); }
       if (e.type === "mcp/traffic") { setLogText((prev) => (prev.length > 100_000 ? prev.slice(prev.indexOf("\n") + 1) : prev) + e.line + "\n"); }
     });
     return off;
@@ -1062,7 +1201,7 @@ function McpServersSection({ client, servers }: { client: RpcClient; servers: { 
       {adding && (
         <div className="arc-form">
           <div className="arc-form-row">
-            <input className="arc-input" placeholder="server name" value={name} autoFocus onChange={(e) => setName(e.target.value)} />
+            <input className="arc-input" placeholder="Server name" value={name} autoFocus onChange={(e) => setName(e.target.value)} />
             <select className="arc-input" value={transportType} onChange={(e) => setTransportType(e.target.value as "stdio" | "http" | "sse")}>
               <option value="stdio">stdio</option>
               <option value="http">http</option>
@@ -1071,8 +1210,8 @@ function McpServersSection({ client, servers }: { client: RpcClient; servers: { 
           </div>
           {transportType === "stdio" ? (
             <>
-              <input className="arc-input" placeholder="command + args" value={command} onChange={(e) => setCommand(e.target.value)} />
-              <textarea className="arc-input" placeholder="env vars, one KEY=value per line (optional)" value={envText} onChange={(e) => setEnvText(e.target.value)} rows={2} style={{ resize: "vertical" }} />
+              <input className="arc-input" placeholder="Command and arguments" value={command} onChange={(e) => setCommand(e.target.value)} />
+              <textarea className="arc-input" placeholder="Environment variables, one KEY=value per line (optional)" value={envText} onChange={(e) => setEnvText(e.target.value)} rows={2} style={{ resize: "vertical" }} />
             </>
           ) : (
             <>
@@ -1097,7 +1236,7 @@ function McpServersSection({ client, servers }: { client: RpcClient; servers: { 
             <div className="arc-row-main">
               <Plug size={14} className="arc-row-icon" />
               <span className="arc-row-label">{s.name}</span>
-              <span className="arc-row-meta">{s.transport} · {s.toolCount} tool{s.toolCount === 1 ? "" : "s"}</span>
+              <span className="arc-row-meta">{s.transport} | {s.toolCount} tool{s.toolCount === 1 ? "" : "s"}</span>
               <span style={{ display: "inline-flex", alignItems: "center", gap: 3 }} title={s.status}>
                 {s.enabled ? (s.toolCount > 0 ? <CircleDot size={12} style={{ color: "var(--arc-ok)" }} /> : <RefreshCw size={11} style={{ color: "var(--vscode-descriptionForeground)", opacity: 0.6, animation: "arc-spin 1.4s linear infinite" }} />) : <AlertTriangle size={12} style={{ color: "var(--arc-err)" }} />}
                 <span style={{ fontSize: 10, color: "var(--vscode-descriptionForeground)" }}>{s.enabled ? (s.toolCount > 0 ? "OK" : s.status) : "OFF"}</span>
@@ -1123,20 +1262,28 @@ function McpServersSection({ client, servers }: { client: RpcClient; servers: { 
     </Section>
   );
 }
+interface MarketplaceEntry {
+  server?: {
+    name?: string; id?: string; title?: string; description?: string; version?: string;
+    packages?: { version?: string; identifier?: string; registryType?: string }[];
+    remotes?: { type?: string; url?: string }[];
+  };
+  name?: string; id?: string; title?: string; description?: string; version?: string;
+  packages?: { version?: string; identifier?: string; registryType?: string }[];
+  remotes?: { type?: string; url?: string }[];
+}
 function McpMarketplace({ client, existingServers }: { client: RpcClient; existingServers: { name: string }[] }) {
   const [query, setQuery] = useState("");
-  const [results, setResults] = useState<any[]>([]);
+  const [results, setResults] = useState<MarketplaceEntry[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [installing, setInstalling] = useState<string | null>(null);
   const installed = new Set(existingServers.map((s) => s.name));
   useEffect(() => {
-    const off = client.on((e: any) => {
-      if (e.type === "mcp/marketplaceResults") {
-        setLoading(false);
-        if (e.error) setError(e.error);
-        else { setResults(e.results ?? []); setError(null); }
-      }
+    const off = client.onType("mcp/marketplaceResults", (e) => {
+      setLoading(false);
+      if (e.error) setError(e.error);
+      else { setResults((e.results ?? []) as MarketplaceEntry[]); setError(null); }
     });
     client.send({ type: "mcp/marketplaceSearch", query: "" });
     return off;
@@ -1145,13 +1292,14 @@ function McpMarketplace({ client, existingServers }: { client: RpcClient; existi
     setLoading(true); setError(null);
     client.send({ type: "mcp/marketplaceSearch", query: query.trim() });
   };
-  const install = (item: any) => {
+  const install = (item: MarketplaceEntry) => {
     const srv = item.server ?? item;
     const name = srv.name;
+    if (!name) { setInstalling(null); return; }
     setInstalling(name);
     const pkg = srv.packages?.[0];
     const remote = srv.remotes?.[0];
-    if (remote?.type === "http" && remote.url) {
+    if (remote?.type === "http" && typeof remote.url === "string" && remote.url) {
       client.send({ type: "mcp/addServer", name, transport: { type: "http", url: remote.url } });
     } else if (pkg) {
       const version = pkg.version || srv.version;
@@ -1163,7 +1311,7 @@ function McpMarketplace({ client, existingServers }: { client: RpcClient; existi
     }
     setTimeout(() => setInstalling(null), 3000);
   };
-  const remoteType = (item: any) => {
+  const remoteType = (item: MarketplaceEntry) => {
     const r = item.server?.remotes?.[0];
     if (r?.type === "http") return "HTTP";
     return "stdio";
@@ -1171,7 +1319,7 @@ function McpMarketplace({ client, existingServers }: { client: RpcClient; existi
   return (
     <Section collapsible nested title="Marketplace" description="Browse the official MCP registry for ready-to-install servers.">
       <div style={{ marginBottom: 12 }}>
-        <input className="arc-input arc-input-grow" placeholder="filter by name..." value={query} onChange={(e) => setQuery(e.target.value)} onKeyDown={(e) => e.key === "Enter" && search()} />
+        <input className="arc-input arc-input-grow" placeholder="Filter by name..." value={query} onChange={(e) => setQuery(e.target.value)} onKeyDown={(e) => e.key === "Enter" && search()} />
       </div>
       {loading && <p className="arc-empty">Loading marketplace...</p>}
       {error && <p className="arc-empty" style={{ color: "var(--arc-err)" }}>{error}</p>}
@@ -1179,7 +1327,7 @@ function McpMarketplace({ client, existingServers }: { client: RpcClient; existi
       <div className="arc-mcp-cards">
         {results.map((item) => {
           const srv = item.server ?? item;
-          const isInstalled = installed.has(srv.name);
+          const isInstalled = installed.has(srv.name ?? "");
           const isInstalling = installing === srv.name;
           const pkg = srv.packages?.[0];
           return (
@@ -1191,10 +1339,10 @@ function McpMarketplace({ client, existingServers }: { client: RpcClient; existi
               <div className="arc-mcp-card-foot">
                 {pkg ? <code>{pkg.identifier}</code> : <span>{remoteType(item)}</span>}
                 {isInstalled ? (
-                  <span style={{ color: "var(--arc-ok)", fontSize: 11, fontWeight: 500 }}>installed</span>
+                  <span style={{ color: "var(--arc-ok)", fontSize: 11, fontWeight: 500 }}>Installed</span>
                 ) : (
                   <button className="arc-btn" style={{ padding: "2px 10px", fontSize: 11 }} onClick={() => install(item)} disabled={isInstalling}>
-                    {isInstalling ? "..." : "Install"}
+                    {isInstalling ? "Installing..." : "Install"}
                   </button>
                 )}
               </div>
@@ -1218,7 +1366,7 @@ function VerificationSection({ client }: { client: RpcClient }) {
           <select className="arc-input arc-input-sm" value={verifyMode} onChange={(e) => setVerifyMode(e.target.value as typeof verifyMode)}>
             <option value="none">off</option>
             <option value="default">default</option>
-            <option value="custom">custom...</option>
+            <option value="custom">Custom...</option>
           </select>
         </div></li>
         {verifyMode === "custom" && (
@@ -1324,13 +1472,11 @@ function AutoModeSection({ client, providers }: { client: RpcClient; providers: 
   const [modelsError, setModelsError] = useState("");
   const openRouterReady = providers.some((p) => p.enabled && p.hasApiKey && (p.kind === "openrouter" || (p.baseUrl ?? "").toLowerCase().includes("openrouter.ai")));
   useEffect(() => {
-    const off = client.on((e: HostEvent) => {
-      if ((e as { type: string }).type === "router/decisionsModels") {
-        const msg = e as unknown as { models: { id: string; name: string }[]; error?: string };
-        setDecisionsModels(msg.models ?? []);
-        setModelsError(msg.error ?? "");
-        setLoadingModels(false);
-      }
+    const off = client.onType("router/decisionsModels", (e: HostEvent) => {
+      const msg = e as unknown as { models: { id: string; name: string }[]; error?: string };
+      setDecisionsModels(msg.models ?? []);
+      setModelsError(msg.error ?? "");
+      setLoadingModels(false);
     });
     return off;
   }, [client]);
@@ -1424,7 +1570,7 @@ function ImagesSection({ client, models }: { client: RpcClient; models: ModelDes
   const known = describer === "none" || multimodal.some((m) => m.id === describer);
   return (
     <Section collapsible title="Images" description="How attached images are handled when the active model is not multimodal.">
-      {multimodal.length === 0 && <p className="arc-empty">No multimodal models. Mark models as multimodal in Models.</p>}
+      {multimodal.length === 0 && <p className="arc-empty">No multimodal models. Mark models as multimodal in the Models tab.</p>}
       <ul className="arc-rows">
         <li className="arc-row"><div className="arc-row-main">
           <span className="arc-row-label">Describe images with</span>
@@ -1517,7 +1663,7 @@ function AgentTab({ client, models }: { client: RpcClient; models: ModelDescript
 const GENERATE_HOOK_PROMPT = `You are helping me set up Arc hooks: short shell commands Arc runs automatically on agent lifecycle events. Work with me interactively.
 What hooks can do (plain language):
 - WHEN (event): session.start (a session begins), user.submit (I send a message), pre.tool / post.tool (around each tool call), pre.compact / post.compact (around context compaction), pre.handoff (before a model handoff), notification, stop (a task ends), subagent.spawn (a subagent starts), instructions.loaded (after instructions load).
-- FILTER (optional, valid for pre.tool and post.tool): tool (one tool name such as shell.run), mode (one mode slug such as plan), tier (heavy, default, light, or free).
+- FILTER (optional, valid for pre.tool and post.tool): tool (one tool name such as shell.run), mode (one mode slug such as plan), tier (low, medium, high, or max).
 - RUN: command (required; runs through my platform shell), command_windows (optional Windows-only variant), timeout (seconds, default 10).
 How we proceed:
 1. Show me these options and ask what I want to automate, one focused question at a time.
@@ -1554,21 +1700,6 @@ function ProxySection({ client }: { client: RpcClient }) {
           <span className="arc-row-meta">sets HTTP_PROXY / HTTPS_PROXY env vars on shell commands</span>
           <span className="arc-spacer" />
           <input className="arc-input arc-input-sm" type="text" placeholder="http://proxy:8080" value={proxyShellUrl} onChange={(e) => setProxyShellUrl(e.target.value)} onBlur={() => commitProxyShellUrl(proxyShellUrl.trim())} style={{ width: 280 }} />
-        </div></li>
-      </ul>
-    </Section>
-  );
-}
-function DiscordSection({ client }: { client: RpcClient }) {
-  const [spoofRpc, setSpoofRpc] = useConfig(client, "arc.discord.spoofRpc", false, asBoolean);
-  return (
-    <Section collapsible title="Discord" description="Show the file the agent is editing as your Discord rich presence.">
-      <ul className="arc-rows">
-        <li className="arc-row"><div className="arc-row-main">
-          <span className="arc-row-label">Spoof RPC</span>
-          <span className="arc-row-meta">report agent file edits to Discord extensions</span>
-          <span className="arc-spacer" />
-          <Toggle checked={spoofRpc} onChange={setSpoofRpc} />
         </div></li>
       </ul>
     </Section>
@@ -1671,7 +1802,7 @@ function ToolTogglesSection({ client, toolCatalog }: { client: RpcClient; toolCa
       <span style={{ display: "inline-flex", gap: 4, alignItems: "center", marginLeft: 4 }}>
         <button className="arc-iconbtn" onClick={resetToBalanced} title="Reset to Balanced (default)"><RefreshCw size={13} /></button>
         <select className="arc-input arc-input-sm" value={activePreset ?? ""} onChange={(e) => { if (e.target.value) applyPreset(e.target.value); }} title={presets.find((p) => p.id === activePreset)?.description ?? "Apply a tool preset"}>
-          {!activePreset && <option value="">Custom…</option>}
+          {!activePreset && <option value="">Custom...</option>}
           {presets.map((p) => <option key={p.id} value={p.id} title={p.description}>{p.label}{p.id === "balanced" ? " (default)" : ""}</option>)}
         </select>
       </span>
@@ -1779,16 +1910,16 @@ function ShellSection({ client }: { client: RpcClient }) {
         </div></li>
         <li className="arc-row"><div className="arc-row-main">
           <span className="arc-row-label">Run commands</span>
-          <span className="arc-row-meta">where shell tool commands execute</span>
+          <span className="arc-row-meta">hidden process streams output into chat; integrated terminal bypasses the sandbox</span>
           <span className="arc-spacer" />
           <select className="arc-input arc-input-sm" value={surface} onChange={(e) => setSurface(e.target.value as typeof surface)}>
-            <option value="arc-handled">arc-handled</option>
-            <option value="integrated">integrated</option>
+            <option value="arc-handled">Hidden process</option>
+            <option value="integrated">Integrated terminal</option>
           </select>
         </div></li>
         <li className="arc-row"><div className="arc-row-main">
           <span className="arc-row-label">Sandbox</span>
-          <span className="arc-row-meta">native OS sandboxing for Arc-handled shell commands (fails closed when unavailable)</span>
+          <span className="arc-row-meta">native OS sandboxing for hidden-process shell commands (fails closed when unavailable)</span>
           <span className="arc-spacer" />
           <select className="arc-input arc-input-sm" value={sandboxProfile} onChange={(e) => setSandboxProfile(e.target.value as typeof sandboxProfile)}>
             <option value="off">off</option>
@@ -1867,10 +1998,10 @@ function ModesSection({ client, models }: { client: RpcClient; models: ModelDesc
   const [error, setError] = useState("");
   const savedSlugRef = useRef<string | null>(null);
   useEffect(() => {
-    const off = client.on((e: any) => {
+    const off = client.onType(["mode/list", "error"], (e) => {
       if (e.type === "mode/list") {
         setModes(e.modes);
-        if (savedSlugRef.current && e.modes?.some((m: any) => m.slug === savedSlugRef.current)) {
+        if (savedSlugRef.current && e.modes?.some((m) => m.slug === savedSlugRef.current)) {
           savedSlugRef.current = null;
           setSaving(false);
           setEditing(null);
@@ -1910,7 +2041,7 @@ function ModesSection({ client, models }: { client: RpcClient; models: ModelDesc
           {modes.map((m) => (
             <li key={m.slug} className="arc-row"><div className="arc-row-main">
               <span className="arc-row-label">{m.slug}</span>
-              <span className="arc-row-meta">{m.description || m.whenToUse || "-"} · {m.source}</span>
+              <span className="arc-row-meta">{m.description || m.whenToUse || "-"} | {m.source}</span>
               <span className="arc-spacer" />
               <button className="arc-iconbtn" onClick={() => startEdit(m)} title="Edit"><Pencil size={14} /></button>
               <button className="arc-iconbtn" onClick={() => remove(m.slug)} title={m.source === "builtin" ? "Reset to default" : "Delete"}><Trash2 size={14} /></button>
@@ -1921,18 +2052,18 @@ function ModesSection({ client, models }: { client: RpcClient; models: ModelDesc
       {editing && (
         <div className="arc-form">
           {error && <p className="arc-section-desc" style={{ color: "var(--vscode-errorForeground)" }}>{error}</p>}
-          <input className="arc-input" placeholder="name (slug, e.g. reviewer)" value={editing.slug} onChange={(e) => setEditing({ ...editing, slug: e.target.value })} />
-          <textarea className="arc-input" style={{ width: "100%", resize: "vertical" }} rows={6} placeholder="prompt (system role definition)" value={editing.roleDefinition} onChange={(e) => setEditing({ ...editing, roleDefinition: e.target.value })} />
-          <input className="arc-input" placeholder="tools (comma-separated, e.g. file.read, file.grep, lsp)" value={toolsText} onChange={(e) => setToolsText(e.target.value)} />
+          <input className="arc-input" placeholder="Name (slug, e.g. reviewer)" value={editing.slug} onChange={(e) => setEditing({ ...editing, slug: e.target.value })} />
+          <textarea className="arc-input" style={{ width: "100%", resize: "vertical" }} rows={6} placeholder="Prompt (system role definition)" value={editing.roleDefinition} onChange={(e) => setEditing({ ...editing, roleDefinition: e.target.value })} />
+          <input className="arc-input" placeholder="Tools (comma-separated, e.g. file.read, file.grep, lsp)" value={toolsText} onChange={(e) => setToolsText(e.target.value)} />
           <div className="arc-form-row">
-            <input className="arc-input" placeholder="write glob (optional, e.g. **/*.ts)" value={editing.writeGlob ?? ""} onChange={(e) => setEditing({ ...editing, writeGlob: e.target.value })} />
+            <input className="arc-input" placeholder="Write glob (optional, e.g. **/*.ts)" value={editing.writeGlob ?? ""} onChange={(e) => setEditing({ ...editing, writeGlob: e.target.value })} />
             <select className="arc-input" value={editing.model ?? ""} onChange={(e) => setEditing({ ...editing, model: e.target.value })}>
               <option value="">(use current model)</option>
               {models.map((m) => <option key={m.id} value={m.id}>{m.label}</option>)}
             </select>
           </div>
-          <input className="arc-input" placeholder="description" value={editing.description} onChange={(e) => setEditing({ ...editing, description: e.target.value })} />
-          <input className="arc-input" placeholder="when to use" value={editing.whenToUse} onChange={(e) => setEditing({ ...editing, whenToUse: e.target.value })} />
+          <input className="arc-input" placeholder="Description" value={editing.description} onChange={(e) => setEditing({ ...editing, description: e.target.value })} />
+          <input className="arc-input" placeholder="When to use" value={editing.whenToUse} onChange={(e) => setEditing({ ...editing, whenToUse: e.target.value })} />
           <div className="arc-form-actions">
             <button className="arc-btn" onClick={save} disabled={saving}>{saving ? "Saving..." : <><Check size={14} /> Save</>}</button>
             <button className="arc-btn-ghost" onClick={cancel}>Cancel</button>
@@ -1946,7 +2077,7 @@ function SystemPromptsSection({ client }: { client: RpcClient }) {
   const PROMPTS = [
     { name: "Global default", meta: "built into the extension", action: null as React.ReactNode },
     { name: "~/.arc/workspaces/*/prompt.md", meta: "workspace prompt", action: <button className="arc-btn-ghost" onClick={() => client.send({ type: "ui/openPrompt" })}>Open</button> },
-    { name: "AGENTS.md / CLAUDE.md · ~/.arc/workspaces/*/instructions.md", meta: "auto-loaded rules files", action: null },
+    { name: "AGENTS.md / CLAUDE.md | ~/.arc/workspaces/*/instructions.md", meta: "auto-loaded rules files", action: null },
     { name: "~/.arc/workspaces/*/prompts/*.md", meta: "per-mode prompt overrides", action: null },
   ];
   return (
@@ -1970,8 +2101,8 @@ function MemoriesSection({ client }: { client: RpcClient }) {
   const [memories, setMemories] = useState<{ index: number; category: string; content: string; createdAt: string }[]>([]);
   const [memLoading, setMemLoading] = useState(true);
   useEffect(() => {
-    const off = client.on((e: any) => {
-      if (e.type === "memory/list") { setMemories(e.memories); setMemLoading(false); }
+    const off = client.onType("memory/list", (e) => {
+      setMemories(e.memories); setMemLoading(false);
     });
     client.send({ type: "memory/list" });
     return off;
@@ -1998,8 +2129,8 @@ function MemoriesSection({ client }: { client: RpcClient }) {
 function HooksSection({ client, onUseChat }: { client: RpcClient; onUseChat?: (text: string) => void }) {
   const [hooks, setHooks] = useState<{ event: string; command?: string; command_windows?: string; timeout_sec?: number; matchers?: { tool?: string; mode?: string; modelTier?: string } }[]>([]);
   useEffect(() => {
-    const off = client.on((e: any) => {
-      if (e.type === "hooks/list") setHooks(Array.isArray(e.hooks) ? e.hooks : []);
+    const off = client.onType("hooks/list", (e) => {
+      setHooks(Array.isArray(e.hooks) ? e.hooks : []);
     });
     client.send({ type: "hooks/list" });
     return off;
@@ -2036,9 +2167,11 @@ function HooksSection({ client, onUseChat }: { client: RpcClient; onUseChat?: (t
   );
 }
 function WorkspaceTab({ client, models, providers }: { client: RpcClient; models: ModelDescriptor[]; providers: ProviderSummary[] }) {
+  const [logoEnabled, setLogoEnabled] = useConfig(client, "arc.appearance.logo", true, asBooleanDefaultTrue);
   const [prideLogo, setPrideLogo] = useConfig(client, "arc.appearance.prideLogo", "june" as "always" | "june" | "never", asEnum(["always", "june", "never"] as const, "june"));
   const [toolTree, setToolTree] = useConfig(client, "arc.appearance.toolTree", "auto" as "auto" | "collapsed", (v) => (v === "auto" ? "auto" : "collapsed"));
   const [groupSummary, setGroupSummary] = useConfig(client, "arc.appearance.toolGroupSummary", "count" as "count" | "tools" | "ai", (v) => (v === "tools" ? "tools" : v === "ai" ? "ai" : "count"));
+  const [turnSummary, setTurnSummary] = useConfig(client, "arc.appearance.turnSummary", false, asBoolean);
   const [autoOpenDiff, setAutoOpenDiff] = useConfig(client, "arc.diffView.autoOpen", true, asBooleanDefaultTrue);
   const [fontFamily, setFontFamily] = useConfig(client, "arc.appearance.fontFamily", "atkinson", asString("atkinson"));
   const [monoFontFamily, setMonoFontFamily] = useConfig(client, "arc.appearance.monoFontFamily", "ibm-plex-mono", asString("ibm-plex-mono"));
@@ -2064,10 +2197,16 @@ function WorkspaceTab({ client, models, providers }: { client: RpcClient; models
       <Section collapsible title="Appearance" description="Visual preferences for the chat interface.">
         <ul className="arc-rows">
           <li className="arc-row"><div className="arc-row-main">
-            <span className="arc-row-label">Pride logo</span>
-            <span className="arc-row-meta">when to show the pride variant in the welcome text and sidebar</span>
+            <span className="arc-row-label">Logo</span>
+            <span className="arc-row-meta">show the logo in a new chat</span>
             <span className="arc-spacer" />
-            <select className="arc-input arc-input-sm" value={prideLogo} onChange={(e) => setPrideLogo(e.target.value as typeof prideLogo)}>
+            <Toggle checked={logoEnabled} onChange={setLogoEnabled} />
+          </div></li>
+          <li className="arc-row" style={!logoEnabled ? { opacity: 0.45 } : undefined}><div className="arc-row-main">
+            <span className="arc-row-label">Pride logo</span>
+            <span className="arc-row-meta">when to show the pride variant of the logo</span>
+            <span className="arc-spacer" />
+            <select className="arc-input arc-input-sm" value={prideLogo} disabled={!logoEnabled} onChange={(e) => setPrideLogo(e.target.value as typeof prideLogo)}>
               <option value="june">june</option>
               <option value="always">always</option>
               <option value="never">never</option>
@@ -2093,6 +2232,12 @@ function WorkspaceTab({ client, models, providers }: { client: RpcClient; models
             </select>
           </div></li>
           <li className="arc-row"><div className="arc-row-main">
+            <span className="arc-row-label">Turn summary</span>
+            <span className="arc-row-meta">collapse a finished turn into a summary, keeping only the final response visible</span>
+            <span className="arc-spacer" />
+            <Toggle checked={turnSummary} onChange={setTurnSummary} />
+          </div></li>
+          <li className="arc-row"><div className="arc-row-main">
             <span className="arc-row-label">Auto-open diff</span>
             <span className="arc-row-meta">stream file-edit diffs into the main-window diff editor as they're generated</span>
             <span className="arc-spacer" />
@@ -2100,7 +2245,7 @@ function WorkspaceTab({ client, models, providers }: { client: RpcClient; models
           </div></li>
           <li className="arc-row"><div className="arc-row-main">
             <span className="arc-row-label">UI font</span>
-            <span className="arc-row-meta">font for the chat interface (self-hosted)</span>
+            <span className="arc-row-meta">font for the chat interface (loaded from GitHub)</span>
             <span className="arc-spacer" />
             <select className="arc-input arc-input-sm" value={fontFamily} onChange={(e) => { const v = e.target.value; setFontFamily(v); applyFonts(v, customFontFamily, monoFontFamily, customMonoFontFamily); }}>
               {UI_FONT_OPTIONS.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
@@ -2110,14 +2255,14 @@ function WorkspaceTab({ client, models, providers }: { client: RpcClient; models
           {fontFamily === "custom" && (
             <li className="arc-row"><div className="arc-row-main">
               <span className="arc-row-label">Custom UI font</span>
-              <span className="arc-row-meta">font family name (system or your own self-hosted @font-face)</span>
+              <span className="arc-row-meta">font family name installed on your system</span>
               <span className="arc-spacer" />
               <input className="arc-input arc-input-sm" type="text" placeholder="My Font" value={customFontFamily} onChange={(e) => { const v = e.target.value; setCustomFontFamily(v); applyFonts(fontFamily, v, monoFontFamily, customMonoFontFamily); queueFlush("ui", v); }} onBlur={() => client.send({ type: SET, key: "arc.appearance.customFontFamily", value: customFontFamily.trim() })} style={{ width: 200 }} />
             </div></li>
           )}
           <li className="arc-row"><div className="arc-row-main">
             <span className="arc-row-label">Mono font</span>
-            <span className="arc-row-meta">monospace font for code blocks and tool output (self-hosted)</span>
+            <span className="arc-row-meta">monospace font for code blocks and tool output (loaded from GitHub)</span>
             <span className="arc-spacer" />
             <select className="arc-input arc-input-sm" value={monoFontFamily} onChange={(e) => { const v = e.target.value; setMonoFontFamily(v); applyFonts(fontFamily, customFontFamily, v, customMonoFontFamily); }}>
               {MONO_FONT_OPTIONS.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
@@ -2127,7 +2272,7 @@ function WorkspaceTab({ client, models, providers }: { client: RpcClient; models
           {monoFontFamily === "custom" && (
             <li className="arc-row"><div className="arc-row-main">
               <span className="arc-row-label">Custom mono font</span>
-              <span className="arc-row-meta">font family name (system or your own self-hosted @font-face)</span>
+              <span className="arc-row-meta">font family name installed on your system</span>
               <span className="arc-spacer" />
               <input className="arc-input arc-input-sm" type="text" placeholder="My Mono" value={customMonoFontFamily} onChange={(e) => { const v = e.target.value; setCustomMonoFontFamily(v); applyFonts(fontFamily, customFontFamily, monoFontFamily, v); queueFlush("mono", v); }} onBlur={() => client.send({ type: SET, key: "arc.appearance.customMonoFontFamily", value: customMonoFontFamily.trim() })} style={{ width: 200 }} />
             </div></li>
@@ -2140,26 +2285,44 @@ function WorkspaceTab({ client, models, providers }: { client: RpcClient; models
       <TitlesSection client={client} models={models} />
       <ImagesSection client={client} models={models} />
       <SoundsSection client={client} />
-      <DiscordSection client={client} />
     </>
   );
 }
 function AboutSection({ logoTextUri, version, client }: { logoTextUri: string; version: string; client: RpcClient }) {
   return (
-    <div className="arc-about" data-section-slug="about" style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: "clamp(8px, 1.5vw, 16px)", padding: "clamp(24px, 4vw, 56px) 0" }}>
-      <img className="arc-about-logo-text" src={logoTextUri} alt="Arc" style={{ width: "100%", maxWidth: 560, height: "auto" }} />
-      <p className="arc-about-version" style={{ margin: 0, fontSize: "clamp(12px, 1.5vw, 17px)", fontWeight: 600 }}>v{version} <a href="#" onClick={(e) => { e.preventDefault(); const tag = version.replace(/[^0-9a-zA-Z.]/g, "").slice(0, 24); if (tag) client.send({ type: "ui/openExternal", url: `https://khrotu.org/blogs/arc-v${tag.replace(/\./g, "-")}-release` }); }} style={{ fontWeight: 400, fontSize: "clamp(10px, 1.1vw, 13px)" }}>(Update Log)</a></p>
-      <p className="arc-about-alpha" style={{ display: "flex", gap: "clamp(4px, 0.8vw, 10px)", alignItems: "flex-start", fontSize: "clamp(11px, 1.2vw, 13px)", color: "var(--vscode-descriptionForeground)", margin: 0, maxWidth: 560 }}>
-        <Info size={16} style={{ flexShrink: 0, marginTop: 1, width: "clamp(12px, 1.6vw, 18px)", height: "clamp(12px, 1.6vw, 18px)" }} />
-        <span>This extension is in <strong style={{ color: "var(--vscode-foreground)" }}>beta testing</strong>. Features, APIs, and configuration formats may change without notice.</span>
+    <div className="arc-about" data-section-slug="about">
+      <img className="arc-about-logo-text" src={logoTextUri} alt="Arc" />
+      <p className="arc-about-version">v{version} <a href="#" onClick={(e) => { e.preventDefault(); const tag = version.replace(/[^0-9a-zA-Z.]/g, "").slice(0, 24); if (tag) client.send({ type: "ui/openExternal", url: `http://khrotu.org/arc/changelog#v${tag.replace(/\./g, "-")}` }); }}>(Update Log)</a></p>
+      <p className="arc-about-alpha">
+        <Info size={16} />
+        <span>This extension is in <strong>beta testing</strong>. Features, APIs, and configuration formats may change without notice.</span>
       </p>
-      <div style={{ width: "100%", maxWidth: 560, marginTop: "clamp(16px, 3vw, 32px)" }}>
+      <div className="arc-about-extras">
         <ImportSection client={client} />
         <DeleteDataSection client={client} />
         <ExperimentalSection client={client} />
       </div>
     </div>
   );
+}
+function normModelQuery(s: string): string {
+  return s.trim().toLowerCase().replace(/[\s_/.]+/g, "-");
+}
+function fuzzyModelMatch(query: string, target: string): boolean {
+  if (target.includes(query)) return true;
+  if (query.length < 2 || target.length < query.length) return false;
+  let qi = 0;
+  let first = -1;
+  let last = -1;
+  for (let ti = 0; ti < target.length && qi < query.length; ti++) {
+    if (target[ti] === query[qi]) {
+      if (first < 0) first = ti;
+      last = ti;
+      qi++;
+    }
+  }
+  if (qi !== query.length) return false;
+  return last - first + 1 - query.length <= 2;
 }
 function fuzzyMatch(query: string, target: string): boolean {
   const q = query.toLowerCase();
@@ -2211,34 +2374,33 @@ function searchSettings(
   const toolTexts = toolCatalog.flatMap((t) => [t.name, t.description]);
   const entries: SettingsSearchEntry[] = [
     { tab: "models", title: "Models", texts: ["Models", "Add model", "model label", "context window", "max output tokens", "multimodal", "bind provider", "remote slug", ...models.map((m) => m.label)] },
-    { tab: "providers", title: "Providers", texts: ["Providers", "Add provider", "Set up", "Limited-time offer: free access to the MiMo-V2.6-Pro model for all users. Set up in one click.", "Internal", ...providers.map((p) => p.label), ...providers.map((p) => p.kind)] },
-    { tab: "agent", title: "System prompts", texts: ["System prompts", "Higher-precedence content overrides lower. Supports {{workspace}}, {{os}}, {{date}}.", "Global default", "built into the extension", "~/.arc/workspaces/*/prompt.md", "workspace prompt", "AGENTS.md / CLAUDE.md · ~/.arc/workspaces/*/instructions.md", "auto-loaded rules files", "~/.arc/workspaces/*/prompts/*.md", "per-mode prompt overrides"] },
+    { tab: "providers", title: "Providers", texts: ["Providers", "Add provider", ...providers.map((p) => p.label), ...providers.map((p) => p.kind)] },
+    { tab: "agent", title: "System prompts", texts: ["System prompts", "Higher-precedence content overrides lower. Supports {{workspace}}, {{os}}, {{date}}.", "Global default", "built into the extension", "~/.arc/workspaces/*/prompt.md", "workspace prompt", "AGENTS.md / CLAUDE.md | ~/.arc/workspaces/*/instructions.md", "auto-loaded rules files", "~/.arc/workspaces/*/prompts/*.md", "per-mode prompt overrides"] },
     { tab: "agent", title: "Modes", texts: ["Modes", "Custom agent modes with their own prompt, tools, write scope, and model.", "New mode", "Name, prompt, and at least one tool are required.", "Mode slug must be lowercase alphanumeric with hyphens only."] },
     { tab: "agent", title: "Security", texts: ["Security", "Protection against prompt injection from untrusted content.", "Prompt-injection protection", "scans tool output, memory writes, skills, and repo instructions; quarantines high-confidence injections before they reach the model", "off (no scanning)", "balanced", "strict"] },
     { tab: "agent", title: "Compaction", texts: ["Compaction", "Controls when and how conversation context is summarized.", "Strategy", "model-aware", "fixed", "Compact at", "% of context window", "Safety margin", "extra headroom below the learned output reserve"] },
     { tab: "agent", title: "Memories", texts: ["Memories", "Persistent facts, preferences, and gotchas saved across sessions.", "No memories stored."] },
-    { tab: "agent", title: "Verification", texts: ["Verification", "Runs centralized ~/.arc workspace verification commands after edits and feeds failures back to the agent.", "Retry strategy", "how many times to retry after a failed verification", "off", "default", "custom...", "Max retries"] },
+    { tab: "agent", title: "Verification", texts: ["Verification", "Runs centralized ~/.arc workspace verification commands after edits and feeds failures back to the agent.", "Retry strategy", "how many times to retry after a failed verification", "off", "default", "Custom...", "Max retries"] },
     { tab: "agent", title: "Reasoning", texts: ["Reasoning", "How much the model reasons before responding on new chats.", "Default effort", "reasoning budget for new conversations", "none", "minimal", "low", "medium", "high", "xhigh", "max"] },
     { tab: "tools", title: "Tool calls", texts: ["Tool calls"] },
-    { tab: "tools", title: "Enable/disable tool calls", texts: ["Enable/disable tool calls", "Pick a preset or unselect tools the agent doesn't need.", "Balanced (default)", "Custom…", ...toolTexts] },
-    { tab: "tools", title: "Shell", texts: ["Shell", "Approvals are in the chat top bar.", "Terminal", "the shell that interprets shell tool commands", "Run commands", "where shell tool commands execute", "Sandbox", "native OS sandboxing for Arc-handled shell commands (fails closed when unavailable)", "off", "read-only", "workspace", "system", "arc-handled", "integrated"] },
+    { tab: "tools", title: "Enable/disable tool calls", texts: ["Enable/disable tool calls", "Pick a preset or unselect tools the agent doesn't need.", "Balanced (default)", "Custom...", ...toolTexts] },
+    { tab: "tools", title: "Shell", texts: ["Shell", "Approvals are in the chat top bar.", "Terminal", "the shell that interprets shell tool commands", "Run commands", "hidden process streams output into chat; integrated terminal bypasses the sandbox", "Sandbox", "native OS sandboxing for hidden-process shell commands (fails closed when unavailable)", "off", "read-only", "workspace", "system", "Hidden process", "Integrated terminal"] },
     { tab: "tools", title: "Web search", texts: ["Web search", "API used by the web.search tool. Applies to new chats.", "Backend", "built-in (free)", "exa", "firecrawl", "parallel", "tavily", "API key"] },
     { tab: "tools", title: "MCP", texts: ["MCP"] },
     { tab: "tools", title: "Configured servers", texts: ["Configured servers", "MCP servers expose tools to the agent.", "Add server", "server name", "stdio", "http", "sse"] },
-    { tab: "tools", title: "Marketplace", texts: ["Marketplace", "Browse the official MCP registry for ready-to-install servers.", "filter by name..."] },
+    { tab: "tools", title: "Marketplace", texts: ["Marketplace", "Browse the official MCP registry for ready-to-install servers.", "Filter by name..."] },
     { tab: "tools", title: "Hooks", texts: ["Hooks", "Custom scripts on lifecycle events. Configured in ~/.arc/hooks.json or the centralized workspace hooks file.", "No hooks configured.", "session.start", "pre.tool", "post.tool", "stop"] },
-    { tab: "workspace", title: "Appearance", texts: ["Appearance", "Visual preferences for the chat interface.", "Pride logo", "when to show the pride variant in the welcome text and sidebar", "Tool call tree", "how tool call trees expand and collapse", "Tool run summary", "how a finished chain of tool calls is titled in the chat", "Auto-open diff", "stream file-edit diffs into the main-window diff editor as they're generated", "UI font", "font for the chat interface (self-hosted)", "Mono font", "monospace font for code blocks and tool output (self-hosted)"] },
+    { tab: "workspace", title: "Appearance", texts: ["Appearance", "Visual preferences for the chat interface.", "Logo", "show the logo in a new chat", "Pride logo", "when to show the pride variant of the logo", "Tool call tree", "how tool call trees expand and collapse", "Tool run summary", "how a finished chain of tool calls is titled in the chat", "Turn summary", "collapse a finished turn into a summary, keeping only the final response visible", "Auto-open diff", "stream file-edit diffs into the main-window diff editor as they're generated", "UI font", "font for the chat interface (loaded from GitHub)", "Mono font", "monospace font for code blocks and tool output (loaded from GitHub)"] },
     { tab: "workspace", title: "Composer", texts: ["Composer", "Prompt handling before sending.", "Prompt polish", "rewrite prompts before sending", "off", "basic", "polish"] },
     { tab: "workspace", title: "Auto mode", texts: ["Auto mode", "How Auto mode picks a model for each prompt.", "Routing quality", "model strength vs cost for Auto mode", "Route directly", "skip the routed-model confirmation and send immediately", "Router provider", "built-in difficulty model or OpenRouter Decisions", "Decisions model", "typed-judgment model used for routing"] },
     { tab: "workspace", title: "Proxy", texts: ["Proxy", "Optional HTTP/HTTPS proxy URLs. Category settings override the fallback.", "URL", "fallback for all categories", "Provider", "model provider API calls (OpenAI, Anthropic, Ollama, etc.)", "Web", "web.fetch and web.search tools", "Shell", "sets HTTP_PROXY / HTTPS_PROXY env vars on shell commands"] },
     { tab: "workspace", title: "Titles", texts: ["Titles", "How new chat titles are generated.", "Method", "first 40 chars"] },
     { tab: "workspace", title: "Images", texts: ["Images", "How attached images are handled when the active model is not multimodal.", "Describe images with", "model used to describe images for non-VL models"] },
     { tab: "workspace", title: "Sounds & Notifications", texts: ["Sounds & Notifications", "Attention sounds and OS notifications for agent activity.", "OS notifications", "show system notifications on agent events", "Enabled", "play sounds on agent events", "Sound", "style of the attention sound", "Volume", "audio loudness (0-100)", "Task complete", "when a turn finishes", "Approval needed", "when Arc asks for permission", "Errors", "when a turn fails"] },
-    { tab: "workspace", title: "Discord", texts: ["Discord", "Show the file the agent is editing as your Discord rich presence.", "Spoof RPC", "report agent file edits to Discord extensions"] },
     { tab: "about", title: "About", texts: ["About", "beta testing", "Update Log", "Features, APIs, and configuration formats may change without notice."] },
-    { tab: "about", title: "Import data", texts: ["Import data", "Import data from...", "chat history", "Select an extension"] },
-    { tab: "about", title: "Delete user data", texts: ["Delete user data", "Chat history", "all saved chats", "Provider keys", "stored API keys and MCP secrets", "Checkpoints", "saved file-restore points", "Agent state", "persisted agent snapshots"] },
-    { tab: "about", title: "Experimental", texts: ["Experimental", "Enable OpenCode Zen backend debugging override"] },
+    { tab: "about", title: "Import data", texts: ["Import data", "Copy chats, credentials, and settings from other agentic extensions.", "Source", "Chat history", "Select an extension"] },
+    { tab: "about", title: "Delete user data", texts: ["Delete user data", "Permanently remove local Arc data.", "Chat history", "all saved chats", "Provider keys", "stored API keys and MCP secrets", "Checkpoints", "saved file-restore points", "Agent state", "persisted agent snapshots"] },
+    { tab: "about", title: "Experimental", texts: ["Experimental", "Experimental toggles that may change or break without notice.", "Enable OpenCode Zen backend debugging override"] },
   ];
   const results: SettingsSearchResult[] = [];
   for (const entry of entries) {

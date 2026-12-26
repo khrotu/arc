@@ -34,7 +34,7 @@ function headersToPairs(headers: DispatchOpts["headers"]): [string, string][] {
 }
 function readBlock(buf: Buffer): { head: Buffer; rest: Buffer } | undefined {
   const idx = buf.indexOf("\r\n\r\n");
-  if (idx === -1) return undefined;
+  if (idx === -1) return;
   return { head: buf.subarray(0, idx), rest: buf.subarray(idx + 4) };
 }
 function parseStatus(head: Buffer): { code: number; text: string; headers: [string, string][] } {
@@ -48,13 +48,65 @@ function parseStatus(head: Buffer): { code: number; text: string; headers: [stri
   }
   return { code: Number(code) || 0, text: rest.join(" "), headers };
 }
+function abortError(): Error {
+  return new DOMException("The operation was aborted.", "AbortError");
+}
+function onAbort(signal: AbortSignal | undefined, cb: () => void): boolean {
+  if (!signal) return false;
+  if (signal.aborted) {
+    cb();
+    return true;
+  }
+  signal.addEventListener("abort", cb, { once: true });
+  return false;
+}
+function failSocket(handler: DispatchHandler, socket: net.Socket | undefined, err: Error): void {
+  try {
+    socket?.destroy();
+  } catch { }
+  handler.onError(err);
+}
+interface Handshake {
+  settled: boolean;
+}
+function watchHandshake(socket: net.Socket, opts: DispatchOpts, handler: DispatchHandler, state: Handshake): void {
+  socket.setTimeout(opts.headersTimeout ?? 30_000);
+  socket.on("timeout", () => {
+    if (!state.settled) {
+      state.settled = true;
+      failSocket(handler, socket, new Error("proxy connect timed out"));
+    }
+  });
+  socket.on("error", (err) => {
+    if (!state.settled) {
+      state.settled = true;
+      failSocket(handler, undefined, err);
+    }
+  });
+  if (opts.signal) {
+    const fire = (): void => {
+      if (!state.settled) {
+        state.settled = true;
+        socket.destroy();
+        handler.onError(abortError());
+      }
+    };
+    if (onAbort(opts.signal, fire)) state.settled = true;
+  }
+  socket.on("close", () => {
+    if (!state.settled) {
+      state.settled = true;
+      handler.onError(new Error("proxy connection closed"));
+    }
+  });
+}
 function headerPairsToBuffers(headers: [string, string][]): Buffer[] {
   const out: Buffer[] = [];
   for (const [k, v] of headers) out.push(Buffer.from(k, "latin1"), Buffer.from(v, "latin1"));
   return out;
 }
 async function collectBody(body: unknown): Promise<Buffer | undefined> {
-  if (body === undefined || body === null) return undefined;
+  if (body === undefined || body === null) return;
   if (typeof body === "string") return Buffer.from(body);
   if (body instanceof Uint8Array) return Buffer.from(body);
   if (body instanceof ArrayBuffer) return Buffer.from(body);
@@ -92,7 +144,7 @@ class TunnelDispatcher {
     this.destroyed = true;
   }
   destroy(): void {
-    this.destroyed = true;
+    this.close();
   }
   dispatch(opts: DispatchOpts, handler: DispatchHandler): boolean {
     if (this.destroyed) {
@@ -121,7 +173,7 @@ class TunnelDispatcher {
     handler.onError(err);
   }
   private proxyAuth(): [string, string] | undefined {
-    if (!this.proxy.username) return undefined;
+    if (!this.proxy.username) return;
     return [`Proxy-Authorization`, `Basic ${Buffer.from(`${decodeURIComponent(this.proxy.username)}:${decodeURIComponent(this.proxy.password)}`).toString("base64")}`];
   }
   private connectHttp(target: URL, opts: DispatchOpts, handler: DispatchHandler): void {
@@ -145,64 +197,24 @@ class TunnelDispatcher {
     const auth = this.proxyAuth();
     const req = [`CONNECT ${targetHost}:${targetPort} HTTP/1.1`, `Host: ${targetHost}:${targetPort}`, ...(auth ? [`${auth[0]}: ${auth[1]}`] : []), "Connection: keep-alive", "", ""].join("\r\n");
     let buf = Buffer.alloc(0);
-    let settled = false;
-    const timeoutMs = opts.headersTimeout ?? 30_000;
-    socket.setTimeout(timeoutMs);
-    socket.on("timeout", () => {
-      if (!settled) {
-        settled = true;
-        this.fail(handler, socket, new Error("proxy connect timed out"));
-      }
-    });
-    socket.on("error", (err) => {
-      if (!settled) {
-        settled = true;
-        this.fail(handler, undefined, err);
-      }
-    });
-    if (opts.signal) {
-      if (opts.signal.aborted) {
-        settled = true;
-        socket.destroy();
-        handler.onError(new DOMException("The operation was aborted.", "AbortError"));
-        return;
-      }
-      opts.signal.addEventListener("abort", () => {
-        if (!settled) {
-          settled = true;
-          socket.destroy();
-          handler.onError(new DOMException("The operation was aborted.", "AbortError"));
-        }
-      }, { once: true });
-    }
+    const hs: Handshake = { settled: false };
+    watchHandshake(socket, opts, handler, hs);
+    if (hs.settled) return;
     socket.on("data", function onHandshake(chunk: Buffer) {
-      if (settled) return;
+      if (hs.settled) return;
       buf = Buffer.concat([buf, chunk]);
       const block = readBlock(buf);
       if (!block) return;
       const { code } = parseStatus(block.head);
       if (code !== 200) {
-        settled = true;
+        hs.settled = true;
         self.fail(handler, socket, new Error(`proxy CONNECT failed (${code})`));
         return;
       }
-      settled = true;
+      hs.settled = true;
       socket.removeListener("data", onHandshake);
       socket.setTimeout(opts.bodyTimeout ?? 60_000);
-      const stream = target.protocol === "https:"
-        ? tls.connect({ socket, servername: targetHost })
-        : socket;
-      if (target.protocol === "https:") {
-        stream.on("error", (err) => self.fail(handler, undefined, err));
-        stream.on("timeout", () => self.fail(handler, stream as net.Socket, new Error("proxy tunnel timed out")));
-      }
-      self.sendRequest(stream, target, opts, handler, block.rest);
-    });
-    socket.on("close", () => {
-      if (!settled) {
-        settled = true;
-        handler.onError(new Error("proxy connection closed"));
-      }
+      self.tunnel(socket, target, opts, handler, block.rest);
     });
     socket.write(req);
   }
@@ -221,52 +233,24 @@ class TunnelDispatcher {
     const hasAuth = !!this.proxy.username;
     let stage = 0;
     let buf = Buffer.alloc(0);
-    let settled = false;
-    socket.setTimeout(opts.headersTimeout ?? 30_000);
-    socket.on("timeout", () => {
-      if (!settled) {
-        settled = true;
-        this.fail(handler, socket, new Error("proxy connect timed out"));
-      }
-    });
-    socket.on("error", (err) => {
-      if (!settled) {
-        settled = true;
-        this.fail(handler, undefined, err);
-      }
-    });
-    if (opts.signal) {
-      if (opts.signal.aborted) {
-        settled = true;
-        socket.destroy();
-        handler.onError(new DOMException("The operation was aborted.", "AbortError"));
-        return;
-      }
-      opts.signal.addEventListener("abort", () => {
-        if (!settled) {
-          settled = true;
-          socket.destroy();
-          handler.onError(new DOMException("The operation was aborted.", "AbortError"));
-        }
-      }, { once: true });
-    }
+    const hs: Handshake = { settled: false };
+    watchHandshake(socket, opts, handler, hs);
+    if (hs.settled) return;
     const greet = Buffer.from([0x05, 0x01, hasAuth ? 0x02 : 0x00]);
+    const fail = (err: Error): void => {
+      hs.settled = true;
+      self.fail(handler, socket, err);
+    };
     socket.on("data", function onHandshake(chunk: Buffer) {
-      if (settled) return;
+      if (hs.settled) return;
       buf = Buffer.concat([buf, chunk]);
       if (stage === 0) {
         if (buf.length < 2) return;
-        if (buf[0] !== 0x05) {
-          settled = true;
-          self.fail(handler, socket, new Error("bad SOCKS5 greeting reply"));
+        if (buf[0] !== 0x05 || buf.subarray(2).length > 0) {
+          fail(new Error("bad SOCKS5 greeting reply"));
           return;
         }
         buf = buf.subarray(2);
-        if (buf.length) {
-          settled = true;
-          self.fail(handler, socket, new Error("bad SOCKS5 greeting reply"));
-          return;
-        }
         if (hasAuth) {
           const user = Buffer.from(decodeURIComponent(self.proxy.username));
           const pass = Buffer.from(decodeURIComponent(self.proxy.password));
@@ -281,8 +265,7 @@ class TunnelDispatcher {
       if (stage === 1) {
         if (buf.length < 2) return;
         if (buf[0] !== 0x01 || buf[1] !== 0x00) {
-          settled = true;
-          self.fail(handler, socket, new Error("SOCKS5 auth failed"));
+          fail(new Error("SOCKS5 auth failed"));
           return;
         }
         buf = Buffer.alloc(0);
@@ -292,33 +275,29 @@ class TunnelDispatcher {
       }
       if (buf.length < 4) return;
       if (buf[0] !== 0x05 || buf[1] !== 0x00) {
-        settled = true;
-        self.fail(handler, socket, new Error(`SOCKS5 connect failed (${buf[1] ?? "?"} )`));
+        fail(new Error(`SOCKS5 connect failed (${buf[1] ?? "?"} )`));
         return;
       }
       const atyp = buf[3];
       const need = atyp === 0x01 ? 10 : atyp === 0x04 ? 22 : buf.length >= 5 ? 7 + buf[4] : Number.MAX_SAFE_INTEGER;
       if (buf.length < need) return;
       const rest = buf.subarray(need);
-      settled = true;
+      hs.settled = true;
       socket.removeListener("data", onHandshake);
       socket.setTimeout(opts.bodyTimeout ?? 60_000);
-      const stream = target.protocol === "https:"
-        ? tls.connect({ socket, servername: targetHost })
-        : socket;
-      if (target.protocol === "https:") {
-        stream.on("error", (err) => self.fail(handler, undefined, err));
-        stream.on("timeout", () => self.fail(handler, stream as net.Socket, new Error("proxy tunnel timed out")));
-      }
-      self.sendRequest(stream, target, opts, handler, rest);
-    });
-    socket.on("close", () => {
-      if (!settled) {
-        settled = true;
-        handler.onError(new Error("proxy connection closed"));
-      }
+      self.tunnel(socket, target, opts, handler, rest);
     });
     socket.write(greet);
+  }
+  private tunnel(socket: net.Socket, target: URL, opts: DispatchOpts, handler: DispatchHandler, prefix: Buffer): void {
+    if (target.protocol !== "https:") {
+      this.sendRequest(socket, target, opts, handler, prefix);
+      return;
+    }
+    const stream = tls.connect({ socket, servername: target.hostname });
+    stream.on("error", (err) => this.fail(handler, undefined, err));
+    stream.on("timeout", () => this.fail(handler, stream as net.Socket, new Error("proxy tunnel timed out")));
+    this.sendRequest(stream, target, opts, handler, prefix);
   }
   private socksRequest(host: string, port: number): Buffer {
     const portBuf = Buffer.alloc(2);
@@ -385,7 +364,7 @@ class TunnelDispatcher {
           noBody = statusCode === 204 || statusCode === 304 || (opts.method ?? "GET").toUpperCase() === "HEAD";
           headersDone = true;
           buf = block.rest;
-          if (handler.onHeaders(statusCode, headerPairsToBuffers(parsed.headers), () => undefined, statusText) === false) {
+          if (!handler.onHeaders(statusCode, headerPairsToBuffers(parsed.headers), () => undefined, statusText)) {
             stream.destroy();
             return;
           }
@@ -421,7 +400,7 @@ class TunnelDispatcher {
           if (buf.length < chunkLeft + 2) return;
           const piece = buf.subarray(0, chunkLeft);
           buf = buf.subarray(chunkLeft + 2);
-          if (piece.length && handler.onData(piece) === false) return;
+          if (piece.length && !handler.onData(piece)) return;
           chunkLeft = -1;
           continue;
         }
@@ -431,7 +410,7 @@ class TunnelDispatcher {
           const piece = buf.subarray(0, Math.min(want, buf.length));
           contentLength -= piece.length;
           buf = buf.subarray(piece.length);
-          if (piece.length && handler.onData(piece) === false) return;
+          if (piece.length && !handler.onData(piece)) return;
           if (contentLength <= 0) {
             handler.onComplete([]);
             stream.destroy();
@@ -442,7 +421,7 @@ class TunnelDispatcher {
         if (buf.length) {
           const piece = buf;
           buf = Buffer.alloc(0);
-          if (handler.onData(piece) === false) return;
+          if (!handler.onData(piece)) return;
         } else {
           return;
         }
@@ -461,9 +440,9 @@ class TunnelDispatcher {
 export function makeProxyDispatcher(proxyUrl: string): unknown {
   try {
     const scheme = new URL(proxyUrl).protocol.toLowerCase();
-    if (scheme !== "http:" && scheme !== "https:" && scheme !== "socks5:" && scheme !== "socks5h:") return undefined;
+    if (scheme !== "http:" && scheme !== "https:" && scheme !== "socks5:" && scheme !== "socks5h:") return;
     return new TunnelDispatcher(proxyUrl);
   } catch {
-    return undefined;
+    return;
   }
 }

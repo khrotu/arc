@@ -3,6 +3,7 @@ import * as path from "node:path";
 import { createHash } from "node:crypto";
 import type { SkillsLock } from "./types.js";
 import { getWorkspaceArcDir } from "../arc-dir.js";
+const sha256 = (s: string): string => createHash("sha256").update(s).digest("hex");
 export async function loadSkillsLock(workspaceRoot: string): Promise<SkillsLock> {
   try {
     const p = path.join(getWorkspaceArcDir(workspaceRoot), "skills-lock.json");
@@ -29,8 +30,7 @@ export async function pinSkill(
   let hash: string | undefined;
   try {
     const skillMd = path.join(getWorkspaceArcDir(workspaceRoot), "skills", name, "SKILL.md");
-    const raw = await fs.readFile(skillMd, "utf-8");
-    hash = createHash("sha256").update(raw).digest("hex");
+    hash = sha256(await fs.readFile(skillMd, "utf-8"));
   } catch { }
   lock[name] = hash ? { source, version, revision, hash } : { source, version, revision };
   await saveSkillsLock(workspaceRoot, lock);
@@ -39,5 +39,5 @@ export async function verifySkillHash(workspaceRoot: string, name: string, conte
   const lock = await loadSkillsLock(workspaceRoot);
   const entry = lock[name];
   if (!entry?.hash) return true;
-  return createHash("sha256").update(content).digest("hex") === entry.hash;
+  return sha256(content) === entry.hash;
 }

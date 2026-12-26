@@ -1,3 +1,4 @@
+import { yieldToEventLoop } from "../util/sched.js";
 export const BM25_K1 = 1.2;
 export const BM25_B = 0.75;
 const STOP = new Set(
@@ -61,9 +62,7 @@ export function scoreDoc(query: string[], doc: string[], docLen: number, avgLen:
     if (!f) continue;
     const w = idf.get(q) ?? 0;
     score += (w * f * (BM25_K1 + 1)) / (f + BM25_K1 * (1 - BM25_B + (BM25_B * docLen) / avgLen));
-  }
-  for (const q of uq) {
-    if (q.length >= 8 && tf.has(q)) score += 0.3;
+    if (q.length >= 8) score += 0.3;
   }
   return score;
 }
@@ -99,25 +98,89 @@ export function planKeep(
   bias: KeepBias = "front",
 ): KeepPlan {
   if (!(keepCount >= 1)) return { keep: rows.map((_, i) => i), dropped: 0 };
-  keepCount = Math.floor(keepCount);
-  if (rows.length <= keepCount) return { keep: rows.map((_, i) => i), dropped: 0 };
+  const want = Math.floor(keepCount);
+  if (rows.length <= want) return { keep: rows.map((_, i) => i), dropped: 0 };
   const corpus = buildCorpus(rows);
-  const scored = rows.map((row, i) => {
+  const scored = scoreRows(rows, queryTokens, corpus, bias);
+  if (bias === "none" && scored.length > 0 && scored.every((s) => s.s === scored[0].s)) {
+    return evenSpread(rows.length, want);
+  }
+  scored.sort((a, b) => b.s - a.s);
+  const keep = scored
+    .slice(0, want)
+    .map((s) => s.i)
+    .sort((a, b) => a - b);
+  return { keep, dropped: rows.length - keep.length };
+}
+export async function planKeepAsync(
+  rows: string[],
+  queryTokens: string[],
+  keepCount: number,
+  bias: KeepBias = "front",
+): Promise<KeepPlan> {
+  if (!(keepCount >= 1)) return { keep: rows.map((_, i) => i), dropped: 0 };
+  const want = Math.floor(keepCount);
+  if (rows.length <= want) return { keep: rows.map((_, i) => i), dropped: 0 };
+  const corpus = await buildCorpusAsync(rows);
+  const scored = await scoreRowsAsync(rows, queryTokens, corpus, bias);
+  if (bias === "none" && scored.length > 0 && scored.every((s) => s.s === scored[0].s)) {
+    return evenSpread(rows.length, want);
+  }
+  scored.sort((a, b) => b.s - a.s);
+  const keep = scored
+    .slice(0, want)
+    .map((s) => s.i)
+    .sort((a, b) => a - b);
+  return { keep, dropped: rows.length - keep.length };
+}
+function scoreRows(rows: string[], queryTokens: string[], corpus: Bm25Corpus, bias: KeepBias): { i: number; s: number }[] {
+  return rows.map((row, i) => {
     let s = scoreDoc(queryTokens, corpus.docs[i], corpus.docLen[i], corpus.avgLen, corpus.idf);
     s += mustKeepWeight(row);
     if (bias === "front") s += (rows.length - i) / rows.length / 1000;
     else if (bias === "back") s += (i + 1) / rows.length / 1000;
     return { i, s };
   });
-  if (bias === "none" && scored.length > 0 && scored.every((s) => s.s === scored[0].s)) {
-    const step = rows.length / keepCount;
-    const keep = Array.from({ length: keepCount }, (_, k) => Math.min(rows.length - 1, Math.floor(k * step))).sort((a, b) => a - b);
-    return { keep: [...new Set(keep)], dropped: rows.length - new Set(keep).size };
+}
+async function scoreRowsAsync(
+  rows: string[],
+  queryTokens: string[],
+  corpus: Bm25Corpus,
+  bias: KeepBias,
+): Promise<{ i: number; s: number }[]> {
+  const out: { i: number; s: number }[] = new Array(rows.length);
+  for (let i = 0; i < rows.length; i++) {
+    let s = scoreDoc(queryTokens, corpus.docs[i], corpus.docLen[i], corpus.avgLen, corpus.idf);
+    s += mustKeepWeight(rows[i]);
+    if (bias === "front") s += (rows.length - i) / rows.length / 1000;
+    else if (bias === "back") s += (i + 1) / rows.length / 1000;
+    out[i] = { i, s };
+    if ((i + 1) % 2048 === 0) await yieldToEventLoop();
   }
-  scored.sort((a, b) => b.s - a.s);
-  const keep = scored
-    .slice(0, keepCount)
-    .map((s) => s.i)
-    .sort((a, b) => a - b);
-  return { keep, dropped: rows.length - keep.length };
+  return out;
+}
+function evenSpread(n: number, want: number): KeepPlan {
+  const step = n / want;
+  const keep = Array.from({ length: want }, (_, k) => Math.min(n - 1, Math.floor(k * step))).sort((a, b) => a - b);
+  return { keep: [...new Set(keep)], dropped: n - new Set(keep).size };
+}
+async function buildCorpusAsync(rows: string[]): Promise<Bm25Corpus> {
+  const docs: string[][] = new Array(rows.length);
+  const docLen: number[] = new Array(rows.length);
+  for (let i = 0; i < rows.length; i++) {
+    docs[i] = tokenizeForBm25(rows[i]);
+    docLen[i] = docs[i].length || 1;
+    if ((i + 1) % 2048 === 0) await yieldToEventLoop();
+  }
+  const avgLen = docLen.reduce((a, b) => a + b, 0) / Math.max(1, docLen.length);
+  const df = new Map<string, number>();
+  let dfCount = 0;
+  for (const d of docs) {
+    for (const t of new Set(d)) df.set(t, (df.get(t) ?? 0) + 1);
+    if (++dfCount % 2048 === 0) await yieldToEventLoop();
+  }
+  const n = Math.max(1, docs.length);
+  const idf = new Map<string, number>();
+  for (const [t, f] of df) idf.set(t, Math.log((n - f + 0.5) / (f + 0.5) + 1));
+  return { docs, docLen, avgLen: avgLen || 1, idf };
 }

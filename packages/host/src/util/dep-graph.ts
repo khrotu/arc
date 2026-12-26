@@ -1,4 +1,5 @@
 import * as fs from "node:fs/promises";
+import * as fsSync from "node:fs";
 import { Dirent } from "node:fs";
 import * as path from "node:path";
 interface DepNode {
@@ -7,24 +8,30 @@ interface DepNode {
   importedBy: string[];
 }
 const PATTERNS: { ext: RegExp; re: RegExp }[] = [
-  { ext: /\.(ts|tsx|js|jsx|mjs|cjs)$/, re: /(?:import\s+(?:[\s\S]*?\s+from\s+)?["']([^"']+)["']|require\s*\(\s*["']([^"']+)["']\s*\))/g },
+  { ext: /\.(ts|tsx|js|jsx|mjs|cjs)$/, re: /(?:import\s+(?:[\s\S]*?\s+from\s+)?["']([^"']+)["']|export\s+(?:[\s\S]*?\s+from\s+)["']([^"']+)["']|require\s*\(\s*["']([^"']+)["']\s*\))/g },
   { ext: /\.(py)$/, re: /(?:from\s+(\S+)\s+import|import\s+(\S+))/g },
   { ext: /\.(rs)$/, re: /(?:use\s+(\S+)(?:::|;)|mod\s+(\S+);|extern\s+crate\s+(\S+);)/g },
   { ext: /\.(go)$/, re: /import\s+["']([^"']+)["']/g },
   { ext: /\.(java)$/, re: /import\s+(\S+);/g },
 ];
+const RESOLVE_EXTENSIONS = ["", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".py", ".rs", ".go", ".java", "/index.ts", "/index.js"];
 function resolveImport(fromFile: string, importPath: string, root: string): string | null {
-  if (importPath.startsWith(".")) {
-    const dir = path.dirname(fromFile);
-    const resolved = path.resolve(dir, importPath);
-    const tryExts = ["", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", "/index.ts", "/index.js", ".py", ".rs", ".go", ".java"];
-    for (const ext of tryExts) {
-      const p = resolved + ext;
-      if (p.startsWith(root + path.sep)) return p;
+  if (!importPath.startsWith(".")) return null;
+  const resolved = path.resolve(path.dirname(fromFile), importPath);
+  const inRoot = resolved === root || resolved.startsWith(root + path.sep);
+  if (!inRoot) return null;
+  const ext = path.extname(resolved);
+  const bases = ext ? [resolved, resolved.slice(0, -ext.length)] : [resolved];
+  for (const base of bases) {
+    for (const candidateExt of RESOLVE_EXTENSIONS) {
+      const candidate = base + candidateExt;
+      if (fsSync.existsSync(candidate)) return candidate;
     }
-    return resolved;
   }
   return null;
+}
+function relPosix(root: string, file: string): string {
+  return path.relative(root, file).replace(/\\/g, "/");
 }
 export async function generateDependencyGraph(workspaceRoot: string): Promise<DepNode[]> {
   const files = await collectFiles(workspaceRoot);
@@ -42,15 +49,15 @@ export async function generateDependencyGraph(workspaceRoot: string): Promise<De
         const imp = m[1] || m[2] || m[3];
         if (!imp) continue;
         const resolved = resolveImport(file, imp, workspaceRoot);
-        if (resolved) deps.add(path.relative(workspaceRoot, resolved));
+        if (resolved) deps.add(relPosix(workspaceRoot, resolved));
       }
-      if (deps.size > 0) imports.set(path.relative(workspaceRoot, file), deps);
+      if (deps.size > 0) imports.set(relPosix(workspaceRoot, file), deps);
     } catch { }
   }
   const nodes: DepNode[] = [];
   const parseable = files
     .filter((f) => PATTERNS.some((p) => p.ext.test(path.extname(f))))
-    .map((f) => path.relative(workspaceRoot, f));
+    .map((f) => relPosix(workspaceRoot, f));
   const fileSet = new Set(parseable);
   for (const file of parseable) {
     const outImports = [...(imports.get(file) ?? [])].filter((d) => fileSet.has(d));
@@ -65,6 +72,7 @@ export async function generateDependencyGraph(workspaceRoot: string): Promise<De
 }
 export function formatDepGraph(nodes: DepNode[], workspaceRoot: string): string {
   const lines: string[] = [];
+  const plural = (n: number): string => (n === 1 ? "" : "s");
   lines.push(`## Codebase dependency graph`);
   lines.push(`${nodes.length} source files across ${path.basename(workspaceRoot)}`);
   lines.push("");
@@ -72,7 +80,7 @@ export function formatDepGraph(nodes: DepNode[], workspaceRoot: string): string 
   if (top.length > 0) {
     lines.push("### Entry points (no incoming dependencies)");
     for (const n of top) {
-      lines.push(`- \`${n.file}\` → imports ${n.imports.length} module${n.imports.length === 1 ? "" : "s"}`);
+      lines.push(`- \`${n.file}\` -> imports ${n.imports.length} module${plural(n.imports.length)}`);
     }
     lines.push("");
   }
@@ -80,7 +88,7 @@ export function formatDepGraph(nodes: DepNode[], workspaceRoot: string): string 
   if (hubs.length > 0) {
     lines.push("### High-connectivity modules (imported by 3+ files)");
     for (const n of hubs) {
-      lines.push(`- \`${n.file}\` - imported by ${n.importedBy.length} file${n.importedBy.length === 1 ? "" : "s"}, imports ${n.imports.length}`);
+      lines.push(`- \`${n.file}\` - imported by ${n.importedBy.length} file${plural(n.importedBy.length)}, imports ${n.imports.length}`);
     }
     lines.push("");
   }
@@ -88,7 +96,7 @@ export function formatDepGraph(nodes: DepNode[], workspaceRoot: string): string 
   if (cycles.length > 0) {
     lines.push("### Circular dependencies");
     for (const cycle of cycles.slice(0, 10)) {
-      lines.push(`- ${cycle.join(" → ")}`);
+      lines.push(`- ${cycle.join(" -> ")}`);
     }
     lines.push("");
   }

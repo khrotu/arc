@@ -1,7 +1,17 @@
-import type { DiffHunk, ProcessStep } from "./process.js";
+import type { DiffHunk, ProcessStep, TodoState } from "./process.js";
 import type { ImportAgentSummaryPreview } from "../import/import.js";
 export type Role = "system" | "user" | "assistant" | "tool" | "developer";
-export type ModelTier = "free" | "light" | "default" | "heavy";
+export type ModelTier = "low" | "medium" | "high" | "max";
+export const MODEL_TIERS: readonly ModelTier[] = ["low", "medium", "high", "max"];
+const LEGACY_MODEL_TIER_MAP: Record<string, ModelTier> = { free: "low", light: "medium", default: "high", heavy: "max" };
+export function parseModelTier(value: unknown): ModelTier | undefined {
+  if (typeof value !== "string") return;
+  if ((MODEL_TIERS as readonly string[]).includes(value)) return value as ModelTier;
+  return LEGACY_MODEL_TIER_MAP[value];
+}
+export function normalizeModelTier(value: unknown): ModelTier {
+  return parseModelTier(value) ?? "high";
+}
 export interface ArcPrefs {
   backendDebugOverride?: boolean;
   backendDebugAgreedAt?: string;
@@ -52,39 +62,55 @@ export interface ModelCatalogEntry {
 export type ProviderKind =
   | "302ai"
   | "abacus"
+  | "abliteratedllm"
   | "abliteration-ai"
   | "above"
+  | "adaption"
+  | "adzuki"
   | "agentrouter"
   | "agnes"
   | "ai-router"
   | "ai21"
   | "aiand"
   | "aibadgr"
+  | "aigrow"
   | "aihubmix"
   | "aiml-api"
+  | "aimlapi"
   | "ainetcafe"
+  | "aipg"
+  | "aistupidlevel"
   | "aixy"
   | "aki-io"
   | "aleph-alpha"
   | "alibaba"
+  | "alibaba-cn"
   | "alibaba-coding-plan"
   | "alibaba-coding-plan-cn"
   | "alibaba-token-plan"
   | "alibaba-token-plan-cn"
+  | "amazon-bedrock"
   | "ambient"
   | "amd"
+  | "amd-tokenlab"
+  | "anonrouter"
   | "anthropic"
   | "any-llm"
   | "anyapi"
   | "anyscale"
   | "apexit"
   | "aphrodite"
+  | "apiko"
   | "apiyi"
   | "arcee"
   | "atomic-chat"
+  | "augure"
   | "auriko"
+  | "autarcho"
   | "aws-bedrock"
   | "aws-bedrock-mantle"
+  | "azure"
+  | "azure-cognitive-services"
   | "azure-foundry"
   | "azure-openai"
   | "b-ai"
@@ -99,20 +125,31 @@ export type ProviderKind =
   | "bifrost"
   | "blueclaw"
   | "bothub"
+  | "boundless"
   | "braintrust"
+  | "bumo"
+  | "butler"
   | "byteplus"
   | "bytez"
+  | "cedarllm"
   | "cerebras"
+  | "cheapaimodel"
+  | "cheapest-token"
+  | "cheapllm"
   | "chutes"
   | "clarifai"
   | "claudinio"
   | "cline-pass"
+  | "cloudcode"
   | "cloudferro-sherlock"
   | "cloudflare-ai-gateway"
   | "cloudflare-workers-ai"
   | "cohere"
   | "comet-api"
+  | "commandcode"
   | "compactifai"
+  | "concentrate"
+  | "confidential-ai"
   | "coralbricks"
   | "cortecs"
   | "crof"
@@ -123,11 +160,14 @@ export type ProviderKind =
   | "databricks"
   | "datarobot"
   | "decart"
+  | "decisionmodels"
   | "deepgram"
   | "deepinfra"
   | "deepseek"
   | "digitalocean"
   | "dinference"
+  | "dothoosh"
+  | "doubleword"
   | "drun"
   | "ebcloud"
   | "echo"
@@ -135,31 +175,48 @@ export type ProviderKind =
   | "elevenlabs"
   | "empiriolabs"
   | "engy"
+  | "entrim"
   | "evroc"
+  | "ezkielyna"
   | "fal"
   | "fastrouter"
   | "featherless"
+  | "fiftyx"
   | "fireworks"
+  | "fireworks-ai"
+  | "fortytwo"
   | "freemodel"
   | "freetheai"
+  | "frequency"
   | "friendli"
   | "frogbot"
   | "galadriel"
   | "gcp-vertex"
+  | "gisoo"
   | "github-copilot"
   | "gitlab"
   | "gmi-cloud"
+  | "gmicloud"
+  | "gnani"
   | "google"
+  | "google-vertex"
+  | "google-vertex-anthropic"
   | "gpt4all"
   | "gpt4free"
   | "gradientai"
+  | "graphn"
   | "greenpt"
   | "groq"
   | "helicone"
   | "heroku"
   | "hetzner"
+  | "hopper"
+  | "hostinger-router"
   | "hpc-ai"
+  | "huawei-maas"
+  | "hubris"
   | "huggingface"
+  | "humain"
   | "hyper"
   | "hyperbolic"
   | "ibm-watsonx"
@@ -169,52 +226,76 @@ export type ProviderKind =
   | "inceptron"
   | "inco"
   | "infer"
+  | "inferall"
   | "inference"
+  | "inference-coop"
+  | "inferenceapis"
+  | "inferris"
+  | "infersia"
   | "inferx"
   | "infomaniak"
   | "io-net"
+  | "isoquant"
   | "iteracompute"
   | "jalapeno"
   | "jan"
   | "jiekou"
   | "jina"
+  | "joingonka"
+  | "jzstoken"
+  | "keln"
   | "kenari"
+  | "kilo"
   | "kilo-gateway"
+  | "kimchi"
   | "kimi"
   | "kimi-cn"
+  | "kimi-code-plan-cn"
   | "kimi-code-plan-global"
   | "kimi-for-coding"
+  | "kitani"
+  | "klavo"
   | "klokintegration"
   | "kluster-ai"
   | "koboldcpp"
+  | "korouter"
   | "kosmik"
   | "kuae-cloud-coding-plan"
+  | "kunavo"
   | "lambda-ai"
   | "laozhang"
   | "lemonade"
   | "lepton"
   | "lilac"
+  | "liquid"
   | "litellm-proxy"
+  | "lithosai"
   | "llama-api"
   | "llama-cpp"
   | "llamafile"
   | "llamagate"
   | "llmgateway"
+  | "llmgateway-providers"
   | "llmhub"
   | "llmtech"
   | "llmtr"
   | "lm-studio"
+  | "lmstudio"
   | "localai"
   | "logfare"
+  | "logits"
   | "longcat"
   | "lowrouter"
   | "lucidquery"
   | "lucky-cat-api"
+  | "lyceum"
   | "lynkr"
+  | "mallard"
   | "manus"
   | "martian"
   | "meganova"
   | "melious"
+  | "meragpt"
   | "merge-gateway"
   | "meta"
   | "minimax"
@@ -230,10 +311,18 @@ export type ProviderKind =
   | "modelis"
   | "modelscope"
   | "modelslab"
+  | "modular"
+  | "moneo"
+  | "moonshotai"
+  | "moonshotai-cn"
   | "morph"
+  | "munito"
+  | "munito-eu"
   | "nan"
+  | "nano-gpt"
   | "nanogpt"
   | "near-ai"
+  | "nearai"
   | "nebius"
   | "nebula-b-ai"
   | "neon"
@@ -241,10 +330,15 @@ export type ProviderKind =
   | "neuralwatt"
   | "new-api"
   | "nlp-cloud"
+  | "nodecode"
+  | "nokeep"
   | "nova"
   | "novita"
+  | "novita-ai"
   | "nscale"
   | "nvidia"
+  | "oathbreaker"
+  | "obscurify"
   | "oci"
   | "ofox"
   | "ol-station-b-ai"
@@ -261,85 +355,127 @@ export type ProviderKind =
   | "oracle-oci"
   | "orcarouter"
   | "orq"
+  | "outerlabs"
   | "ovhcloud"
+  | "paraloncloud"
   | "pareto"
   | "pendra"
   | "perplexity"
   | "perplexity-agent"
   | "petals"
+  | "phala"
+  | "phase"
   | "pioneer"
   | "poe"
   | "pointy-arrow-api"
   | "poolside"
   | "portkey"
+  | "powerspring"
   | "predibase"
+  | "primalabs"
+  | "prime"
   | "privatemode-ai"
+  | "proxystacks"
   | "publicai"
   | "qihang-ai"
   | "qiniu-ai"
   | "qvac"
   | "radio-house-api"
+  | "rayline"
   | "recraft"
+  | "reflection"
+  | "refuseless"
   | "regolo-ai"
   | "replicate"
   | "requesty"
+  | "respan"
   | "routing-run"
+  | "ruapi"
+  | "runcrate"
   | "runinfra"
   | "runwayml"
+  | "sagg"
   | "sakana"
   | "salad-cloud"
   | "sambanova"
+  | "sandbase"
   | "sap-ai-core"
   | "sarvam"
+  | "saygm"
   | "scaleway"
   | "scnet-token-plan"
   | "scx"
+  | "scx-ai"
   | "sensenova"
   | "sglang"
   | "shareai"
   | "siliconflow"
   | "siliconflow-cn"
   | "snowflake-cortex"
+  | "sokkan"
   | "sonar"
+  | "sparrowcodes"
   | "spheron"
   | "stability-ai"
   | "stackit"
   | "standardcompute"
+  | "steadyrouter"
   | "stepfun"
   | "stepfun-ai"
   | "stepfun-ai-step-plan"
   | "stepfun-step-plan"
+  | "stepping-stone"
   | "subconscious"
   | "submodel"
+  | "subq"
+  | "superbot-gg"
   | "synthetic"
+  | "synthorai"
   | "tabby"
+  | "teamorouter"
+  | "teapot-router"
   | "telnyx"
   | "tempr"
   | "tencent-cloud"
   | "tencent-coding-plan"
   | "tencent-token-plan"
+  | "tencent-token-plan-intl"
   | "tencent-tokenhub"
   | "tensormesh"
   | "tensorx"
+  | "tenstorrent"
   | "tgi"
   | "the-grid-ai"
+  | "therouter"
   | "thinkingmachines"
   | "tinfoil"
+  | "toapis"
   | "together"
+  | "togetherai"
   | "tokengo"
+  | "tokenharbor"
+  | "tokenify"
+  | "tokenlab"
   | "tokenrouter"
+  | "tokenwatt"
   | "topaz"
   | "triton-inference"
   | "trustedrouter"
+  | "trustedtokens"
   | "umans-ai"
   | "umans-ai-coding-plan"
+  | "unbiased"
+  | "uncensuredai"
   | "unify-ai"
   | "unorouter"
+  | "unrestricted"
+  | "uplinkswitch"
   | "upstage"
   | "v0"
   | "vancine"
   | "venice"
   | "vercel"
+  | "verda"
   | "vispark"
   | "vivgrid"
   | "vllm"
@@ -350,8 +486,11 @@ export type ProviderKind =
   | "vultr"
   | "wafer.ai"
   | "wallaby"
+  | "wally"
   | "wandb"
   | "wandb-inference"
+  | "watsonx"
+  | "watt"
   | "wavespeed"
   | "writer"
   | "xai"
@@ -362,14 +501,19 @@ export type ProviderKind =
   | "xiaomi-token-plan-sgp"
   | "xinference"
   | "xpersona"
+  | "xxapi"
   | "z-ai"
   | "z-ai-cn"
+  | "zai"
   | "zai-coding-plan"
   | "zeldoc"
   | "zenifra"
   | "zenmux"
+  | "zerogpu"
   | "zeroone"
-  | "zhipuai-coding-plan";
+  | "zhipuai"
+  | "zhipuai-coding-plan"
+  | "zro";
 export interface ProviderConfig {
   id: string;
   kind: ProviderKind;
@@ -413,6 +557,17 @@ export interface TurnUsage {
   costIn?: number;
   costOut?: number;
 }
+export interface TurnStatRecord {
+  startTs: number;
+  firstTokenTs?: number;
+  endTs?: number;
+  prompt: number;
+  completion: number;
+  thinking: number;
+  cost: number;
+  costIn?: number;
+  costOut?: number;
+}
 export type ExecutionEvent =
   | { type: "tool_call"; turnId: string; toolCallId: string; toolName: string; args: Record<string, unknown>; ts: number; durationMs: number; ok: boolean; output?: string }
   | { type: "model_call"; turnId: string; modelId: string; providerId: string; tier: ModelTier; ts: number; durationMs: number; usage?: TurnUsage }
@@ -428,18 +583,19 @@ export type ExecutionEvent =
   | { type: "retry"; turnId: string; toolName: string; attempt: number; reason: string; ts: number };
 export type AutoApproveMode = "off" | "safe" | "allowlist" | "all";
 export type HostMsg =
-  | { type: "session/init"; sessionId: string; chatId?: string; models: ModelDescriptor[]; currentModelId: string; modes?: { slug: string; description: string }[]; currentMode?: string }
+  | { type: "session/init"; sessionId: string; chatId?: string; models: ModelDescriptor[]; currentModelId: string; modes?: { slug: string; description: string }[]; currentMode?: string; reasoningEffort?: string }
   | { type: "session/message"; message: ChatMessage; sessionId?: string }
   | { type: "session/assistantText"; id: string; text: string; sessionId?: string }
   | { type: "session/steps"; steps: ProcessStep[]; sessionId?: string }
   | { type: "session/stepUpdate"; step: ProcessStep; sessionId?: string }
   | { type: "session/usage"; usage: TurnUsage; perModel: Record<string, TurnUsage> }
+  | { type: "session/turnStats"; userMsgId: string; stats: TurnStatRecord; sessionId?: string }
   | { type: "session/turnStart"; turnId: string; sessionId?: string }
   | { type: "session/turnEnd"; turnId: string; ok: boolean; error?: string; sessionId?: string }
   | { type: "session/done" }
   | { type: "session/clarification"; id: string; question: string; options: string[]; fromModel?: string }
   | { type: "session/handoff"; fromModel: string; toModel: string; reason: string }
-  | { type: "todo/update"; items: { id: string; text: string; state: "pending" | "in_progress" | "done" }[] }
+  | { type: "todo/update"; items: { id: string; text: string; state: TodoState }[] }
   | { type: "session/compaction"; before: number; after: number; reason: string }
   | { type: "session/attachment"; uri: string; preview: string }
   | { type: "chat/list"; chats: { id: string; title: string; updatedAt: number; cost: number; isActive: boolean }[] }
@@ -465,10 +621,9 @@ export type HostMsg =
   | { type: "mcp/traffic"; line: string }
   | { type: "memory/list"; memories: { index: number; category: string; content: string; createdAt: string }[] }
   | { type: "hooks/list"; hooks: { event: string; command?: string; command_windows?: string; timeout_sec?: number; matchers?: { tool?: string; mode?: string; modelTier?: string } }[] }
-  | { type: "session/replaceState"; messages: ChatMessage[]; steps: ProcessStep[]; loadComposer?: string }
+  | { type: "session/replaceState"; messages: ChatMessage[]; steps: ProcessStep[]; loadComposer?: string; turnStats?: Record<string, TurnStatRecord> }
   | { type: "session/guidance"; text: string }
   | { type: "error"; message: string; code?: "timeout" | "rate_limit" | "auth" | "provider" | "malformed" | "network" | "aborted"; inReplyTo?: string }
-  | { type: "provider/internalSetupProgress"; phase: string; pct: number; error?: string }
   | { type: "provider/serverState"; providerId: string; running: boolean; pid?: number; error?: string }
   | { type: "chat/polishResult"; original: string; polished: string }
   | { type: "chat/toolsSummary"; id: string; text: string }
@@ -526,7 +681,8 @@ export type WebviewMsg =
   | { type: "ui/openExternal"; url: string }
   | { type: "ui/openSettings" }
   | { type: "ui/openFile"; path: string; line?: number; endLine?: number }
-  | { type: "ui/openFileDiff"; path: string; hunks: DiffHunk[]; streamId?: string }
+  | { type: "ui/openFileDiff"; path: string; hunks: DiffHunk[]; streamId?: string; afterHunks?: DiffHunk[] }
+  | { type: "ui/openTurnDiff"; startTs: number; endTs: number }
   | { type: "ui/openPrompt" }
   | { type: "ui/newTask" }
   | { type: "attention/sound"; event: "done" | "approval" | "error" }
@@ -549,6 +705,7 @@ export type WebviewMsg =
   | { type: "chat/search"; query: string }
   | { type: "chat/resume"; id: string }
   | { type: "chat/revertToMessage"; messageId: string; restoreFiles?: boolean; content?: string; loadToComposer?: boolean }
+  | { type: "chat/fork"; messageId: string }
   | { type: "chat/editMessage"; messageId: string; newContent: string; content?: string }
   | { type: "memory/list" }
   | { type: "memory/delete"; index: number }
@@ -556,7 +713,6 @@ export type WebviewMsg =
   | { type: "diff/accept"; filePath: string }
   | { type: "diff/reject"; filePath: string }
   | { type: "provider/list" }
-  | { type: "provider/setupInternal" }
   | { type: "provider/startServer"; providerId: string }
   | { type: "provider/stopServer"; providerId: string }
   | { type: "import/scan" }

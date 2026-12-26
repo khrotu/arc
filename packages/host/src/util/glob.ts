@@ -1,32 +1,10 @@
+import { LruCache } from "./lru.js";
 const MAX_EXPANSIONS = 256;
-const regexCache = new Map<string, RegExp>();
-export function expandBraces(pattern: string): string[] {
-  let open = -1;
-  for (let i = 0; i < pattern.length; i++) {
-    const c = pattern[i];
-    if (c === "\\") { i++; continue; }
-    if (c === "{") { open = i; break; }
-  }
-  if (open < 0) return [pattern];
-  let depth = 0;
-  let close = -1;
-  for (let i = open; i < pattern.length; i++) {
-    const c = pattern[i];
-    if (c === "\\") { i++; continue; }
-    if (c === "{") depth++;
-    else if (c === "}") {
-      depth--;
-      if (depth === 0) { close = i; break; }
-    }
-  }
-  if (close < 0) return [pattern];
-  const head = pattern.slice(0, open);
-  const tail = pattern.slice(close + 1);
-  const parts: string[] = [];
-  const inner = pattern.slice(open + 1, close);
-  let start = 0;
-  depth = 0;
+const regexCache = new LruCache<string, RegExp>({ max: 1000 });
+function splitTopLevel(inner: string): string[] {
   const alts: string[] = [];
+  let start = 0;
+  let depth = 0;
   for (let i = 0; i < inner.length; i++) {
     const c = inner[i];
     if (c === "\\") { i++; continue; }
@@ -38,6 +16,38 @@ export function expandBraces(pattern: string): string[] {
     }
   }
   alts.push(inner.slice(start));
+  return alts;
+}
+function findBraceOpen(pattern: string): number {
+  for (let i = 0; i < pattern.length; i++) {
+    const c = pattern[i];
+    if (c === "\\") { i++; continue; }
+    if (c === "{") return i;
+  }
+  return -1;
+}
+function findBraceEnd(pattern: string, open: number): number {
+  let depth = 0;
+  for (let i = open; i < pattern.length; i++) {
+    const c = pattern[i];
+    if (c === "\\") { i++; continue; }
+    if (c === "{") depth++;
+    else if (c === "}") {
+      depth--;
+      if (depth === 0) return i;
+    }
+  }
+  return -1;
+}
+export function expandBraces(pattern: string): string[] {
+  const open = findBraceOpen(pattern);
+  if (open < 0) return [pattern];
+  const close = findBraceEnd(pattern, open);
+  if (close < 0) return [pattern];
+  const head = pattern.slice(0, open);
+  const tail = pattern.slice(close + 1);
+  const parts: string[] = [];
+  const alts = splitTopLevel(pattern.slice(open + 1, close));
   for (const alt of alts) {
     for (const expanded of expandBraces(head + alt + tail)) {
       parts.push(expanded);
@@ -59,36 +69,13 @@ export function globToRegExpSource(pattern: string): string {
       continue;
     }
     if (c === "{") {
-      let depth = 1;
-      let j = i + 1;
-      for (; j < pattern.length; j++) {
-        const d = pattern[j];
-        if (d === "\\") { j++; continue; }
-        if (d === "{") depth++;
-        else if (d === "}") {
-          depth--;
-          if (depth === 0) break;
-        }
-      }
-      if (j >= pattern.length) {
+      const j = findBraceEnd(pattern, i);
+      if (j < 0) {
         re += "\\{";
         continue;
       }
       const inner = pattern.slice(i + 1, j);
-      const alts: string[] = [];
-      let start = 0;
-      depth = 0;
-      for (let k = 0; k < inner.length; k++) {
-        const d = inner[k];
-        if (d === "\\") { k++; continue; }
-        if (d === "{") depth++;
-        else if (d === "}") depth--;
-        else if (d === "," && depth === 0) {
-          alts.push(inner.slice(start, k));
-          start = k + 1;
-        }
-      }
-      alts.push(inner.slice(start));
+      const alts = splitTopLevel(inner);
       re += `(?:${alts.map(globToRegExpSource).join("|")})`;
       i = j;
       continue;
@@ -140,7 +127,9 @@ export function globToRegExp(pattern: string): RegExp {
   const hit = regexCache.get(pattern);
   if (hit) return hit;
   const re = new RegExp(`^${globToRegExpSource(pattern)}$`);
-  if (regexCache.size > 1000) regexCache.clear();
   regexCache.set(pattern, re);
   return re;
+}
+export function clearGlobCache(): void {
+  regexCache.clear();
 }

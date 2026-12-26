@@ -5,7 +5,7 @@ const m = (id: string, role: ChatMessage["role"], content: string, extra: Partia
   id, role, content, ts: 0, ...extra,
 });
 const model: ModelDescriptor = {
-  id: "m1", label: "Test", tier: "default", contextWindow: 100_000,
+  id: "m1", label: "Test", tier: "high", contextWindow: 100_000,
   costPer1mIn: 0, costPer1mOut: 0, providers: [],
 };
 describe("estimateTokens", () => {

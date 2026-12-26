@@ -1,4 +1,4 @@
-<p align="center"><img src="https://raw.githubusercontent.com/KHROTU/arc/main/packages/arc/assets/arc-logo-mono-text.png" alt="Arc"/></p>
+<p align="center"><img src="https://raw.githubusercontent.com/khrotu/arc/main/packages/arc/assets/arc-logo-mono-text.png" alt="Arc"/></p>
 
 <p align="center"><em>A lightweight, provider-agnostic agentic harness for VS Code.</em></p>
 
@@ -6,35 +6,32 @@ Arc is built for speed and precision. It combines a sophisticated multi-model or
 
 <p align="center">
   <a href="https://marketplace.visualstudio.com/items?itemName=khrotu.arc-code"><img src="https://img.shields.io/badge/VS_Code_Marketplace-007ACC?style=flat&logo=visualstudiocode&logoColor=white" alt="VS Code Marketplace" height="20"></a>
-  <a href="https://khrotu.org/blogs"><img src="https://img.shields.io/badge/Update_Log-2C7A7B?style=flat&logo=readme&logoColor=white" alt="Update Log" height="20"></a>
+  <a href="https://khrotu.org/arc/changelog"><img src="https://img.shields.io/badge/Update_Log-2C7A7B?style=flat&logo=readme&logoColor=white" alt="Update Log" height="20"></a>
   <a href="https://github.com/khrotu/arc/actions/workflows/release.yml"><img src="https://github.com/khrotu/arc/actions/workflows/release.yml/badge.svg?branch=main" alt="Release" height="20"></a>
   <br>
   <a href="https://deepwiki.com/khrotu/arc"><img alt="Ask DeepWiki" src="assets/deepwiki-badge.svg" height="20" /></a>
 </p>
 
 > [!NOTE]
-> **Limited Time Offer:** For a limited time, Arc is offering free access to the [MiMo-V2.6-Pro](#faq-mimo-pro) model for all users with some caveats (responses may be slower and connectivity may be less reliable). See Settings > Providers inside the extension for more details.
-
-> [!NOTE]
 > **Early Beta:** Arc is evolving rapidly. We are actively refining APIs and features; expect frequent updates as we move toward a stable 1.0.
 
-<p align="center"><img src="https://raw.githubusercontent.com/KHROTU/arc/main/assets/arc-demo.webp" alt="Arc agent running a task in the Agent Playground"/></p>
+<p align="center"><img src="https://raw.githubusercontent.com/khrotu/arc/main/assets/arc-demo.webp" alt="Arc agent running a task in the Agent Playground"/></p>
 
 ## Efficiency
 
-| Extension | VSIX Size (as of October 17th, 2026) |
+| Extension | VSIX Size (as of December 26th, 2026) |
 | :--- | :--- |
-| **Arc** | [**0.28 MB***](#faq-vsix-size) |
-| Cline | 9.58 MB |
+| **Arc** | [**0.27 MB***](#faq-vsix-size) |
+| Cline | 14.39 MB |
 | Roo Code | 30.84 MB |
 | Continue | 114.16 MB |
-| Claude Code | 124.41 MB |
-| Kilo Code | 133.14 MB |
-| Codex | 370.05 MB |
+| Kilo Code | 140.85 MB |
+| Claude Code | 175.81 MB |
+| Codex | 472.85 MB |
 
 Here are the sizes visualized:
 
-<p align="center"><img src="https://raw.githubusercontent.com/KHROTU/arc/main/assets/size-graph.webp" alt="VSIX size comparison"/></p>
+<p align="center"><img src="https://raw.githubusercontent.com/khrotu/arc/main/assets/size-graph.webp" alt="VSIX size comparison"/></p>
 
 By optimizing our dependency tree and focusing on native VS Code APIs, Arc stays fast and portable.
 
@@ -43,9 +40,9 @@ By optimizing our dependency tree and focusing on native VS Code APIs, Arc stays
 ### Specialties
 
 - **One-click migration** from the tools you already use. Arc can automatically import chat histories, keys, MCP servers, skills, modes, rules, prompts, and memories (where available) from Cline, Continue, Kilo Code, OpenCode, Roo Code, and ZCode.
-- **Tiered model registry** (free/light/default/heavy). Start a task with a default model, and Arc intelligently starts subagents using free models for simple tasks, or hand off the entire chat to a heavy model for difficult ones.
+- **Tiered model registry** (low/medium/high/max, capability only). Start a task on any model, and Arc can spawn subagents one tier lower for simple tasks or hand off the chat to a higher tier for difficult ones; handoff and subagent calls also accept price caps so the agent can weigh capability against cost.
 - **Auto mode (Beta)** automatically routes prompts to the cheapest model that can handle the task. Relying on an in-house fine-tuned model trained on nearly 78,000 prompts, Auto mode makes sub-millisecond on-device decisions at 0.883 AUC based on internal testing.
-- **Provider-agnostic** model aliases. One model alias can point to multiple providers, including 320 built-ins and custom providers, with multiple API keys per provider. Arc handles automatic failover, weighted load balancing, key rotation, and transparent switching on stall/error.
+- **Provider-agnostic** model aliases. One model alias can point to multiple providers, including 453 built-ins and custom providers, with multiple API keys per provider. Arc handles automatic failover, weighted load balancing, key rotation, and transparent switching on stall/error.
 
 ### Tools
 
@@ -153,7 +150,7 @@ By optimizing our dependency tree and focusing on native VS Code APIs, Arc stays
 <summary><strong>Orchestration</strong></summary>
 <br>
 
-- **Subagent tier delegation.** Subagents spawn one tier below the parent by default so cheap models handle basic work, but can be chosen differently if needed by Arc. Handoffs run in both directions and across all four tiers, bounded by cost ceilings, an escalation limit, and ping-pong protection, and the agent preserves the to-do plan across them so the new model picks up where the last left off.
+- **Subagent tier delegation.** Subagents spawn one tier below the parent by default so lighter models handle basic work, but tier and price caps can be chosen per task. Handoffs run in both directions and across all four tiers, bounded by cost ceilings, an escalation limit, and ping-pong protection, and the agent preserves the to-do plan across them so the new model picks up where the last left off.
 - **Custom modes.** Create and edit mode definitions, update the default modes, and configure model binding from the settings panel, without touching config files.
 
 </details>
@@ -163,7 +160,7 @@ By optimizing our dependency tree and focusing on native VS Code APIs, Arc stays
 - **TUI/CLI/Remote access?** We believe agents are tools, not replacements. Working with agents and being responsible for quality is the most accountable way to use them while staying in the same window as your code editor. (Using any of the three methods mentioned makes it harder to track what changed; alternatively, doing so requires you to constantly switch between apps, which defeats the purpose of boosting productivity.)
 - **Slash commands/@-commands?** You're using a GUI. Use the buttons. If you prefer terminal-style inputs, go try OpenCode; it's really cool.
 - **Cloud model routing?** We broke.
-- **Autocomplete?** Inline LLM suggestions tend to be sluggish and (usually) mediocre. You’ll get faster and better results by writing the code yourself or by using and reviewing the work of agents.
+- **Autocomplete?** Inline LLM suggestions tend to be sluggish and (usually) mediocre. You'll get faster and better results by writing the code yourself or by using and reviewing the work of agents.
 - **Semantic search?** We're at a point where LLMs are capable of understanding your codebase faster and more accurate than using semantic searches. Arc's Symbol Context system also speeds things up dramatically.
 
 ## FAQs
@@ -182,15 +179,6 @@ The sizes in the Efficiency section refer to the VSIX size of the extensions, wh
 <br>
 
 To some extent. Arc doesn't use proprietary VS Code APIs or platform-specific binaries, so it should work with VS Code forks like VSCodium and Cursor just fine. However, due to VS Code's safety restrictions, Arc may not work in Remote SSH, WSL, or Dev Containers. If you wish to use Arc in these environments, install Arc on the remote when VS Code offers "Install in SSH: ...".
-
-</details>
-
-<a id="faq-mimo-pro"></a>
-<details>
-<summary><strong>How does the free MiMo-V2.6-Pro access work? Is my code being trained on?</strong></summary>
-<br>
-
-To make sure the limited free resources are available to everyone, we don't disclose our upstream provider, but they promise no data training and zero data retention. However, as free resources are limited, we recommend not relying on the internal provider for long workflows.
 
 </details>
 

@@ -1,4 +1,4 @@
-import type { ChatMessage, ModelDescriptor } from "../protocol/protocol.js";
+import type { ChatMessage, ModelDescriptor, ModelTier } from "../protocol/protocol.js";
 import { ModelRegistry } from "../routing/registry.js";
 import { pickProvider } from "../routing/router.js";
 import { transportFor } from "../providers/transport.js";
@@ -9,6 +9,23 @@ export interface OneShotOptions {
 export interface OneShotResult {
   text: string;
   error?: string;
+}
+export function collectTierModels(
+  registry: ModelRegistry,
+  tiers: readonly ModelTier[],
+): ModelDescriptor[] {
+  const out: ModelDescriptor[] = [];
+  const seen = new Set<string>();
+  for (const tier of tiers) {
+    for (const m of registry.list()) {
+      if (m.tier !== tier || seen.has(m.id)) continue;
+      if (pickProvider(registry, m)) {
+        seen.add(m.id);
+        out.push(m);
+      }
+    }
+  }
+  return out;
 }
 export async function streamTextOnce(registry: ModelRegistry, model: ModelDescriptor, messages: ChatMessage[], opts: OneShotOptions = {}): Promise<OneShotResult> {
   const decision = pickProvider(registry, model);

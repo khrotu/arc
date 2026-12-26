@@ -1,18 +1,24 @@
 import type { ChildProcess } from "node:child_process";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
-import { FileEditor } from "../edit/editor.js";
+import { FileEditor, MAX_BATCH_EDITS, MAX_BATCH_FILES } from "../edit/editor.js";
 import { getWorkspaceArcDir } from "../arc-dir.js";
 import { runPreWriteHooks, runPostEditHooks } from "../hooks/hooks.js";
 import { minimalEnvironment, PROCESS_OUTPUT_LIMIT, proxyEnvironment, runShellCommand, shellCommand, spawnBounded, terminateProcessTree } from "../util/process.js";
 import { readBodyLimited, safeFetch } from "../security/network.js";
 import { makeProxyDispatcher } from "../util/proxy.js";
 import { parseNotebook, serializeNotebook, listCells, readCell, editCellSource, addCell, deleteCell, type NotebookDocument } from "../notebook/notebook.js";
+import { MAX_IMAGE_BYTES, MAX_PDF_BYTES, MAX_PDF_TEXT_CHARS, extractPdfTextAsync } from "../util/pdf.js";
+import { withTimeout } from "../util/timeout.js";
+import { describeAndDrop } from "../util/images.js";
+import { registerPurgeHook } from "../util/purge.js";
 import { normalizeWebSearchBackend, searchWithApiBackend, WEB_SEARCH_BACKEND_LABELS } from "../websearch/websearch.js";
 import type { SandboxProfile } from "../sandbox/sandbox.js";
 import type { DiffHunk } from "../protocol/process.js";
 import { loadArcIgnore } from "../util/arcignore.js";
 import { globToRegExpSource } from "../util/glob.js";
+import { settled } from "../util/error.js";
+import { MODEL_TIERS, parseModelTier } from "../protocol/protocol.js";
 function toRel(root: string, p: string): string {
   const rel = path.relative(root, path.resolve(root, p)).replace(/\\/g, "/");
   return rel.startsWith("..") ? p.replace(/\\/g, "/") : rel;
@@ -32,7 +38,7 @@ function stripAnsi(s: string): string {
 type BrowserAdapter = import("../browser/browser.js").BrowserAdapter;
 type BrowserSource = BrowserAdapter | (() => Promise<BrowserAdapter>);
 async function resolveBrowser(src: BrowserSource | undefined): Promise<BrowserAdapter | undefined> {
-  if (!src) return undefined;
+  if (!src) return;
   return typeof src === "function" ? await src() : src;
 }
 function withBrowser(ctx: ToolContext, call: (b: BrowserAdapter) => Promise<ToolResult> | ToolResult): Promise<ToolResult> {
@@ -107,6 +113,68 @@ async function streamDiffHunks(
     await new Promise((r) => setTimeout(r, 40));
   }
 }
+type EditDiffChunk = { added?: boolean; removed?: boolean; value: string; oldStart?: number; newStart?: number; count?: number };
+function toDiffHunks(diff: EditDiffChunk[]): import("../protocol/process.js").DiffHunk[] {
+  return diff.map((c) => ({ added: c.added ?? false, removed: c.removed ?? false, value: c.value, ...(c.oldStart !== undefined ? { oldStart: c.oldStart } : {}), ...(c.newStart !== undefined ? { newStart: c.newStart } : {}), ...(typeof c.count === "number" ? { count: c.count } : {}) }));
+}
+async function finishFileEdit(
+  r: { ok: boolean; diff: EditDiffChunk[] },
+  filePath: string,
+  runAfterArg: unknown,
+  ctx: ToolContext,
+  okMessage: string,
+  failMessage: string,
+): Promise<ToolResult> {
+  const ra = r.ok ? await runAfterCmd(runAfterArg ? String(runAfterArg) : undefined, ctx.workspacePath, ctx) : undefined;
+  const hunks = r.ok ? toDiffHunks(r.diff) : [];
+  if (r.ok) {
+    runPostEditHooks(filePath, ctx.root, ctx.sandboxProfile).catch(() => {});
+    if (hunks.length && ctx.onDiff) await streamDiffHunks(hunks, filePath, ctx.onDiff);
+  }
+  return { ok: r.ok, output: r.ok ? okMessage : failMessage, touchedFiles: r.ok ? [filePath] : [], diffHunks: hunks, filePath, runAfter: ra };
+}
+async function finishFileEdits(
+  perFile: { file: string; matches: number; strategies: string[]; diff: EditDiffChunk[] }[],
+  runAfterArg: unknown,
+  ctx: ToolContext,
+  totalEdits?: number,
+): Promise<ToolResult> {
+  const ra = await runAfterCmd(runAfterArg ? String(runAfterArg) : undefined, ctx.workspacePath, ctx);
+  const hunks: import("../protocol/process.js").DiffHunk[] = [];
+  for (const f of perFile) {
+    const h = toDiffHunks(f.diff);
+    hunks.push(...h);
+  }
+  const distinct = perFile.map((f) => f.file);
+  const totalMatches = perFile.reduce((n, f) => n + f.matches, 0);
+  const editCount = totalEdits ?? perFile.reduce((n, f) => n + Math.max(1, f.strategies.length), 0);
+  if (distinct.length === 1) {
+    const filePath = distinct[0];
+    runPostEditHooks(filePath, ctx.root, ctx.sandboxProfile).catch(() => {});
+    if (hunks.length && ctx.onDiff) await streamDiffHunks(hunks, filePath, ctx.onDiff);
+    const uniq = [...new Set(perFile[0].strategies)];
+    const detail = `${uniq.join("+") || "exact"}, ${totalMatches} match${totalMatches === 1 ? "" : "es"}`;
+    return {
+      ok: true,
+      output: `Edited ${filePath} (${detail} across ${editCount} edit${editCount === 1 ? "" : "s"})`,
+      touchedFiles: distinct,
+      diffHunks: hunks,
+      filePath,
+      runAfter: ra,
+    };
+  }
+  for (const f of perFile) {
+    runPostEditHooks(f.file, ctx.root, ctx.sandboxProfile).catch(() => {});
+  }
+  const lines = perFile.map((f) => `- ${f.file} (${f.matches} match${f.matches === 1 ? "" : "es"}${f.strategies.length ? `, ${[...new Set(f.strategies)].join("+")}` : ""})`);
+  return {
+    ok: true,
+    output: `Edited ${distinct.length} files (${editCount} edits, ${totalMatches} matches):\n${lines.join("\n")}`,
+    touchedFiles: distinct,
+    diffHunks: hunks,
+    runAfter: ra,
+  };
+}
 function adoptBackgroundProcess(proc: ChildProcess, command: string, stdout: string, stderr: string, onChunk?: (stream: "stdout" | "stderr", text: string) => void): string {
   const bg: BgProcess = { proc, command, stdout: stripAnsi(stdout).slice(-PROCESS_OUTPUT_LIMIT), stderr: stripAnsi(stderr).slice(-PROCESS_OUTPUT_LIMIT), exited: false, exitCode: undefined };
   const id = String(bgIds++);
@@ -160,7 +228,7 @@ function normalizeHook(args: Record<string, unknown>, base?: Record<string, unkn
   const event = String(args.event ?? base?.event ?? "").trim();
   if (!HOOK_EVENTS.includes(event)) return { error: `Unknown event '${event}'. Valid: ${HOOK_EVENTS.join(", ")}` };
   const command = String(args.command ?? base?.command ?? "").trim();
-  if (!command) return { error: "command is required." };
+  if (!command) return { error: "command is required" };
   const hook: Record<string, unknown> = { event, command };
   const commandWindows = String(args.command_windows ?? base?.command_windows ?? "").trim();
   if (commandWindows) hook.command_windows = commandWindows;
@@ -172,14 +240,15 @@ function normalizeHook(args: Record<string, unknown>, base?: Record<string, unkn
   if (tool) matchers.tool = tool;
   if (mode) matchers.mode = mode;
   if (tier) {
-    if (!["heavy", "default", "light", "free"].includes(tier)) return { error: "tier must be one of: heavy, default, light, free." };
-    matchers.modelTier = tier;
+    const parsedTier = parseModelTier(tier);
+    if (!parsedTier) return { error: `tier must be one of: ${MODEL_TIERS.join(", ")}` };
+    matchers.modelTier = parsedTier;
   }
   if (Object.keys(matchers).length) hook.matchers = matchers;
   const timeout = args.timeout ?? base?.timeout_sec;
   if (timeout !== undefined && timeout !== "") {
     const n = Number(timeout);
-    if (!Number.isFinite(n) || n <= 0) return { error: "timeout must be a positive number of seconds." };
+    if (!Number.isFinite(n) || n <= 0) return { error: "timeout must be a positive number of seconds" };
     hook.timeout_sec = n;
   }
   return { hook };
@@ -201,8 +270,11 @@ export function parseTimeoutSec(raw: unknown): number {
 function hailMary(ctx: ToolContext): boolean {
   return ctx.sessionApprovals?.autoApproveMode === "all";
 }
+function joinedOutput(stdout: string, stderr?: string): string {
+  return stripAnsi(stdout) + (stderr ? `\n[stderr]\n${stripAnsi(stderr)}` : "");
+}
 async function runAfterCmd(cmd: string | undefined, cwd: string, ctx: ToolContext): Promise<{ command: string; output: string } | undefined> {
-  if (!cmd) return undefined;
+  if (!cmd) return;
   const approved = hailMary(ctx) ? true : await ctx.requestApproval?.(`Run post-write command?\n\n${cmd}`, { command: cmd });
   if (!approved) return { command: cmd, output: "[runAfter denied by user]" };
   const proxyEnv = proxyEnvironment(ctx.proxyShell || ctx.proxyUrl);
@@ -214,7 +286,7 @@ async function runAfterCmd(cmd: string | undefined, cwd: string, ctx: ToolContex
     sandboxProfile: ctx.sandboxProfile,
     workspaceRoot: ctx.workspacePath,
   });
-  const output = (stripAnsi(result.stdout) + (result.stderr ? `\n[stderr]\n${stripAnsi(result.stderr)}` : "")).slice(0, 2000) || "(no output)";
+  const output = joinedOutput(result.stdout, result.stderr).slice(0, 2000) || "(no output)";
   return { command: cmd, output: result.ok ? output : `[runAfter failed] ${output}` };
 }
 async function enforcePreWrite(filePath: string, content: string, ctx: ToolContext): Promise<void> {
@@ -224,6 +296,8 @@ async function enforcePreWrite(filePath: string, content: string, ctx: ToolConte
   if (!approved) throw new Error(scan.errors.join("\n"));
 }
 import type { ApprovalsConfig, SessionApprovals, ApproveShellMeta } from "../approvals/index.js";
+import type { TodoState } from "../todo/state.js";
+import { normalizeTodoState as canonicalTodoState } from "../todo/state.js";
 import type { SkillRegistry } from "../skills/index.js";
 import type { FileContextTracker } from "../context/context.js";
 export interface ToolContext {
@@ -263,7 +337,7 @@ export interface ToolResult {
   ok: boolean;
   output: string;
   touchedFiles?: string[];
-  todoState?: { items: { id: string; text: string; state: "pending" | "in_progress" | "done" }[] };
+  todoState?: { items: { id: string; text: string; state: TodoState }[] };
   clarification?: { id: string; answer: string };
   diffHunks?: DiffHunk[];
   filePath?: string;
@@ -271,8 +345,8 @@ export interface ToolResult {
   images?: { type: string; image_url: { url: string } }[];
 }
 export type ToolFn = (args: Record<string, unknown>, ctx: ToolContext) => Promise<ToolResult>;
-function normalizeTodoState(raw: unknown): "pending" | "in_progress" | "done" {
-  return raw === "in_progress" || raw === "done" ? raw : "pending";
+function normalizeTodoState(raw: unknown): TodoState {
+  return canonicalTodoState(raw);
 }
 export function checkWriteGlob(filePath: string, glob: string, root?: string): { allowed: boolean } {
   try {
@@ -345,27 +419,51 @@ export const tools: Record<string, { description?: string; fn: ToolFn }> = {
       const ed = new FileEditor(ctx.root, !!ctx.allowExternalPath);
       const filePath = String(args.path);
       const ext = filePath.split(".").pop()?.toLowerCase() ?? "";
+      if (ext === "pdf") {
+        try {
+          const full = ed.resolve(filePath);
+          const stat = await fs.stat(full).catch(() => undefined);
+          if (stat && stat.size > MAX_PDF_BYTES) {
+            return { ok: false, output: `Refused: PDF '${filePath}' is ${(stat.size / 1048576).toFixed(1)}MB (>${(MAX_PDF_BYTES / 1048576).toFixed(0)}MB). Text extraction is capped to avoid OOM.` };
+          }
+          const buf = await fs.readFile(full);
+          if (buf.length > MAX_PDF_BYTES) {
+            return { ok: false, output: `Refused: PDF '${filePath}' is ${(buf.length / 1048576).toFixed(1)}MB (>${(MAX_PDF_BYTES / 1048576).toFixed(0)}MB).` };
+          }
+          const { text, pages, truncated } = await extractPdfTextAsync(buf, MAX_PDF_TEXT_CHARS);
+          const base = filePath.split(/[/\\]/).pop();
+          if (!text.trim()) {
+            return { ok: true, output: `Read PDF: ${base} (${(buf.length / 1024).toFixed(1)}KB${pages ? `, ~${pages} pages` : ""})\n[No extractable text found, likely scanned images. Describe what you need and use a narrower source.]`, filePath, touchedFiles: [filePath] };
+          }
+          const suffix = truncated ? `\n...(PDF text truncated to ${MAX_PDF_TEXT_CHARS} chars)` : "";
+          return { ok: true, output: `Read PDF: ${base} (${(buf.length / 1024).toFixed(1)}KB${pages ? `, ~${pages} pages` : ""})\n${text}${suffix}`, filePath, touchedFiles: [filePath] };
+        } catch (e) {
+          return { ok: false, output: `Failed to read PDF: ${(e as Error).message}` };
+        }
+      }
       if (IMAGE_EXTS.has(ext)) {
         try {
           const full = ed.resolve(filePath);
           const stat = await fs.stat(full).catch(() => undefined);
-          if (stat && stat.size > 8 * 1024 * 1024) {
-            return { ok: false, output: `Refused: image '${filePath}' is ${(stat.size / 1048576).toFixed(1)}MB (>8MB).` };
+          if (stat && stat.size > MAX_IMAGE_BYTES) {
+            return { ok: false, output: `Refused: image '${filePath}' is ${(stat.size / 1048576).toFixed(1)}MB (>${(MAX_IMAGE_BYTES / 1048576).toFixed(0)}MB).` };
           }
           const buf = await fs.readFile(full);
+          if (buf.length > MAX_IMAGE_BYTES) {
+            return { ok: false, output: `Refused: image '${filePath}' is ${(buf.length / 1048576).toFixed(1)}MB (>${(MAX_IMAGE_BYTES / 1048576).toFixed(0)}MB).` };
+          }
           const base64 = buf.toString("base64");
           const mime = IMAGE_MIME[ext] ?? "image/png";
           const dataUrl = `data:${mime};base64,${base64}`;
           const sizeLabel = buf.length < 1024 ? `${buf.length}B` : `${(buf.length / 1024).toFixed(1)}KB`;
-          if (ctx.describeImage) {
-            const description = await ctx.describeImage(dataUrl).catch(() => undefined);
-            if (description) {
-              return { ok: true, output: `Read image: ${filePath.split(/[/\\]/).pop()} (${mime}, ${sizeLabel})\n${description}`, filePath, touchedFiles: [filePath] };
-            }
+          const base = filePath.split(/[/\\]/).pop();
+          const described = await describeAndDrop(dataUrl, ctx.describeImage, `Read image: ${base} (${mime}, ${sizeLabel})`);
+          if (!described.keepDataUrl) {
+            return { ok: true, output: `Read image: ${base} (${mime}, ${sizeLabel})\n${described.description}`, filePath, touchedFiles: [filePath] };
           }
           return {
             ok: true,
-            output: `Read image: ${filePath.split(/[/\\]/).pop()} (${mime}, ${sizeLabel})`,
+            output: `Read image: ${base} (${mime}, ${sizeLabel})`,
             filePath,
             touchedFiles: [filePath],
             images: [{ type: "image_url", image_url: { url: dataUrl } }],
@@ -382,7 +480,62 @@ export const tools: Record<string, { description?: string; fn: ToolFn }> = {
   },
   "file.edit": {
     fn: async (args, ctx) => {
-      if (typeof args.path !== "string") return { ok: false, output: "file.edit requires a string `path` argument." };
+      if (args.edits !== undefined) {
+        if (args.path !== undefined || args.search !== undefined || args.replace !== undefined || args.replaceAll !== undefined) {
+          return { ok: false, output: "file.edit: pass either `edits` for batch mode or `path`+`search`+`replace` for single mode, not both." };
+        }
+        if (!Array.isArray(args.edits)) {
+          return { ok: false, output: "file.edit requires `edits` to be an array of {file, search, replace}." };
+        }
+        if (args.edits.length === 0) {
+          return { ok: false, output: "file.edit requires a non-empty `edits` array." };
+        }
+        if (args.edits.length > MAX_BATCH_EDITS) {
+          return { ok: false, output: `file.edit supports at most ${MAX_BATCH_EDITS} edits per call (got ${args.edits.length}). Split into multiple calls.` };
+        }
+        const normalized: { file: string; search: string; replace: string; replaceAll?: boolean }[] = [];
+        for (let i = 0; i < args.edits.length; i++) {
+          const e = args.edits[i] as Record<string, unknown>;
+          if (!e || typeof e !== "object") {
+            return { ok: false, output: `file.edit: edits[${i}] must be an object.` };
+          }
+          if (typeof e.file !== "string" || !e.file) {
+            return { ok: false, output: `file.edit: edits[${i}].file must be a non-empty string.` };
+          }
+          if (typeof e.search !== "string") {
+            return { ok: false, output: `file.edit: edits[${i}] (${String(e.file)}) requires a string 'search'.` };
+          }
+          if (typeof e.replace !== "string") {
+            return { ok: false, output: `file.edit: edits[${i}] (${String(e.file)}) requires a string 'replace'.` };
+          }
+          if (await isArcIgnored(ctx.root, String(e.file))) {
+            return { ok: false, output: `Refused: '${String(e.file)}' is ignored by .arcignore (edits[${i}]).` };
+          }
+          normalized.push({ file: String(e.file), search: String(e.search), replace: String(e.replace), ...(e.replaceAll ? { replaceAll: true } : {}) });
+        }
+        const distinct = [...new Set(normalized.map((e) => e.file))];
+        if (distinct.length > MAX_BATCH_FILES) {
+          return { ok: false, output: `file.edit supports at most ${MAX_BATCH_FILES} files per call (got ${distinct.length}). Split into multiple calls.` };
+        }
+        const ed = new FileEditor(ctx.root, !!ctx.allowExternalPath);
+        let r: Awaited<ReturnType<FileEditor["applyBatch"]>>;
+        try {
+          r = await ed.applyBatch(normalized, {
+            validate: async (file, content) => {
+              await enforcePreWrite(file, content, ctx);
+            },
+          });
+        } catch (e) {
+          return { ok: false, output: `Error: ${(e as Error)?.message ?? String(e)}` };
+        }
+        if (!r.ok) {
+          const at = r.failedIndex !== undefined ? `edits[${r.failedIndex}] ` : "";
+          const where = r.failedFile ? ` (${r.failedFile})` : "";
+          return { ok: false, output: `Error in ${at}${where}: ${r.error}`.trim() };
+        }
+        return finishFileEdits(r.perFile, args.runAfter, ctx, normalized.length);
+      }
+      if (typeof args.path !== "string") return { ok: false, output: "file.edit requires a string `path` argument (or an `edits` array for batch mode)." };
       if (await isArcIgnored(ctx.root, String(args.path))) {
         return { ok: false, output: `Refused: '${args.path}' is ignored by .arcignore.` };
       }
@@ -399,22 +552,8 @@ export const tools: Record<string, { description?: string; fn: ToolFn }> = {
           await enforcePreWrite(filePath, content, ctx);
         },
       });
-      const ra = r.ok ? await runAfterCmd(args.runAfter ? String(args.runAfter) : undefined, ctx.workspacePath, ctx) : undefined;
-      if (r.ok) {
-        runPostEditHooks(filePath, ctx.root, ctx.sandboxProfile).catch(() => {});
-      }
-      const hunks = r.ok ? r.diff.map((c) => ({ added: c.added ?? false, removed: c.removed ?? false, value: c.value, ...(c.oldStart !== undefined ? { oldStart: c.oldStart } : {}), ...(c.newStart !== undefined ? { newStart: c.newStart } : {}), ...(typeof c.count === "number" ? { count: c.count } : {}) })) : [];
-      if (r.ok && hunks.length && ctx.onDiff) {
-        await streamDiffHunks(hunks, filePath, ctx.onDiff);
-      }
-      return {
-        ok: r.ok,
-        output: r.ok ? `Edited ${filePath} (${r.strategy}, ${r.matches} match${r.matches === 1 ? "" : "es"})` : `Error: ${r.error}`,
-        touchedFiles: r.ok ? [filePath] : [],
-        diffHunks: hunks,
-        filePath: filePath,
-        runAfter: ra,
-      };
+      return finishFileEdit(r, filePath, args.runAfter, ctx,
+        `Edited ${filePath} (${r.strategy}, ${r.matches} match${r.matches === 1 ? "" : "es"})`, `Error: ${r.error}`);
     },
   },
   "file.write": {
@@ -432,22 +571,7 @@ export const tools: Record<string, { description?: string; fn: ToolFn }> = {
           await enforcePreWrite(filePath, next, ctx);
         },
       });
-      const ra = r.ok ? await runAfterCmd(args.runAfter ? String(args.runAfter) : undefined, ctx.workspacePath, ctx) : undefined;
-      if (r.ok) {
-        runPostEditHooks(filePath, ctx.root, ctx.sandboxProfile).catch(() => {});
-      }
-      const hunks = r.ok ? r.diff.map((c) => ({ added: c.added ?? false, removed: c.removed ?? false, value: c.value, ...(c.oldStart !== undefined ? { oldStart: c.oldStart } : {}), ...(c.newStart !== undefined ? { newStart: c.newStart } : {}), ...(typeof c.count === "number" ? { count: c.count } : {}) })) : [];
-      if (r.ok && hunks.length && ctx.onDiff) {
-        await streamDiffHunks(hunks, filePath, ctx.onDiff);
-      }
-      return {
-        ok: r.ok,
-        output: r.ok ? `Wrote ${filePath}` : `Error: ${r.error ?? "write failed"}`,
-        touchedFiles: r.ok ? [filePath] : [],
-        diffHunks: hunks,
-        filePath: filePath,
-        runAfter: ra,
-      };
+      return finishFileEdit(r, filePath, args.runAfter, ctx, `Wrote ${filePath}`, `Error: ${r.error ?? "write failed"}`);
     },
   },
   "file.grep": {
@@ -504,7 +628,7 @@ export const tools: Record<string, { description?: string; fn: ToolFn }> = {
             sandboxProfile: ctx.sandboxProfile,
             workspaceRoot: ctx.workspacePath,
           });
-          lastOutput = (stripAnsi(result.stdout) + (result.stderr ? `\n[stderr]\n${stripAnsi(result.stderr)}` : "")).trim().slice(-2000);
+          lastOutput = joinedOutput(result.stdout, result.stderr).trim().slice(-2000);
           if (result.ok) {
             return { ok: true, output: `Command succeeded on attempt ${attempts}.\n${lastOutput || "(no output)"}` };
           }
@@ -540,12 +664,11 @@ export const tools: Record<string, { description?: string; fn: ToolFn }> = {
       });
       if (spawned && adoptedId === undefined) activeProcesses.delete(spawned);
       if (adoptedId !== undefined) {
-        const output = stripAnsi(result.stdout)
-          + (result.stderr ? `\n[stderr]\n${stripAnsi(result.stderr)}` : "")
+        const output = joinedOutput(result.stdout, result.stderr)
           + `\n[timed out after ${timeoutSec}s] Still running in the background (id: ${adoptedId}). Partial output above; do not restart the command. Poll with shell.check (id: ${adoptedId}), send stdin with shell.write, or wait for exit with shell.check (id: ${adoptedId}, waitForExit: true).`;
         return { ok: false, output };
       }
-      const output = stripAnsi(result.stdout) + (result.stderr ? `\n[stderr]\n${stripAnsi(result.stderr)}` : "") + (result.truncated ? "\n[output limit exceeded]" : "");
+      const output = joinedOutput(result.stdout, result.stderr) + (result.truncated ? "\n[output limit exceeded]" : "");
       return { ok: result.ok, output };
     },
   },
@@ -1022,7 +1145,8 @@ export const tools: Record<string, { description?: string; fn: ToolFn }> = {
       if (!ctx.executeNotebookCell) return { ok: false, output: "Notebook execution is not available in this environment." };
       const filePath = String(args.path);
       const cellIndex = Number(args.cellIndex);
-      const r = await ctx.executeNotebookCell(filePath, cellIndex);
+      const r = await withTimeout(ctx.executeNotebookCell(filePath, cellIndex), NOTEBOOK_EXEC_TIMEOUT_MS);
+      if (!r) return { ok: false, output: `Notebook cell execution timed out after ${NOTEBOOK_EXEC_TIMEOUT_MS / 1000}s.` };
       return { ok: r.ok, output: r.output, touchedFiles: r.ok ? [filePath] : [], filePath };
     },
   },
@@ -1052,7 +1176,9 @@ export const tools: Record<string, { description?: string; fn: ToolFn }> = {
   },
 };
 const retrieveBudgets = new Map<string, { count: number; bytes: number; since: number }>();
+registerPurgeHook(() => retrieveBudgets.clear());
 const MAX_WAIT_MS = 6 * 60 * 60 * 1000;
+const NOTEBOOK_EXEC_TIMEOUT_MS = 5 * 60 * 1000;
 function sleepAbortable(ms: number, signal?: AbortSignal): Promise<"timeout" | "abort"> {
   return new Promise((resolve) => {
     if (signal?.aborted) { resolve("abort"); return; }
@@ -1105,7 +1231,7 @@ async function fetchSearchSource(url: string, init: RequestInit, proxyDispatcher
       if (res.ok) return res;
       if (res.status === 429 || (res.status >= 500 && res.status < 600)) {
         retryAfter = res.headers?.get?.("retry-after") ?? null;
-        await res.body?.cancel().catch(() => undefined);
+        await settled(res.body?.cancel());
         lastErr = new Error(`HTTP ${res.status}`);
         continue;
       }
@@ -1259,11 +1385,11 @@ export function parseHtmlResults(html: string, max: number): SearchResult[] {
 }
 function extractYahooTarget(href: string): string | undefined {
   const m = /\/RU=([^/]+)\//.exec(href);
-  if (!m) return undefined;
+  if (!m) return;
   try {
     return decodeURIComponent(m[1]);
   } catch {
-    return undefined;
+    return;
   }
 }
 export function parseYahooResults(html: string, max: number): SearchResult[] {

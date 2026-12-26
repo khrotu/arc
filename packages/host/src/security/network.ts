@@ -3,6 +3,7 @@ import * as net from "node:net";
 import { request as httpRequest } from "node:http";
 import { request as httpsRequest } from "node:https";
 import { Readable } from "node:stream";
+import { settled } from "../util/error.js";
 const MAX_REDIRECTS = 5;
 export const MAX_HTTP_BODY_BYTES = 1024 * 1024;
 function privateIpv4(address: string): boolean {
@@ -15,27 +16,27 @@ function privateIpv4(address: string): boolean {
 }
 function expandIpv6(value: string): number[] | undefined {
   const parts = value.split("::");
-  if (parts.length > 2) return undefined;
+  if (parts.length > 2) return;
   const parseSide = (side: string): number[] | undefined => {
     if (!side) return [];
     const out: number[] = [];
     for (const h of side.split(":")) {
       if (/^\d+\.\d+\.\d+\.\d+$/.test(h)) {
         const bytes = h.split(".").map(Number);
-        if (bytes.some((b) => !Number.isInteger(b) || b < 0 || b > 255)) return undefined;
+        if (bytes.some((b) => !Number.isInteger(b) || b < 0 || b > 255)) return;
         out.push((bytes[0] << 8) | bytes[1], (bytes[2] << 8) | bytes[3]);
       } else if (/^[0-9a-fA-F]{1,4}$/.test(h)) {
         out.push(parseInt(h, 16));
       } else {
-        return undefined;
+        return;
       }
     }
     return out;
   };
   const head = parseSide(parts[0]);
   const tail = parseSide(parts[1] ?? "");
-  if (!head || !tail || head.length + tail.length > 8) return undefined;
-  if (parts.length === 1 && head.length !== 8) return undefined;
+  if (!head || !tail || head.length + tail.length > 8) return;
+  if (parts.length === 1 && head.length !== 8) return;
   const zeros = new Array(8 - head.length - tail.length).fill(0);
   return [...head, ...zeros, ...tail];
 }
@@ -67,18 +68,18 @@ export interface UrlPolicy {
 }
 export function normalizeProviderBaseUrl(raw: string): string {
   const trimmed = (raw ?? "").trim();
-  if (!trimmed) throw new Error("Provider base URL is empty.");
-  if (/[\s<>\"'\\]/.test(trimmed)) throw new Error("Provider base URL contains invalid characters.");
+  if (!trimmed) throw new Error("Provider base URL is empty");
+  if (/[\s<>\"'\\]/.test(trimmed)) throw new Error("Provider base URL contains invalid characters");
   const withScheme = /:\/\//.test(trimmed) ? trimmed : `https://${trimmed}`;
   let url: URL;
   try {
     url = new URL(withScheme);
   } catch {
-    throw new Error("Provider base URL is not a valid URL.");
+    throw new Error("Provider base URL is not a valid URL");
   }
-  if (url.protocol !== "https:" && url.protocol !== "http:") throw new Error(`Provider URL scheme '${url.protocol}' is not allowed.`);
-  if (url.username || url.password) throw new Error("Provider URL userinfo is not allowed.");
-  if (!url.hostname) throw new Error("Provider base URL is missing a hostname.");
+  if (url.protocol !== "https:" && url.protocol !== "http:") throw new Error(`Provider URL scheme '${url.protocol}' is not allowed`);
+  if (url.username || url.password) throw new Error("Provider URL userinfo is not allowed");
+  if (!url.hostname) throw new Error("Provider base URL is missing a hostname");
   return withScheme.replace(/\/+$/, "");
 }
 export async function assertSafeUrl(raw: string | URL, policy: UrlPolicy = {}): Promise<URL> {
@@ -87,15 +88,15 @@ export async function assertSafeUrl(raw: string | URL, policy: UrlPolicy = {}): 
   return url;
 }
 async function resolveAndCheck(url: URL, policy: UrlPolicy): Promise<string[]> {
-  if (url.username || url.password) throw new Error("URL userinfo is not allowed.");
-  if (url.protocol !== "https:" && url.protocol !== "http:") throw new Error(`URL scheme '${url.protocol}' is not allowed.`);
+  if (url.username || url.password) throw new Error("URL userinfo is not allowed");
+  if (url.protocol !== "https:" && url.protocol !== "http:") throw new Error(`URL scheme '${url.protocol}' is not allowed`);
   if (policy.sameOrigin && url.origin !== new URL(policy.sameOrigin).origin) throw new Error(`Cross-origin endpoint is not allowed: ${url.origin}`);
   const hostname = url.hostname.replace(/^\[|\]$/g, "");
   const literal = net.isIP(hostname) ? [hostname] : (await dns.lookup(hostname, { all: true, verbatim: true })).map((entry) => entry.address);
   const hasPrivate = literal.some(isPrivateAddress);
   if (hasPrivate && !policy.allowPrivate) throw new Error(`Private or reserved network destination is blocked: ${url.hostname}`);
   if (url.protocol === "http:" && !(policy.allowHttpLoopback && literal.every((address) => address === "127.0.0.1" || address === "::1"))) {
-    throw new Error("Plain HTTP is allowed only for an explicitly permitted loopback service.");
+    throw new Error("Plain HTTP is allowed only for an explicitly permitted loopback service");
   }
   return literal;
 }
@@ -108,13 +109,13 @@ export async function safeFetch(raw: string | URL, init: RequestInit = {}, polic
       : await pinnedRequest(url, init, addresses);
     if (![301, 302, 303, 307, 308].includes(response.status)) return response;
     const location = response.headers.get("location");
-    await response.body?.cancel().catch(() => undefined);
-    if (!location) throw new Error("Redirect response is missing Location.");
-    if (redirects === MAX_REDIRECTS) throw new Error("Too many redirects.");
+    await settled(response.body?.cancel());
+    if (!location) throw new Error("Redirect response is missing Location");
+    if (redirects === MAX_REDIRECTS) throw new Error("Too many redirects");
     url = new URL(location, url);
     addresses = await resolveAndCheck(url, policy);
   }
-  throw new Error("Too many redirects.");
+  throw new Error("Too many redirects");
 }
 function pinnedLookup(addresses: string[]): (hostname: string, opts: { all?: boolean }, cb: (err: Error | null, address: string | { address: string; family: number }[], family?: number) => void) => void {
   let cursor = 0;
@@ -192,8 +193,8 @@ export async function readBodyLimited(response: Response, maxBytes = MAX_HTTP_BO
     if (done) break;
     bytes += value.byteLength;
     if (bytes > maxBytes) {
-      await reader.cancel().catch(() => undefined);
-      throw new Error(`HTTP response exceeded ${maxBytes} bytes.`);
+      await settled(reader.cancel());
+      throw new Error(`HTTP response exceeded ${maxBytes} bytes`);
     }
     text += decoder.decode(value, { stream: true });
   }

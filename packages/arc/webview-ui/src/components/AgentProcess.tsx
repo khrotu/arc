@@ -2,7 +2,7 @@ import { useState, useEffect, memo, useCallback, useMemo, useRef } from "react";
 import { Expand, FadeSlideIn, ScaleIn, RotateArrow } from "./anim";
 import {
   ChevronRight, Bot, ArrowRight, Check, Circle, CircleDot,
-  HelpCircle, CornerDownLeft, Sparkles, AlertTriangle, Terminal, ExternalLink, StopCircle, Maximize2,
+  HelpCircle, Sparkles, AlertTriangle, Terminal, ExternalLink, StopCircle, Maximize2,
 } from "./icons";
 import ModelIcon from "./ModelIcon";
 import type { ProcessStep as HostProcessStep, DiffHunk as HostDiffHunk, TodoItem as HostTodoItem } from "@arc/host/protocol";
@@ -164,8 +164,8 @@ const DiffView = memo(({ hunks, filePath, onOpenFile, onOpenFullscreenDiff }: { 
         {rendered.map((item) => {
           if (item.type === "skip") {
             const label = item.fromOld !== undefined && item.toOld !== undefined && item.fromOld !== item.toOld
-              ? `··· ${item.count} unchanged lines (${item.fromOld}–${item.toOld}) ···`
-              : `··· ${item.count} unchanged lines ···`;
+              ? `Show ${item.count} unchanged lines (${item.fromOld}-${item.toOld})`
+              : `Show ${item.count} unchanged lines`;
             return (
               <button key={item.key} className="arc-diff-skip" onClick={(e) => { e.stopPropagation(); toggleSkip(item.key); }} title="Click to expand unchanged lines">
                 {label}
@@ -178,8 +178,8 @@ const DiffView = memo(({ hunks, filePath, onOpenFile, onOpenFullscreenDiff }: { 
           return (
             <div key={r.key} className={cls}>
               <span className="arc-diff-sign">{sign}</span>
-              <span className="arc-diff-old">{r.oldNo !== undefined ? String(r.oldNo).padStart(3, " ") : "  ~"}</span>
-              <span className="arc-diff-new">{r.newNo !== undefined ? String(r.newNo).padStart(3, " ") : "  ~"}</span>
+              <span className="arc-diff-old">{r.oldNo !== undefined ? String(r.oldNo).padStart(3, " ") : "   "}</span>
+              <span className="arc-diff-new">{r.newNo !== undefined ? String(r.newNo).padStart(3, " ") : "   "}</span>
               <span className="arc-diff-text">{r.text}</span>
             </div>
           );
@@ -215,6 +215,8 @@ const TodoListBlock = memo(({ todos }: { todos: TodoItem[] }) => (
     {todos.map((todo) => {
       const active = todo.state === "in_progress";
       const done = todo.state === "done";
+      const failed = todo.state === "failed";
+      const blocked = todo.state === "blocked";
       return (
         <li key={todo.id} className={`arc-proc-todo arc-proc-todo-${todo.state}`}>
           <span className="arc-proc-todo-mark">
@@ -224,6 +226,10 @@ const TodoListBlock = memo(({ todos }: { todos: TodoItem[] }) => (
               </ScaleIn>
             ) : active ? (
               <CircleDot size={12} />
+            ) : failed ? (
+              <AlertTriangle size={12} />
+            ) : blocked ? (
+              <StopCircle size={12} />
             ) : (
               <Circle size={12} />
             )}
@@ -244,14 +250,10 @@ const ClarificationBlock = memo(({ question, options }: { question?: string; opt
     {options && options.length > 0 && (
       <div className="arc-proc-clar-options">
         {options.map((opt) => (
-          <button key={opt} className="arc-chip">{opt}</button>
+          <span key={opt} className="arc-chip arc-proc-clar-option">{opt}</span>
         ))}
       </div>
     )}
-    <div className="arc-proc-clar-input">
-      <input type="text" placeholder="Type an answer..." />
-      <button type="button" aria-label="Submit answer"><CornerDownLeft size={13} /></button>
-    </div>
   </div>
 ));
 ClarificationBlock.displayName = "ClarificationBlock";
@@ -271,6 +273,7 @@ const TOOL_PHRASES: Record<string, ToolPhrase> = {
   "shell.backgroundRun": ["Started", "background process"],
   "shell.check": ["Checked", "processes"],
   "shell.write": ["Managed", "processes"],
+  "shell.kill": ["Stopped", "processes"],
   "lsp": ["Checked", "diagnostics"],
   "todo.write": ["Updated", "plan"],
   "web.search": ["Searched", "the web"],
@@ -296,18 +299,22 @@ const TOOL_PHRASES: Record<string, ToolPhrase> = {
   "mode.switch": ["Switched", "modes"],
   "skill": ["Loaded", "skills"],
   "session.exportTrace": ["Exported", "trace"],
+  "hooks.list": ["Listed", "hooks"],
+  "hooks.create": ["Created", "hooks"],
+  "hooks.update": ["Updated", "hooks"],
+  "hooks.delete": ["Deleted", "hooks"],
 };
 const TOOL_PREFIX_PHRASES: [string, ToolPhrase][] = [
   ["browser.", ["Used", "the browser"]],
   ["notebook.", ["Edited", "notebooks"]],
 ];
 function toolPair(name: string | undefined): ToolPhrase | undefined {
-  if (!name) return undefined;
+  if (!name) return;
   if (TOOL_PHRASES[name]) return TOOL_PHRASES[name];
   for (const [prefix, pair] of TOOL_PREFIX_PHRASES) {
     if (name.startsWith(prefix)) return pair;
   }
-  return undefined;
+  return;
 }
 function labelOf(p: ToolPhrase): string {
   return p[1] ? `${p[0]} ${p[1]}` : p[0];
@@ -420,7 +427,7 @@ const GroupNode = memo(({ step, onOpenFile, onOpenFullscreenDiff, toolTreeMode, 
           <ChevronRight size={14} className="arc-proc-group-icon-chevron" style={{ transform: open ? "rotate(90deg)" : "rotate(0deg)" }} />
           {step.type === "subagent" ? (
             step.modelId ? (
-              <ModelIcon modelId={step.modelId} size={14} className="arc-proc-group-icon" title={step.modelLabel} />
+              <ModelIcon modelId={step.modelId} label={step.modelLabel} remoteModel={step.modelSlug} size={14} className="arc-proc-group-icon" title={step.modelLabel} />
             ) : (
               <Bot size={14} className="arc-proc-group-icon is-accent" />
             )
@@ -519,7 +526,7 @@ const ProcessNode = memo(({ step, isActive, onToggle, onOpenFile, onOpenFullscre
   const isEditTool = step.toolName === "file.edit";
   const hasDiff = isWriteTool || isEditTool;
   const hasChildren = !!step.children?.length;
-  const hasDetails = hasChildren || (!isNoDetail && (!!step.command || !!step.output || !!step.content || !!step.todos || !!step.options || !!step.runAfterCommand || !!step.runAfterOutput || step.type === "handoff" || hasDiff || (hasDiff && !!step.diffHunks?.length)));
+  const hasDetails = hasChildren || (!isNoDetail && (!!step.command || !!step.output || !!step.content || !!step.todos || !!step.options || !!step.runAfterCommand || !!step.runAfterOutput || step.type === "handoff" || hasDiff));
   return (
     <FadeSlideIn className={`arc-proc-node arc-proc-node-${step.type}`}>
       <button
@@ -531,7 +538,7 @@ const ProcessNode = memo(({ step, isActive, onToggle, onOpenFile, onOpenFullscre
         {!step.noMark && (
           <span className="arc-proc-row-mark">
             {step.toolName === "subagent.spawn" && step.modelId ? (
-              <ModelIcon modelId={step.modelId} size={13} className="arc-proc-dot-icon is-muted" title={step.modelLabel} />
+              <ModelIcon modelId={step.modelId} label={step.modelLabel} remoteModel={step.modelSlug} size={13} className="arc-proc-dot-icon is-muted" title={step.modelLabel} />
             ) : (
               <StatusDot type={step.type} interrupted={step.interrupted} pending={step.pending} />
             )}

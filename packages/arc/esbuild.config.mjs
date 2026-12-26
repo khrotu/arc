@@ -53,7 +53,21 @@ const host = {
         });
       },
     },
+    {
+      name: "extension-core-external",
+      setup(b) {
+        b.onResolve({ filter: /extension-core/ }, () => ({ path: "./extension-core.js", external: true }));
+      },
+    },
   ],
+};
+// Deferred chunk: Agent/tools/MCP/LSP/browser/skills/rules/modes/router.
+// Loaded lazily by dist/extension.js after activation.
+const extensionCore = {
+  ...host,
+  entryPoints: [resolve(__dirname, "src/extension/extension-core.ts")],
+  outfile: resolve(__dirname, "dist/extension-core.js"),
+  plugins: host.plugins.filter((p) => p.name !== "extension-core-external"),
 };
 const webview = {
   entryPoints: [resolve(__dirname, "webview-ui/src/entry.tsx")],
@@ -105,17 +119,21 @@ const webview = {
 };
 const atomic = !watch;
 const hostOutfile = resolve(__dirname, "dist/extension.js");
+const coreOutfile = resolve(__dirname, "dist/extension-core.js");
 const webviewOutfile = resolve(__dirname, "dist/webview.js");
 const cssOutfile = resolve(__dirname, "dist/styles.css");
 if (atomic) {
   host.outfile = `${hostOutfile}.tmp`;
+  extensionCore.outfile = `${coreOutfile}.tmp`;
   webview.outfile = `${webviewOutfile}.tmp`;
 }
 const cssWrite = async (code) => writeFile(atomic ? `${cssOutfile}.tmp` : cssOutfile, code);
 const ctx1 = await esbuild.context(host);
+const ctx1h = await esbuild.context(extensionCore);
 const ctx2 = await esbuild.context(webview);
 if (watch) {
   await ctx1.watch();
+  await ctx1h.watch();
   await ctx2.watch();
   const fs = await import("node:fs");
   fs.watch(resolve(__dirname, "webview-ui/src/styles.css"), async () => {
@@ -130,9 +148,10 @@ if (watch) {
       }
     }
   });
-  console.log("[arc] watching...");
+  console.log("INFO build Watch started");
 } else {
   const r1 = await ctx1.rebuild();
+  const r1h = await ctx1h.rebuild();
   const r2 = await ctx2.rebuild();
   try {
     const cssSrc = resolve(__dirname, "webview-ui/src/styles.css");
@@ -142,17 +161,18 @@ if (watch) {
       await cssWrite(code);
     }
   } catch (e) {
-    process.stderr.write(`[arc] css write failed: ${e.message}\n`);
+    process.stderr.write(`ERROR build CSS write failed: ${e.message}\n`);
     throw e;
   }
   if (wantMetafile) {
-    await writeFile(resolve(__dirname, "dist/meta.json"), JSON.stringify(r1.metafile));
+    await writeFile(resolve(__dirname, "dist/meta.json"), JSON.stringify(r1h.metafile));
+    await writeFile(resolve(__dirname, "dist/meta-bootstrap.json"), JSON.stringify(r1.metafile));
     await writeFile(resolve(__dirname, "dist/meta-webview.json"), JSON.stringify(r2.metafile));
   }
   if (isProd && !process.env.ARC_NO_TERSER) {
     try {
       const { minify } = await import("terser");
-      for (const name of ["extension.js.tmp", "webview.js.tmp"]) {
+      for (const name of ["extension.js.tmp", "extension-core.js.tmp", "webview.js.tmp"]) {
         const out = resolve(__dirname, "dist", name);
         const res = await minify(await readFile(out, "utf-8"), {
           compress: { passes: 3, ecma: 2022 },
@@ -161,12 +181,13 @@ if (watch) {
         });
         if (res.code) await writeFile(out, res.code);
       }
-      console.log("[arc] terser post-pass done");
+      console.log("INFO build Post-pass completed");
     } catch (e) {
-      process.stderr.write(`[arc] terser post-pass skipped: ${e.message}\n`);
+      process.stderr.write(`WARNING build Post-pass skipped: ${e.message}\n`);
     }
   }
   await rename(`${hostOutfile}.tmp`, hostOutfile);
+  await rename(`${coreOutfile}.tmp`, coreOutfile);
   await rename(`${webviewOutfile}.tmp`, webviewOutfile);
   try {
     await rename(`${cssOutfile}.tmp`, cssOutfile);
@@ -174,5 +195,6 @@ if (watch) {
     throw new Error(`missing dist/styles.css after build: ${e.message}`);
   }
   await ctx1.dispose();
+  await ctx1h.dispose();
   await ctx2.dispose();
 }

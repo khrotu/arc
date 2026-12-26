@@ -27,7 +27,7 @@ export class AsyncEventQueue<T> implements AsyncIterable<T> {
           return Promise.resolve({ value: this.queue.shift()!, done: false });
         }
         if (this.closed) {
-          return Promise.resolve({ value: undefined as unknown as T, done: true });
+          return Promise.resolve({ value: undefined as T, done: true });
         }
         return new Promise<IteratorResult<T>>((resolve) => {
           const waiter = (): void => {
@@ -35,7 +35,7 @@ export class AsyncEventQueue<T> implements AsyncIterable<T> {
             if (this.queue.length) {
               resolve({ value: this.queue.shift()!, done: false });
             } else if (this.closed) {
-              resolve({ value: undefined as unknown as T, done: true });
+              resolve({ value: undefined as T, done: true });
             } else {
               this.waiters.add(waiter);
             }
@@ -47,9 +47,117 @@ export class AsyncEventQueue<T> implements AsyncIterable<T> {
         this.closed = true;
         this.queue = [];
         this.wake();
-        return Promise.resolve({ value: undefined as unknown as T, done: true });
+        return Promise.resolve({ value: undefined as T, done: true });
       },
     };
+  }
+}
+export interface SseBlock {
+  event: string;
+  data: string;
+}
+export interface StreamSseOptions {
+  signal?: AbortSignal;
+  maxBytes?: number;
+}
+function parseSseBlockText(block: string): SseBlock[] | null {
+  const out: SseBlock[] = [];
+  const lines = block.split("\n");
+  let cur = "";
+  let evt = "";
+  const flush = (): void => {
+    if (cur) out.push({ event: evt, data: cur });
+    cur = "";
+    evt = "";
+  };
+  for (const line of lines) {
+    if (!line) {
+      flush();
+      continue;
+    }
+    if (line.startsWith(":")) continue;
+    const colon = line.indexOf(":");
+    if (colon === -1) continue;
+    const field = line.slice(0, colon);
+    let value = line.slice(colon + 1);
+    if (value.startsWith(" ")) value = value.slice(1);
+    if (field === "data") {
+      cur = cur ? `${cur}\n${value}` : value;
+    } else if (field === "event") {
+      if (cur) flush();
+      evt = value;
+    }
+  }
+  flush();
+  return out.length ? out : null;
+}
+export async function* streamSSE(
+  stream: ReadableStream<Uint8Array> | null | undefined,
+  opts: StreamSseOptions = {},
+): AsyncGenerator<SseBlock, void, void> {
+  if (!stream) return;
+  const maxBytes = opts.maxBytes ?? 1024 * 1024;
+  const reader = stream.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  let released = false;
+  const release = (): void => {
+    if (released) return;
+    released = true;
+    try {
+      reader.releaseLock();
+    } catch { }
+  };
+  const signal = opts.signal;
+  const onAbort = (): void => {
+    try {
+      void reader.cancel();
+    } catch { }
+  };
+  if (signal?.aborted) {
+    try {
+      await reader.cancel();
+    } catch { }
+    release();
+    return;
+  }
+  signal?.addEventListener("abort", onAbort, { once: true });
+  try {
+    for (;;) {
+      if (signal?.aborted) return;
+      let read: ReadableStreamReadResult<Uint8Array>;
+      try {
+        read = await reader.read();
+      } catch (e) {
+        if (signal?.aborted) return;
+        throw e;
+      }
+      if (read.done) {
+        const rest = decoder.decode();
+        if (rest) buffer += rest;
+        break;
+      }
+      buffer += decoder.decode(read.value, { stream: true });
+      if (buffer.length > maxBytes) throw new Error("SSE event exceeded 1 MiB");
+      let idx: number;
+      while ((idx = buffer.indexOf("\n\n")) !== -1) {
+        const block = buffer.slice(0, idx);
+        buffer = buffer.slice(idx + 2);
+        const parsed = parseSseBlockText(block);
+        if (!parsed) continue;
+        for (const b of parsed) yield b;
+      }
+    }
+    if (buffer.length) {
+      const parsed = parseSseBlockText(buffer);
+      if (parsed) for (const b of parsed) yield b;
+    }
+  } finally {
+    signal?.removeEventListener("abort", onAbort);
+    try {
+      await reader.cancel();
+    } catch { }
+    release();
   }
 }
 export function readableToAsyncIterable(stream: ReadableStream<Uint8Array>): AsyncIterable<string> {

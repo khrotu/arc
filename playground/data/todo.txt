@@ -1,26 +1,26 @@
-TODO — Arc Playground Tasks
+TODO - Arc Playground Tasks
 ============================
 Work top to bottom. Keep the friction log from README.md from the first call.
 Prefer blocking primitives (shell.check waitForExit, shell.run untilSuccess,
-single syms.context) over polling / retries / re-reads — and log it when you slip.
+single syms.context) over polling / retries / re-reads - and log it when you slip.
 Start with a todo.write plan; discovery via tool.search counts as signal, log every call.
 
 ## 0. Setup + discovery (do first)
-[ ] todo.write a plan for this run (states are pending / in_progress / done only — no children, no other states)
-[ ] tool.search query="browser tabs" — confirm browser.tab is how tabs are managed (log what you tried before searching)
-[ ] tool.search query="notebook cells" — confirm notebook.* names (log the call)
-[ ] tool.search query="checkpoint compare" — confirm checkpoint.* names (log the call)
-[ ] file.read data/todo.txt (this file) + README.md — state the workspace root you resolved and how
+[ ] todo.write a plan for this run (states are pending / in_progress / done only - no children, no other states)
+[ ] tool.search query="browser tabs" - confirm browser.tab is how tabs are managed (log what you tried before searching)
+[ ] tool.search query="notebook cells" - confirm notebook.* names (log the call)
+[ ] tool.search query="checkpoint compare" - confirm checkpoint.* names (log the call)
+[ ] file.read data/todo.txt (this file) + README.md - state the workspace root you resolved and how
 
 ## Core file tools
 [ ] Read and parse src/config.json; list which tools are current vs listed under removedTools
-[ ] Fix the type error in src/index.ts (result is string, not number) — verify with lsp path="src/index.ts", do NOT touch tests
+[ ] Fix the type error in src/index.ts (result is string, not number) - verify with lsp path="src/index.ts", do NOT touch tests
 [ ] Replace REPLACE_ME in src/utils.ts slugify with a real implementation (SEARCH/REPLACE block, enough context to be unique)
 [ ] Run scripts/demo.ps1 via shell.run
-[ ] lsp workspace-wide, then lsp path="src/index.ts" and path="src/style.css" — record the open-file caveat if diagnostics are empty
+[ ] lsp workspace-wide, then lsp path="src/index.ts" and path="src/style.css" - record the open-file caveat if diagnostics are empty
 [ ] Write results to data/output.txt (file.write); then file.read it back
 [ ] Fetch https://example.com via web.fetch and verify HTML content
-[ ] Edit src/utils.ts helper() return with runAfter="pwsh scripts/build.ps1" — record the approval behavior
+[ ] Edit src/utils.ts helper() return with runAfter="pwsh scripts/build.ps1" - record the approval behavior
 [ ] Write data/generated.txt with runAfter="pwsh scripts/build.ps1"
 [ ] file.edit error path: empty replace with plain-text search (expect the non-empty-replace error), then a SEARCH/REPLACE delete-block
 [ ] file.read missing file (expect error); file.grep unsafe regex with nested repetition (expect rejection); file.glob no-match pattern (expect the no-files message)
@@ -36,20 +36,20 @@ Start with a todo.write plan; discovery via tool.search counts as signal, log ev
 [ ] Grep for "export function" with include="*.ts"
 [ ] Grep for "import" with include="src/*.ts"
 [ ] Grep for "status" with include="*.json"
-[ ] Glob "**/*.ts", "src/**/*", "scripts/*.ps1", "**/*.md" — note which hits are skills/rules/README
+[ ] Glob "**/*.ts", "src/**/*", "scripts/*.ps1", "**/*.md" - note which hits are skills/rules/README
 
-## syms.context (replaces file.semanticSearch — do NOT search for the old tool, log it if you do)
-[ ] syms.context query="slugify" — compare cost vs the file.grep + file.read round-trips you already did
-[ ] syms.context query="helper greet" with includeCode=false, maxNodes=5 — then once more with code included
-[ ] syms.context query="definitely-not-a-symbol-xyz" — record the no-match shape; try a file path / typo query and record that paths do NOT match (use file.grep for those)
+## syms.context (replaces file.semanticSearch - do NOT search for the old tool, log it if you do)
+[ ] syms.context query="slugify" - compare cost vs the file.grep + file.read round-trips you already did
+[ ] syms.context query="helper greet" with includeCode=false, maxNodes=5 - then once more with code included
+[ ] syms.context query="definitely-not-a-symbol-xyz" - record the no-match shape; try a file path / typo query and record that paths do NOT match (use file.grep for those)
 
 ## shell.run (replaces test.run, git.*, wait.* for these rows)
-[ ] shell.run scripts/slow.ps1 with a short timeout (adopts to background: capture partial output + background id, do NOT restart it — poll the id)
+[ ] shell.run scripts/slow.ps1 with a short timeout (adopts to background: capture partial output + background id, do NOT restart it - poll the id)
 [ ] shell.run scripts/slow.ps1 with timeout=-1 (runs to completion)
-[ ] shell.run scripts/fail.ps1 (expect exit 1) — capture the verbatim failure
+[ ] shell.run scripts/fail.ps1 (expect exit 1) - capture the verbatim failure
 [ ] shell.run with untilSuccess=true, interval=1 against scripts/check.ps1 (should succeed on attempt 1)
 [ ] shell.run with untilSuccess=true against scripts/fail.ps1 with a short timeout (expect the still-failing summary; log attempts)
-[ ] git via shell: git status + git diff for your playground edits (git.* tools do not exist — log it if you reached for them)
+[ ] git via shell: git status + git diff for your playground edits (git.* tools do not exist - log it if you reached for them)
 [ ] tests via shell: npx vitest run test/example.test.ts BEFORE the slugify fix (expect the slugify failure), then AFTER (expect all pass). Never edit the test to pass.
 
 ## shell.backgroundRun + shell.check + shell.write + shell.kill
@@ -59,16 +59,16 @@ Start with a todo.write plan; discovery via tool.search counts as signal, log ev
 [ ] shell.write with inputEscaped "\\u0003" or "\\n" variant; shell.write to an exited id (expect the already-exited error)
 [ ] shell.kill the slow background process; shell.kill unknown id + already-exited id (both error paths)
 
-## lsp (unified — lsp.problems / lsp.problemsFor do not exist)
-[ ] lsp (workspace) before and after the index.ts + utils.ts fixes — log what cleared and what needed the file open
+## lsp (unified - lsp.problems / lsp.problemsFor do not exist)
+[ ] lsp (workspace) before and after the index.ts + utils.ts fixes - log what cleared and what needed the file open
 
 ## web.fetch / web.search
 [ ] web.fetch https://httpbin.org/html, https://httpbin.org/json, https://httpbin.org/status/404 (expect ok:false), and the .invalid DNS URL from data/urls.txt
 [ ] web.search "Arc agentic coding assistant" and "TypeScript type narrowing" with count=5; re-run one with count=20 and note the difference
-[ ] web.search rare query ("REPLACE_ME in code search") — distinguish empty-results (ok:true) from backend failure (ok:false) in the log
+[ ] web.search rare query ("REPLACE_ME in code search") - distinguish empty-results (ok:true) from backend failure (ok:false) in the log
 
-## Browser (discover via tool.search if missing; browser.newTab* do not exist — use browser.tab)
-[ ] browser.navigate to web/index.html (resolve a file:// URL from the workspace root), browser.readDom, browser.readPage — which answered faster?
+## Browser (discover via tool.search if missing; browser.newTab* do not exist - use browser.tab)
+[ ] browser.navigate to web/index.html (resolve a file:// URL from the workspace root), browser.readDom, browser.readPage - which answered faster?
 [ ] browser.type into #name, browser.click #submit-btn, verify #output via browser.evaluate
 [ ] browser.click the "Log to console" button, then browser.console; click "Fetch remote JSON", then browser.network
 [ ] browser.domSnapshot after the fetch; browser.screenshot (no path, then with path)
@@ -82,41 +82,41 @@ Start with a todo.write plan; discovery via tool.search counts as signal, log ev
 
 ## MCP (context7 via .arc/mcp.json reference)
 [ ] mcp.call resolve-library-id then query-docs on the context7 server (tool is mcp.call with server+tool, not server/tool)
-[ ] mcp.resources/list + mcp.prompts/list on context7 (both empty — the empty list IS the pass)
-[ ] mcp.resources/read + mcp.prompts/get with bogus names (both not-found — the error IS the pass)
+[ ] mcp.resources/list + mcp.prompts/list on context7 (both empty - the empty list IS the pass)
+[ ] mcp.resources/read + mcp.prompts/get with bogus names (both not-found - the error IS the pass)
 [ ] mcp.create a throwaway server, mcp.toggle it off/on, mcp.remove it (log approvals/prompts hit)
 
 ## Subagents
 [ ] subagent.spawn single: "summarize src/config.json tools vs removedTools"
-[ ] subagent.spawn batch of 3 in parallel: line counts of src/index.ts, src/utils.ts, src/style.css — verify separate results
-[ ] subagent.spawn "auditor" with rules.blockedCommands=["rm","del","rmdir"] tasked to list files and attempt a blocked command — verify parent approval surfaces
+[ ] subagent.spawn batch of 3 in parallel: line counts of src/index.ts, src/utils.ts, src/style.css - verify separate results
+[ ] subagent.spawn "auditor" with rules.blockedCommands=["rm","del","rmdir"] tasked to list files and attempt a blocked command - verify parent approval surfaces
 [ ] subagent.spawn with rules.requireApproval=true where every shell command needs approval
-[ ] Note in the log: subagent.askParent is callable from inside a subagent only — do not call it yourself
+[ ] Note in the log: subagent.askParent is callable from inside a subagent only - do not call it yourself
 
 ## Checkpoints
 [ ] After an edit to src/utils.ts: checkpoint.list (note index 1 = newest), checkpoint.compare indexA/indexB over your two latest turns
 [ ] checkpoint.compare with turnIdA/turnIdB from checkpoint.list (same pair, other key shape)
-[ ] checkpoint.revert index=1 — verify content restored, then re-apply your fix (revert is a test, not the final state)
+[ ] checkpoint.revert index=1 - verify content restored, then re-apply your fix (revert is a test, not the final state)
 
 ## mode.switch (dry-run the transitions, note tool loss)
-[ ] mode.switch slug="plan" — list which tools disappeared vs code mode; mode.switch slug="code" back
-[ ] mode.switch slug="audit", then slug="debug" — one line each on what changed in the prompt
+[ ] mode.switch slug="plan" - list which tools disappeared vs code mode; mode.switch slug="code" back
+[ ] mode.switch slug="audit", then slug="debug" - one line each on what changed in the prompt
 
-## skill (unified — skill.read / skill.use do not exist)
-[ ] skill name="demo-skill" — apply its lint/runAfter conventions to your next edit
+## skill (unified - skill.read / skill.use do not exist)
+[ ] skill name="demo-skill" - apply its lint/runAfter conventions to your next edit
 [ ] skill name="nonexistent" (expect not-found error)
 
-## memory (unified — memory.add/list/edit/delete/note do not exist as separate tools)
+## memory (unified - memory.add/list/edit/delete/note do not exist as separate tools)
 [ ] memory action="add" category="preferences" content="Always run lint.ps1 after editing TypeScript files in the playground"
-[ ] memory action="list" — verify the entry; memory action="edit" index=<n> with revised content
-[ ] memory action="note" content="Playground progress: <done/next/gotcha>" — then memory action="delete" index=<n> to remove the test entry
+[ ] memory action="list" - verify the entry; memory action="edit" index=<n> with revised content
+[ ] memory action="note" content="Playground progress: <done/next/gotcha>" - then memory action="delete" index=<n> to remove the test entry
 
-## rules (no rule.* tools — use file.*)
+## rules (no rule.* tools - use file.*)
 [ ] file.glob ".arc/rules/*" + file.read the test rule (log it if you reached for rule.list/rule.read)
-[ ] State in one line how a new rule would be added (write the file — there is no rule.create)
+[ ] State in one line how a new rule would be added (write the file - there is no rule.create)
 
 ## hooks
-[ ] hooks.list — record what exists (empty is a valid answer)
+[ ] hooks.list - record what exists (empty is a valid answer)
 [ ] hooks.create a log-on-completion hook; hooks.update it by index; hooks.delete it by index
 [ ] hooks.update / hooks.delete with an invalid index (both error paths)
 
@@ -125,14 +125,14 @@ Start with a todo.write plan; discovery via tool.search counts as signal, log ev
 [ ] notebook.editCell cellIndex=2 to fix its REPLACE_ME source
 [ ] notebook.addCell index=3 cellType="code" source="console.log('added cell');", then notebook.deleteCell that index
 [ ] notebook.deleteCell invalid index (error path)
-[ ] notebook.execute a code cell (either real output or the not-available error — either covers the path; log which)
+[ ] notebook.execute a code cell (either real output or the not-available error - either covers the path; log which)
 
 ## todo.write / context.retrieve / session.exportTrace / tool.search leftovers
-[ ] todo.write invalid state value (e.g. "skipped") — record how it normalizes; keep exactly one in_progress in your real plan
+[ ] todo.write invalid state value (e.g. "skipped") - record how it normalizes; keep exactly one in_progress in your real plan
 [ ] context.retrieve with a bogus id (error path); if any earlier output returned a retrieval id, retrieve it once and note what it restored
-[ ] session.exportTrace without path (large — page via context.retrieve), then once more with path="data/trace.md", then decide keep/delete via clarification.askUser below
+[ ] session.exportTrace without path (large - page via context.retrieve), then once more with path="data/trace.md", then decide keep/delete via clarification.askUser below
 
-## handoff + clarification.askUser (dry-run only — do not actually escalate or block)
+## handoff + clarification.askUser (dry-run only - do not actually escalate or block)
 [ ] Draft a handoff reason + direction="escalate" for a hypothetical stuck point (state what two approaches failed first); do NOT send it
 [ ] clarification.askUser: ask whether to keep data/generated.txt + data/output.txt + data/trace.md (2-4 options)
 

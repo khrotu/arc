@@ -3,8 +3,8 @@ import { Search, ChevronDown } from "./icons";
 import ModelIcon from "./ModelIcon";
 import type { ModelDescriptor, ModelTier } from "@arc/host/protocol";
 export const AUTO_MODEL_ID = "auto";
-const TIER_ORDER: Record<ModelTier, number> = { heavy: 0, default: 1, light: 2, free: 3 };
-const TIER_LABELS: Record<ModelTier, string> = { heavy: "heavy", default: "default", light: "light", free: "free" };
+const TIER_ORDER: Record<ModelTier, number> = { max: 0, high: 1, medium: 2, low: 3 };
+const TIER_LABELS: Record<ModelTier, string> = { max: "max", high: "high", medium: "medium", low: "low" };
 type Props = {
   models: ModelDescriptor[];
   currentModelId: string;
@@ -58,7 +58,8 @@ export default function ModelPicker({ models, currentModelId, onSelect, compact 
     const focusable = listRef.current.querySelectorAll<HTMLElement>(".arc-model-dropdown-item");
     focusable[activeIdx]?.scrollIntoView({ block: "nearest" });
   }, [activeIdx, open]);
-  const showAuto = !query.trim() || query.toLowerCase().includes("auto");
+  const q = query.trim().toLowerCase();
+  const showAuto = !q || "auto mode".includes(q) || q.includes("auto");
   const autoActiveIdx = showAuto ? 0 : -1;
   const modelStartIdx = showAuto ? 1 : 0;
   const handleKey = (e: React.KeyboardEvent) => {
@@ -97,13 +98,13 @@ export default function ModelPicker({ models, currentModelId, onSelect, compact 
     reset();
   };
   const triggerTitle = autoSelected
-    ? "Auto · route by difficulty"
-    : current ? `${current.label} · ${TIER_LABELS[current.tier]}` : "Select model";
+    ? "Auto mode (route by difficulty)"
+    : current ? `${current.label} | ${TIER_LABELS[current.tier]}` : "Select model";
   if (models.length === 0) {
     return (
       <div className="arc-model">
-        <button className="arc-model-trigger arc-model-trigger-empty">
-          <span className="arc-model-trigger-label">no models</span>
+        <button className="arc-model-trigger arc-model-trigger-empty" disabled title="No models configured">
+          <span className="arc-model-trigger-label">No models</span>
         </button>
       </div>
     );
@@ -115,17 +116,28 @@ export default function ModelPicker({ models, currentModelId, onSelect, compact 
           className={`arc-model-trigger arc-model-trigger-compact ${open ? "is-open" : ""}`}
           onClick={() => setOpen((o) => !o)}
           title={triggerTitle}
+          aria-expanded={open}
+          aria-haspopup="listbox"
         >
-          {autoSelected ? <ModelIcon modelId={AUTO_MODEL_ID} size={15} /> : <ModelIcon modelId={currentModelId} size={15} />}
+          {autoSelected ? <ModelIcon modelId={AUTO_MODEL_ID} size={15} /> : (
+            <ModelIcon
+              modelId={currentModelId}
+              label={current?.label}
+              remoteModel={current?.providers.filter((p) => p.remoteModel).sort((a, b) => a.priority - b.priority)[0]?.remoteModel}
+              size={15}
+            />
+          )}
         </button>
       ) : (
         <button
           className={`arc-model-trigger ${open ? "is-open" : ""}`}
           onClick={() => setOpen((o) => !o)}
           title={triggerTitle}
+          aria-expanded={open}
+          aria-haspopup="listbox"
         >
           <span className="arc-model-trigger-label">
-            {autoSelected ? "Auto" : current ? current.label : "Select model"}
+            {autoSelected ? "Auto mode" : current ? current.label : "Select model"}
           </span>
           <ChevronDown size={12} className={`arc-model-trigger-chevron ${open ? "is-open" : ""}`} />
         </button>
@@ -140,7 +152,6 @@ export default function ModelPicker({ models, currentModelId, onSelect, compact 
               placeholder="Search models..."
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              onKeyDown={handleKey}
             />
           </div>
           <div className="arc-model-dropdown-list" ref={listRef} onMouseLeave={() => setActiveIdx(-1)}>
@@ -150,10 +161,9 @@ export default function ModelPicker({ models, currentModelId, onSelect, compact 
                 onClick={() => selectModel(AUTO_MODEL_ID)}
                 onMouseEnter={() => setActiveIdx(0)}
               >
-                <span className="arc-model-dropdown-item-label">Auto</span>
+                <span className="arc-model-dropdown-item-label">Auto mode</span>
               </button>
             )}
-            {showAuto && <div className="arc-mode-dropdown-sep" />}
             {filtered.length === 0 ? (
               <div className="arc-model-dropdown-empty">No models match "{query}"</div>
             ) : (

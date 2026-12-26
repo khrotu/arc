@@ -1,5 +1,5 @@
-import type { ModelDescriptor, ModelTier } from "../protocol/protocol.js";
-import { pickForTier } from "../routing/router.js";
+import { normalizeModelTier, parseModelTier, type ModelDescriptor, type ModelTier } from "../protocol/protocol.js";
+import { pickModel } from "../routing/router.js";
 import type { ModelRegistry } from "../routing/registry.js";
 export type HandoffDirection = "escalate" | "de-escalate";
 export interface HandoffPolicy {
@@ -21,44 +21,43 @@ export interface HandoffRecord {
   ts: number;
   costIncurred: number;
 }
+export const TIER_LADDER: ModelTier[] = ["low", "medium", "high", "max"];
+export interface HandoffTargetOptions {
+  tier?: ModelTier;
+  maxCostPer1mIn?: number;
+  maxCostPer1mOut?: number;
+}
 export function nextModelForHandoff(
   registry: ModelRegistry,
   current: ModelDescriptor,
   direction: HandoffDirection,
   policy: HandoffPolicy = defaultPolicy,
   history: HandoffRecord[] = [],
+  options: HandoffTargetOptions = {},
 ): ModelDescriptor | undefined {
+  const currentIdx = TIER_LADDER.indexOf(normalizeModelTier(current.tier));
+  const requestedTier = parseModelTier(options.tier);
+  const targetTier = requestedTier ?? TIER_LADDER[currentIdx + (direction === "escalate" ? 1 : -1)];
+  if (!targetTier) return;
+  const targetIdx = TIER_LADDER.indexOf(targetTier);
+  const escalating = targetIdx > currentIdx;
   const escalations = history.filter((h) => h.direction === "escalate").length;
-  if (direction === "escalate" && escalations >= Math.max(0, policy.maxEscalations)) return undefined;
+  if (escalating && escalations >= policy.maxEscalations) return;
   const spent = history.reduce((s, h) => s + (Number.isFinite(h.costIncurred) ? h.costIncurred : 0), 0);
-  if (spent >= policy.costCeiling) return undefined;
-  const prevFrom = history.length > 0 ? history[history.length - 1].fromModelId : undefined;
-  const targetTier: ModelTier | undefined =
-    direction === "escalate"
-      ? current.tier === "free"
-        ? "light"
-        : current.tier === "light"
-          ? "default"
-          : current.tier === "default"
-            ? "heavy"
-            : undefined
-      : current.tier === "heavy"
-        ? "default"
-        : current.tier === "default"
-          ? "light"
-          : current.tier === "light"
-            ? "free"
-            : undefined;
-  if (!targetTier) return undefined;
-  const candidate = pickForTier(registry, targetTier);
-  if (!candidate) return undefined;
-  const lastTs = history.length > 0 ? history[history.length - 1].ts : 0;
-  if (candidate.id === prevFrom && Date.now() - lastTs < 60_000) return undefined;
+  if (spent >= policy.costCeiling) return;
+  const candidate = pickModel(registry, {
+    tier: targetTier,
+    maxCostPer1mIn: options.maxCostPer1mIn,
+    maxCostPer1mOut: options.maxCostPer1mOut,
+  });
+  if (!candidate || candidate.id === current.id) return;
+  const last = history.length > 0 ? history[history.length - 1] : undefined;
+  if (candidate.id === last?.fromModelId && Date.now() - (last?.ts ?? 0) < 60_000) return;
   return candidate;
 }
 export function subagentTierFor(current: ModelDescriptor, hint?: ModelTier): ModelTier {
-  if (hint) return hint;
-  const ladder: ModelTier[] = ["heavy", "default", "light", "free"];
-  const i = ladder.indexOf(current.tier);
-  return ladder[Math.min(i + 1, ladder.length - 1)];
+  const parsedHint = parseModelTier(hint);
+  if (parsedHint) return parsedHint;
+  const i = TIER_LADDER.indexOf(normalizeModelTier(current.tier));
+  return TIER_LADDER[Math.max(0, i - 1)];
 }

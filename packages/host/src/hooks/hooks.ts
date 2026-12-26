@@ -4,18 +4,23 @@ import { getArcDir, getWorkspaceArcDir } from "../arc-dir.js";
 import { minimalEnvironment, PROCESS_OUTPUT_LIMIT, runShellCommand } from "../util/process.js";
 import { globToRegExpSource } from "../util/glob.js";
 import type { SandboxProfile } from "../sandbox/sandbox.js";
+import { parseModelTier } from "../protocol/protocol.js";
 const ANSI_RE = /[\u001b\u009b][[()#;?]*(?:[0-9]{1,4}(?:;[0-9]{0,4})*)?[0-9A-ORZcf-nqry=><]/g;
 function stripAnsi(s: string): string { return s.replace(ANSI_RE, ""); }
-const MAX_USER_PATTERN_LENGTH = 500;
-function compileUserPattern(pattern: unknown): RegExp | undefined {
-  if (typeof pattern !== "string" || !pattern || pattern.length > MAX_USER_PATTERN_LENGTH) return undefined;
+const MAX_PATTERN_LEN = 500;
+function compilePattern(pattern: unknown, warnings?: string[]): RegExp | undefined {
+  if (typeof pattern !== "string" || !pattern || pattern.length > MAX_PATTERN_LEN) {
+    warnings?.push("Invalid custom secret-scan pattern (invalid regex / >500 chars); skipped");
+    return;
+  }
   try {
     const re = new RegExp(pattern, "gm");
     re.test("");
     re.lastIndex = 0;
     return re;
   } catch {
-    return undefined;
+    warnings?.push("Invalid custom secret-scan pattern (invalid regex / >500 chars); skipped");
+    return;
   }
 }
 export type HookEvent =
@@ -111,11 +116,9 @@ async function loadJson(p: string): Promise<HookConfig> {
 function matchHook(hook: HookEntry, ctx: HookEventContext): boolean {
   if (hook.event !== ctx.event) return false;
   const m = hook.matchers;
-  if (!m) return true;
-  if (m.tool && m.tool !== ctx.tool) return false;
-  if (m.mode && m.mode !== ctx.mode) return false;
-  if (m.modelTier && m.modelTier !== ctx.modelTier) return false;
-  return true;
+  const tierMatch = m?.modelTier === undefined
+    || (ctx.modelTier !== undefined && parseModelTier(m.modelTier) === parseModelTier(ctx.modelTier));
+  return !m || (m.tool === undefined || m.tool === ctx.tool) && (m.mode === undefined || m.mode === ctx.mode) && tierMatch;
 }
 export async function runHooks(ctx: HookEventContext): Promise<HookDecision[]> {
   const cfg = await loadHookConfig(ctx.workspaceRoot);
@@ -173,30 +176,30 @@ export async function runPreWriteHooks(filePath: string, content: string, worksp
   const errors: string[] = [];
   const warnings: string[] = [];
   const hooks = cfg.preWrite ?? [];
-  for (const candidate of SECRET_PATTERNS) {
-    if (candidate.pattern.test(content)) errors.push(`Secret scan blocked a potential ${candidate.label} in ${filePath}`);
-    candidate.pattern.lastIndex = 0;
+  const customs: { pattern: RegExp; message?: string }[] = [];
+  const defaultMsgs: (string | undefined)[] = [];
+  for (const hook of hooks) {
+    if (hook.type !== "secret-scan" && (hook.type || hook.command)) continue;
+    if (!hook.pattern) { defaultMsgs.push(hook.message); continue; }
+    const compiled = compilePattern(hook.pattern, warnings);
+    if (compiled) customs.push({ pattern: compiled, message: hook.message });
+  }
+  const seen = new Set<string>();
+  const report = (msg: string): void => {
+    if (!seen.has(msg)) { seen.add(msg); errors.push(msg); }
+  };
+  for (const s of SECRET_PATTERNS) {
+    s.pattern.lastIndex = 0;
+    if (s.pattern.test(content)) {
+      report(`Secret scan blocked a potential ${s.label} in ${filePath}`);
+      for (const m of defaultMsgs) if (m) report(m);
+    }
+  }
+  for (const c of customs) {
+    c.pattern.lastIndex = 0;
+    if (c.pattern.test(content)) report(c.message ?? `Secret scan blocked a potential custom pattern in ${filePath}`);
   }
   for (const hook of hooks) {
-    if (hook.type === "secret-scan" || (!hook.type && !hook.command)) {
-      const patterns = hook.pattern
-        ? (() => {
-          const compiled = compileUserPattern(hook.pattern);
-          if (!compiled) {
-            warnings.push("Invalid custom secret-scan pattern (invalid regex / >500 chars); skipped");
-            return [] as { pattern: RegExp; label: string }[];
-          }
-          return [{ pattern: compiled, label: "custom pattern" }];
-        })()
-        : SECRET_PATTERNS;
-      for (const p of patterns) {
-        const matches = content.match(p.pattern);
-        if (matches && matches.length > 0) {
-          const msg = hook.message ?? `Secret scan blocked a potential ${p.label} in ${filePath}`;
-          errors.push(msg);
-        }
-      }
-    }
     if (hook.type === "custom" && hook.command) {
       try {
         const result = await runShellCommand(hook.command, {

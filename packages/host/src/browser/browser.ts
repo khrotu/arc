@@ -1,6 +1,7 @@
 import * as path from "node:path";
 import * as vm from "node:vm";
 import { resolveAuthorizedPath } from "../security/path-policy.js";
+import { settled } from "../util/error.js";
 export interface BrowserAdapter {
   navigate(url: string, tabId?: string): Promise<{ ok: boolean; output: string }>;
   click(selector: string, tabId?: string): Promise<{ ok: boolean; output: string }>;
@@ -71,10 +72,10 @@ function assertSafeNavigationUrl(url: string): void {
   try {
     parsed = new URL(url);
   } catch {
-    throw new Error(`Refusing to navigate to invalid URL '${url}'.`);
+    throw new Error(`Refusing to navigate to invalid URL '${url}'`);
   }
   if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
-    throw new Error(`Refusing to navigate to non-http(s) URL '${parsed.protocol}//...'.`);
+    throw new Error(`Refusing to navigate to non-http(s) URL '${parsed.protocol}//...'`);
   }
 }
 interface TabState { id: string; page: PlaywrightPage; consoleLog: ConsoleEntry[]; networkLog: NetworkEntry[] }
@@ -90,40 +91,47 @@ export async function createBrowser(kind: BrowserKind = "chromium", headless = t
   const browser = await launcher.launch({ headless });
   const ctx = await browser.newContext();
   const tabs = new Map<string, TabState>();
-  const interceptRules = new Map<string, { status?: number; body?: string; contentType?: string; block?: boolean }>();
+  const rules = new Map<string, { status?: number; body?: string; contentType?: string; block?: boolean }>();
   let activeTabId = "";
-  let tabSeq = 0;
-  let dialogAction: { accept: boolean; promptText?: string } | null = null;
+  let seq = 0;
+  let pendingDialog: { accept: boolean; promptText?: string } | null = null;
   function attachTab(page: PlaywrightPage): TabState {
-    const id = `tab-${++tabSeq}`;
+    const id = `tab-${++seq}`;
     const tab: TabState = { id, page, consoleLog: [], networkLog: [] };
-    page.on("dialog", (d: any) => {
-      const action = dialogAction ?? { accept: false };
-      dialogAction = null;
+    page.on("dialog", (d: unknown) => {
+      const dialog = d as { accept(promptText?: string): unknown; dismiss(): unknown };
+      const action = pendingDialog ?? { accept: false };
+      pendingDialog = null;
       if (action.accept) {
-        if (action.promptText !== undefined) d.accept(action.promptText);
-        else d.accept();
+        if (action.promptText !== undefined) dialog.accept(action.promptText);
+        else dialog.accept();
       } else {
-        d.dismiss();
+        dialog.dismiss();
       }
     });
-    page.on("console", (msg: any) => {
+    page.on("console", (msg: unknown) => {
+      const message = msg as { type(): unknown; text(): string | null | undefined; location(): { url?: string } | null | undefined };
       if (tab.consoleLog.length >= MAX_LOG_ENTRIES) tab.consoleLog.shift();
       tab.consoleLog.push({
-        level: msg.type() ?? "log",
-        text: msg.text()?.slice(0, 500) ?? "",
-        location: msg.location()?.url ?? "",
+        level: String(message.type() ?? "log"),
+        text: message.text()?.slice(0, 500) ?? "",
+        location: message.location()?.url ?? "",
         ts: Date.now(),
       });
     });
-    page.on("requestfinished", (req: any) => {
+    page.on("requestfinished", (req: unknown) => {
+      const request = req as {
+        url(): string | null | undefined; method(): string | null | undefined;
+        timing(): { responseEnd?: number; startTime?: number } | null | undefined;
+        response(): Promise<{ status(): number } | null>;
+      };
       void (async () => {
         if (tab.networkLog.length >= MAX_LOG_ENTRIES) tab.networkLog.shift();
-        const timing = req.timing() ?? {};
-        const res = await req.response().catch(() => null);
+        const timing = request.timing() ?? {};
+        const res = await request.response().catch(() => null);
         tab.networkLog.push({
-          url: req.url()?.slice(0, 300) ?? "",
-          method: req.method() ?? "GET",
+          url: request.url()?.slice(0, 300) ?? "",
+          method: request.method() ?? "GET",
           status: res?.status() ?? 0,
           timing: timing.responseEnd ?? timing.startTime ?? 0,
           ts: Date.now(),
@@ -152,131 +160,136 @@ export async function createBrowser(kind: BrowserKind = "chromium", headless = t
     }
     return parts.join("\n");
   }
+  function summarize(tab: TabState, msg: string): { ok: boolean; output: string } {
+    const cap = captureSummary(tab);
+    return { ok: true, output: cap ? `${msg}\n\n${cap}` : msg };
+  }
+  async function runOnTab(tabId: string | undefined, fn: (tab: TabState) => Promise<{ ok: boolean; output: string }>): Promise<{ ok: boolean; output: string }> {
+    const tab = resolveTab(tabId);
+    if (!tab) return { ok: false, output: `Unknown tab '${tabId}'.` };
+    return fn(tab);
+  }
   const adapter: BrowserAdapter = {
     async navigate(url, tabId) {
-      const tab = resolveTab(tabId);
-      if (!tab) return { ok: false, output: `Unknown tab '${tabId}'.` };
-      try {
-        assertSafeNavigationUrl(url);
-        await tab.page.goto(url, { waitUntil: "domcontentloaded", timeout: 15_000 });
-        const cap = captureSummary(tab);
-        return { ok: true, output: `Navigated to ${url}${cap ? "\n\n" + cap : ""}` };
-      } catch (e) { return { ok: false, output: `Navigation failed: ${(e as Error).message}` }; }
+      return runOnTab(tabId, async (tab) => {
+        try {
+          assertSafeNavigationUrl(url);
+          await tab.page.goto(url, { waitUntil: "domcontentloaded", timeout: 15_000 });
+          return summarize(tab, `Navigated to ${url}`);
+        } catch (e) { return { ok: false, output: `Navigation failed: ${(e as Error).message}` }; }
+      });
     },
     async click(selector, tabId) {
-      const tab = resolveTab(tabId);
-      if (!tab) return { ok: false, output: `Unknown tab '${tabId}'.` };
-      try {
-        await tab.page.click(selector, { timeout: 5_000 });
-        const cap = captureSummary(tab);
-        return { ok: true, output: `Clicked ${selector}${cap ? "\n\n" + cap : ""}` };
-      } catch (e) { return { ok: false, output: `Click failed: ${(e as Error).message}` }; }
+      return runOnTab(tabId, async (tab) => {
+        try {
+          await tab.page.click(selector, { timeout: 5_000 });
+          return summarize(tab, `Clicked ${selector}`);
+        } catch (e) { return { ok: false, output: `Click failed: ${(e as Error).message}` }; }
+      });
     },
     async type(selector, text, tabId) {
-      const tab = resolveTab(tabId);
-      if (!tab) return { ok: false, output: `Unknown tab '${tabId}'.` };
-      try {
-        await tab.page.fill(selector, text, { timeout: 5_000 });
-        const cap = captureSummary(tab);
-        return { ok: true, output: `Typed into ${selector}${cap ? "\n\n" + cap : ""}` };
-      } catch (e) { return { ok: false, output: `Type failed: ${(e as Error).message}` }; }
+      return runOnTab(tabId, async (tab) => {
+        try {
+          await tab.page.fill(selector, text, { timeout: 5_000 });
+          return summarize(tab, `Typed into ${selector}`);
+        } catch (e) { return { ok: false, output: `Type failed: ${(e as Error).message}` }; }
+      });
     },
     async screenshot(outPath, fullPage, type, tabId) {
-      const tab = resolveTab(tabId);
-      if (!tab) return { ok: false, output: `Unknown tab '${tabId}'.` };
-      try {
-        const p = outPath ? resolveAuthorizedPath(workspaceRoot, outPath) : path.join(workspaceRoot, `arc-shot-${Date.now()}.${type || "png"}`);
-        await tab.page.screenshot({ path: p, fullPage: fullPage ?? false, type: type || "png" });
-        const cap = captureSummary(tab);
-        return { ok: true, output: `Saved ${p}${cap ? "\n\n" + cap : ""}` };
-      } catch (e) { return { ok: false, output: `Screenshot failed: ${(e as Error).message}` }; }
+      return runOnTab(tabId, async (tab) => {
+        try {
+          const p = outPath ? resolveAuthorizedPath(workspaceRoot, outPath) : path.join(workspaceRoot, `arc-shot-${Date.now()}.${type || "png"}`);
+          await tab.page.screenshot({ path: p, fullPage: fullPage ?? false, type: type || "png" });
+          return summarize(tab, `Saved ${p}`);
+        } catch (e) { return { ok: false, output: `Screenshot failed: ${(e as Error).message}` }; }
+      });
     },
     async evaluate(script, tabId) {
-      const tab = resolveTab(tabId);
-      if (!tab) return { ok: false, output: `Unknown tab '${tabId}'.` };
-      try {
-        const result = await tab.page.evaluate(script);
-        return { ok: true, output: typeof result === "string" ? result : JSON.stringify(result, null, 2) ?? String(result) };
-      } catch (e) { return { ok: false, output: `Eval failed: ${(e as Error).message}` }; }
+      return runOnTab(tabId, async (tab) => {
+        try {
+          const result = await tab.page.evaluate(script);
+          return { ok: true, output: typeof result === "string" ? result : JSON.stringify(result, null, 2) ?? String(result) };
+        } catch (e) { return { ok: false, output: `Eval failed: ${(e as Error).message}` }; }
+      });
     },
     async readDom(tabId) {
-      const tab = resolveTab(tabId);
-      if (!tab) return { ok: false, output: `Unknown tab '${tabId}'.` };
-      let snapshotError = "";
-      try {
-        const snapshot = tab.page.accessibility ? await tab.page.accessibility.snapshot() : undefined;
-        if (snapshot) return { ok: true, output: JSON.stringify(snapshot, null, 2) };
-        snapshotError = "accessibility snapshot unavailable";
-      } catch (e) { snapshotError = (e as Error).message; }
-      try {
-        const html = await tab.page.evaluate("document.documentElement ? document.documentElement.outerHTML : ''");
-        const text = typeof html === "string" ? html : "";
-        if (!text) return { ok: false, output: `Accessibility snapshot failed (${snapshotError}) and the page has no document.` };
-        const capped = text.length > 20_000 ? `${text.slice(0, 20_000)}\n... (DOM truncated from ${text.length} chars)` : text;
-        return { ok: true, output: `(accessibility snapshot unavailable [${snapshotError}]; DOM fallback)\n${capped}` };
-      } catch (e) { return { ok: false, output: `Accessibility snapshot failed (${snapshotError}); DOM fallback also failed: ${(e as Error).message}` }; }
+      return runOnTab(tabId, async (tab) => {
+        let snapshotError = "";
+        try {
+          const snapshot = tab.page.accessibility ? await tab.page.accessibility.snapshot() : undefined;
+          if (snapshot) return { ok: true, output: JSON.stringify(snapshot, null, 2) };
+          snapshotError = "accessibility snapshot unavailable";
+        } catch (e) { snapshotError = (e as Error).message; }
+        try {
+          const html = await tab.page.evaluate("document.documentElement ? document.documentElement.outerHTML : ''");
+          const text = typeof html === "string" ? html : "";
+          if (!text) return { ok: false, output: `Accessibility snapshot failed (${snapshotError}) and the page has no document.` };
+          const capped = text.length > 20_000 ? `${text.slice(0, 20_000)}\n... (DOM truncated from ${text.length} chars)` : text;
+          return { ok: true, output: `(accessibility snapshot unavailable [${snapshotError}]; DOM fallback)\n${capped}` };
+        } catch (e) { return { ok: false, output: `Accessibility snapshot failed (${snapshotError}); DOM fallback also failed: ${(e as Error).message}` }; }
+      });
     },
     async hover(selector, tabId) {
-      const tab = resolveTab(tabId);
-      if (!tab) return { ok: false, output: `Unknown tab '${tabId}'.` };
-      try {
-        await tab.page.hover(selector, { timeout: 5_000 });
-        return { ok: true, output: `Hovered ${selector}` };
-      } catch (e) { return { ok: false, output: `Hover failed: ${(e as Error).message}` }; }
+      return runOnTab(tabId, async (tab) => {
+        try {
+          await tab.page.hover(selector, { timeout: 5_000 });
+          return { ok: true, output: `Hovered ${selector}` };
+        } catch (e) { return { ok: false, output: `Hover failed: ${(e as Error).message}` }; }
+      });
     },
     async scroll(pixels, selector, tabId) {
-      const tab = resolveTab(tabId);
-      if (!tab) return { ok: false, output: `Unknown tab '${tabId}'.` };
-      try {
-        if (selector) {
-          if (typeof selector !== "string" || !selector || selector.length > 1000) {
-            return { ok: false, output: "Scroll failed: selector must be a non-empty string up to 1000 chars" };
+      return runOnTab(tabId, async (tab) => {
+        try {
+          if (selector) {
+            if (selector.length > 1000) {
+              return { ok: false, output: "Scroll failed: selector must be a non-empty string up to 1000 chars" };
+            }
+            await tab.page.evaluate(`(function(){const el=document.querySelector(${JSON.stringify(selector)});if(el)el.scrollIntoView({behavior:"smooth",block:"center"});})()`);
+            return { ok: true, output: `Scrolled to ${selector}` };
           }
-          await tab.page.evaluate(`(function(){const el=document.querySelector(${JSON.stringify(selector)});if(el)el.scrollIntoView({behavior:"smooth",block:"center"});})()`);
-          return { ok: true, output: `Scrolled to ${selector}` };
-        }
-        await tab.page.evaluate(`window.scrollBy(0, ${Number.isFinite(pixels) ? pixels : 300})`);
-        return { ok: true, output: `Scrolled by ${Number.isFinite(pixels) ? pixels : 300}px` };
-      } catch (e) { return { ok: false, output: `Scroll failed: ${(e as Error).message}` }; }
+          const dy = Number.isFinite(pixels) ? pixels : 300;
+          await tab.page.evaluate(`window.scrollBy(0, ${dy})`);
+          return { ok: true, output: `Scrolled by ${dy}px` };
+        } catch (e) { return { ok: false, output: `Scroll failed: ${(e as Error).message}` }; }
+      });
     },
     async waitFor(selector, urlPattern, state, tabId) {
-      const tab = resolveTab(tabId);
-      if (!tab) return { ok: false, output: `Unknown tab '${tabId}'.` };
-      try {
-        if (selector) {
-          await tab.page.waitForSelector(selector, { state: "visible", timeout: 10_000 });
-          return { ok: true, output: `Selector "${selector}" appeared` };
-        }
-        if (urlPattern) {
-          await tab.page.waitForURL(urlPattern, { timeout: 10_000 });
-          return { ok: true, output: `URL matched "${urlPattern}"` };
-        }
-        await tab.page.waitForLoadState(state ?? "networkidle");
-        return { ok: true, output: `Page reached state "${state ?? "networkidle"}"` };
-      } catch (e) { return { ok: false, output: `Wait failed: ${(e as Error).message}` }; }
+      return runOnTab(tabId, async (tab) => {
+        try {
+          if (selector) {
+            await tab.page.waitForSelector(selector, { state: "visible", timeout: 10_000 });
+            return { ok: true, output: `Selector "${selector}" appeared` };
+          }
+          if (urlPattern) {
+            await tab.page.waitForURL(urlPattern, { timeout: 10_000 });
+            return { ok: true, output: `URL matched "${urlPattern}"` };
+          }
+          await tab.page.waitForLoadState(state ?? "networkidle");
+          return { ok: true, output: `Page reached state "${state ?? "networkidle"}"` };
+        } catch (e) { return { ok: false, output: `Wait failed: ${(e as Error).message}` }; }
+      });
     },
     async drag(fromSelector, toSelector, tabId) {
-      const tab = resolveTab(tabId);
-      if (!tab) return { ok: false, output: `Unknown tab '${tabId}'.` };
-      try {
-        await tab.page.dragAndDrop(fromSelector, toSelector, { timeout: 10_000 });
-        return { ok: true, output: `Dragged ${fromSelector} onto ${toSelector}` };
-      } catch (e) { return { ok: false, output: `Drag failed: ${(e as Error).message}` }; }
+      return runOnTab(tabId, async (tab) => {
+        try {
+          await tab.page.dragAndDrop(fromSelector, toSelector, { timeout: 10_000 });
+          return { ok: true, output: `Dragged ${fromSelector} onto ${toSelector}` };
+        } catch (e) { return { ok: false, output: `Drag failed: ${(e as Error).message}` }; }
+      });
     },
     async dialog(accept, promptText) {
-      dialogAction = { accept, promptText };
+      pendingDialog = { accept, promptText };
       return { ok: true, output: accept ? (promptText !== undefined ? `Dialog will be accepted with "${promptText}".` : "Dialog will be accepted.") : "Dialog will be dismissed." };
     },
     async runCode(code, tabId) {
-      const tab = resolveTab(tabId);
-      if (!tab) return { ok: false, output: `Unknown tab '${tabId}'.` };
-      try {
-        type QueuedOp = { method: string; args: unknown[] };
-        const context = vm.createContext(Object.create(null), { codeGeneration: { strings: false, wasm: false } });
-        const bootstrap = new vm.Script(`
+      return runOnTab(tabId, async (tab) => {
+        try {
+          type QueuedOp = { method: string; args: unknown[] };
+          const context = vm.createContext(Object.create(null), { codeGeneration: { strings: false, wasm: false } });
+          const bootstrap = new vm.Script(`
           "use strict";
           globalThis.__ops = [];
-          const __queue = (method, args) => { globalThis.__ops.push({ method, args }); return undefined; };
+          const __queue = (method, args) => { globalThis.__ops.push({ method, args }); return; };
           const page = Object.freeze({
             goto: (...args) => __queue("goto", args),
             click: (...args) => __queue("click", args),
@@ -292,57 +305,58 @@ export async function createBrowser(kind: BrowserKind = "chromium", headless = t
             url: (...args) => __queue("url", args)
           });
         `);
-        bootstrap.runInContext(context, { timeout: 1000 });
-        const synchronousCode = code.replace(/\bawait\s+(?=page\.)/g, "");
-        if (/\b(?:await|async|import|require|process|globalThis|constructor|prototype|__proto__|__ops|__queue)\b/.test(synchronousCode)) {
-          throw new Error("Only synchronous page.* Playwright operations are allowed in browser.runCode.");
-        }
-        const script = new vm.Script(`(() => { ${synchronousCode}\n})()`);
-        script.runInContext(context, { timeout: 1000 });
-        const queued = (context as unknown as { __ops: QueuedOp[] }).__ops;
-        const results: unknown[] = [];
-        for (const op of queued) {
-          switch (op.method) {
-            case "goto": {
-              const target = String(op.args[0]);
-              assertSafeNavigationUrl(target);
-              results.push(await tab.page.goto(target, { waitUntil: "domcontentloaded", timeout: 15_000 }));
-              break;
-            }
-            case "click": results.push(await tab.page.click(String(op.args[0]), { timeout: 5_000 })); break;
-            case "fill": results.push(await tab.page.fill(String(op.args[0]), String(op.args[1] ?? ""), { timeout: 5_000 })); break;
-            case "hover": results.push(await tab.page.hover(String(op.args[0]), { timeout: 5_000 })); break;
-            case "dragAndDrop": results.push(await tab.page.dragAndDrop(String(op.args[0]), String(op.args[1]), { timeout: 10_000 })); break;
-            case "waitForSelector": results.push(await tab.page.waitForSelector(String(op.args[0]), { state: "visible", timeout: 10_000 })); break;
-            case "waitForURL": results.push(await tab.page.waitForURL(String(op.args[0]), { timeout: 10_000 })); break;
-            case "waitForLoadState": results.push(await tab.page.waitForLoadState(String(op.args[0] ?? "networkidle"))); break;
-            case "evaluate": {
-              throw new Error("page.evaluate is not allowed in browser.runCode. Enable and use the browser.evaluate tool instead.");
-            }
-            case "screenshot": {
-              const options = (op.args[0] && typeof op.args[0] === "object" ? op.args[0] : {}) as { path?: string; fullPage?: boolean; type?: string };
-              const out = options.path ? resolveAuthorizedPath(workspaceRoot, options.path) : path.join(workspaceRoot, `arc-shot-${Date.now()}.${options.type === "jpeg" ? "jpeg" : "png"}`);
-              results.push(await tab.page.screenshot({ path: out, fullPage: !!options.fullPage, type: options.type === "jpeg" ? "jpeg" : "png" }));
-              break;
-            }
-            case "content": results.push(await tab.page.content()); break;
-            case "url": results.push(tab.page.url()); break;
-            default: throw new Error(`Unsupported Playwright operation: ${op.method}`);
+          bootstrap.runInContext(context, { timeout: 1000 });
+          const synchronousCode = code.replace(/\bawait\s+(?=page\.)/g, "");
+          if (/\b(?:await|async|import|require|process|globalThis|constructor|prototype|__proto__|__ops|__queue)\b/.test(synchronousCode)) {
+            throw new Error("Only synchronous page.* Playwright operations are allowed in browser.runCode");
           }
-        }
-        return { ok: true, output: JSON.stringify(results, null, 2) ?? "(completed)" };
-      } catch (e) { return { ok: false, output: `Playwright code failed: ${(e as Error).message}` }; }
+          const script = new vm.Script(`(() => { ${synchronousCode}\n})()`);
+          script.runInContext(context, { timeout: 1000 });
+          const queued = (context as unknown as { __ops: QueuedOp[] }).__ops;
+          const results: unknown[] = [];
+          for (const op of queued) {
+            switch (op.method) {
+              case "goto": {
+                const target = String(op.args[0]);
+                assertSafeNavigationUrl(target);
+                results.push(await tab.page.goto(target, { waitUntil: "domcontentloaded", timeout: 15_000 }));
+                break;
+              }
+              case "click": results.push(await tab.page.click(String(op.args[0]), { timeout: 5_000 })); break;
+              case "fill": results.push(await tab.page.fill(String(op.args[0]), String(op.args[1] ?? ""), { timeout: 5_000 })); break;
+              case "hover": results.push(await tab.page.hover(String(op.args[0]), { timeout: 5_000 })); break;
+              case "dragAndDrop": results.push(await tab.page.dragAndDrop(String(op.args[0]), String(op.args[1]), { timeout: 10_000 })); break;
+              case "waitForSelector": results.push(await tab.page.waitForSelector(String(op.args[0]), { state: "visible", timeout: 10_000 })); break;
+              case "waitForURL": results.push(await tab.page.waitForURL(String(op.args[0]), { timeout: 10_000 })); break;
+              case "waitForLoadState": results.push(await tab.page.waitForLoadState(String(op.args[0] ?? "networkidle"))); break;
+              case "evaluate": {
+                throw new Error("page.evaluate is not allowed in browser.runCode. Enable and use the browser.evaluate tool instead");
+              }
+              case "screenshot": {
+                const options = (op.args[0] && typeof op.args[0] === "object" ? op.args[0] : {}) as { path?: string; fullPage?: boolean; type?: string };
+                const out = options.path ? resolveAuthorizedPath(workspaceRoot, options.path) : path.join(workspaceRoot, `arc-shot-${Date.now()}.${options.type === "jpeg" ? "jpeg" : "png"}`);
+                results.push(await tab.page.screenshot({ path: out, fullPage: !!options.fullPage, type: options.type === "jpeg" ? "jpeg" : "png" }));
+                break;
+              }
+              case "content": results.push(await tab.page.content()); break;
+              case "url": results.push(tab.page.url()); break;
+              default: throw new Error(`Unsupported Playwright operation: ${op.method}`);
+            }
+          }
+          return { ok: true, output: JSON.stringify(results, null, 2) ?? "(completed)" };
+        } catch (e) { return { ok: false, output: `Playwright code failed: ${(e as Error).message}` }; }
+      });
     },
     async readPage(tabId) {
-      const tab = resolveTab(tabId);
-      if (!tab) return { ok: false, output: `Unknown tab '${tabId}'.` };
-      try {
-        const html = await tab.page.content() as string;
-        const text = (await tab.page.evaluate("document.body?.innerText ?? ''")) as string;
-        return { ok: true, output: (text || html).slice(0, 4000) };
-      } catch (e) { return { ok: false, output: `Read page failed: ${(e as Error).message}` }; }
+      return runOnTab(tabId, async (tab) => {
+        try {
+          const html = await tab.page.content() as string;
+          const text = (await tab.page.evaluate("document.body?.innerText ?? ''")) as string;
+          return { ok: true, output: (text || html).slice(0, 4000) };
+        } catch (e) { return { ok: false, output: `Read page failed: ${(e as Error).message}` }; }
+      });
     },
-    async close() { await browser.close().catch(() => undefined); },
+    async close() { await settled(browser.close()); },
     consoleLog(tabId) { const tab = resolveTab(tabId); return tab ? tab.consoleLog.map((c) => `[${c.level}] ${c.text}`) : []; },
     networkLog(tabId) { const tab = resolveTab(tabId); return tab ? tab.networkLog.map((n) => `${n.method} ${n.status} ${n.url} ${n.timing}ms`) : []; },
     domSnapshot(tabId) { const tab = resolveTab(tabId); return tab ? captureSummary(tab) : ""; },
@@ -365,7 +379,7 @@ export async function createBrowser(kind: BrowserKind = "chromium", headless = t
     async closeTab(tabId) {
       const tab = tabs.get(tabId);
       if (!tab) return { ok: false, output: `Unknown tab '${tabId}'.` };
-      await tab.page.close().catch(() => undefined);
+      await settled(tab.page.close());
       tabs.delete(tabId);
       if (activeTabId === tabId) {
         const next = tabs.keys().next().value as string | undefined;
@@ -381,9 +395,9 @@ export async function createBrowser(kind: BrowserKind = "chromium", headless = t
     async intercept(pattern, mock) {
       try {
         const rule = mock ?? {};
-        interceptRules.set(pattern, rule);
+        rules.set(pattern, rule);
         await ctx.route(pattern, async (route: PlaywrightRoute) => {
-          const active = interceptRules.get(pattern);
+          const active = rules.get(pattern);
           if (!active) { await route.continue(); return; }
           if (active.block) { await route.abort(); return; }
           await route.fulfill({ status: active.status ?? 200, contentType: active.contentType ?? "application/json", body: active.body ?? "" });
@@ -392,9 +406,9 @@ export async function createBrowser(kind: BrowserKind = "chromium", headless = t
       } catch (e) { return { ok: false, output: `Intercept failed: ${(e as Error).message}` }; }
     },
     async unintercept(pattern) {
-      if (!interceptRules.has(pattern)) return { ok: false, output: `No active interception for '${pattern}'.` };
+      if (!rules.has(pattern)) return { ok: false, output: `No active interception for '${pattern}'.` };
       try {
-        interceptRules.delete(pattern);
+        rules.delete(pattern);
         await ctx.unroute(pattern);
         return { ok: true, output: `Stopped intercepting '${pattern}'.` };
       } catch (e) { return { ok: false, output: `Unintercept failed: ${(e as Error).message}` }; }
@@ -403,29 +417,15 @@ export async function createBrowser(kind: BrowserKind = "chromium", headless = t
   return adapter;
 }
 function stubAdapter(message: string): BrowserAdapter {
+  const no = (): { ok: boolean; output: string } => ({ ok: false, output: message });
   return {
-    async navigate() { return { ok: false, output: message }; },
-    async click() { return { ok: false, output: message }; },
-    async type() { return { ok: false, output: message }; },
-    async screenshot() { return { ok: false, output: message }; },
-    async evaluate() { return { ok: false, output: message }; },
-    async readDom() { return { ok: false, output: message }; },
-    async readPage() { return { ok: false, output: message }; },
-    async hover() { return { ok: false, output: message }; },
-    async scroll() { return { ok: false, output: message }; },
-    async waitFor() { return { ok: false, output: message }; },
-    async drag() { return { ok: false, output: message }; },
-    async dialog() { return { ok: false, output: message }; },
-    async runCode() { return { ok: false, output: message }; },
-    async close() {},
-    consoleLog() { return []; },
-    networkLog() { return []; },
-    domSnapshot() { return message; },
-    async newTab() { return { ok: false, output: message }; },
-    async switchTab() { return { ok: false, output: message }; },
-    async closeTab() { return { ok: false, output: message }; },
-    async listTabs() { return { ok: false, output: message, tabs: [] }; },
-    async intercept() { return { ok: false, output: message }; },
-    async unintercept() { return { ok: false, output: message }; },
-  };
+    navigate: no, click: no, type: no, screenshot: no, evaluate: no, readDom: no,
+    readPage: no, hover: no, scroll: no, waitFor: no, drag: no, dialog: no,
+    runCode: no, close: async () => {},
+    consoleLog: () => [], networkLog: () => [],
+    domSnapshot: () => message,
+    newTab: no, switchTab: no, closeTab: no,
+    listTabs: async () => ({ ok: false, output: message, tabs: [] }),
+    intercept: no, unintercept: no,
+  } as unknown as BrowserAdapter;
 }

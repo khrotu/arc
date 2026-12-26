@@ -1,6 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type { ChatMessage } from "../protocol/protocol.js";
-export interface ChatMeta {
+import type { ChatMessage, TurnStatRecord } from "../protocol/protocol.js";export interface ChatMeta {
   id: string;
   title: string;
   createdAt: number;
@@ -20,16 +19,34 @@ export interface ChatSnapshot {
   currentId?: string;
   messages: Record<string, unknown[]>;
   steps: Record<string, unknown[]>;
+  turnStats?: Record<string, Record<string, TurnStatRecord>>;
+}
+const MAX_TURN_STATS_PER_CHAT = 5000;
+export function stripHiddenMessages(msgs: ChatMessage[]): ChatMessage[] {
+  let cleaned: ChatMessage[] | undefined;
+  const seen = new Set<string>();
+  for (let i = 0; i < msgs.length; i++) {
+    const m = msgs[i];
+    const id = typeof m?.id === "string" ? m.id : "";
+    if (m?.hidden || (id && seen.has(id))) {
+      if (!cleaned) cleaned = msgs.slice(0, i);
+      continue;
+    }
+    if (id) seen.add(id);
+    if (cleaned) cleaned.push(m);
+  }
+  return cleaned ?? msgs;
 }
 export class ChatHistory {
   private chats: ChatMeta[] = [];
   private currentId: string | undefined;
-  private messages: Record<string, unknown[]> = {};
+  private messages: Record<string, ChatMessage[]> = {};
   private steps: Record<string, unknown[]> = {};
+  private turnStats: Record<string, Record<string, TurnStatRecord>> = {};
   private maxMessages = 100000;
   private maxSteps = 200000;
   private maxSerializedBytes = 512 * 1024 * 1024;
-  load(input: { chats?: ChatMeta[]; currentId?: string; messages?: Record<string, unknown[]>; steps?: Record<string, unknown[]> }) {
+  load(input: { chats?: ChatMeta[]; currentId?: string; messages?: Record<string, unknown[]>; steps?: Record<string, unknown[]>; turnStats?: Record<string, Record<string, TurnStatRecord>> }) {
     const seen = new Set<string>();
     const metas = (input.chats ?? []).filter((c) => {
       if (!c || typeof c.id !== "string" || c.id.length === 0) return false;
@@ -40,29 +57,28 @@ export class ChatHistory {
     });
     metas.sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
     this.chats = metas.slice(0, 1000);
-    this.messages = {};
-    for (const id of Object.keys(input.messages ?? {})) {
-      const v = input.messages![id];
-      if (seen.has(id) && Array.isArray(v)) this.messages[id] = v;
-    }
-    this.steps = {};
-    for (const id of Object.keys(input.steps ?? {})) {
-      const v = input.steps![id];
-      if (seen.has(id) && Array.isArray(v)) this.steps[id] = v;
-    }
+    this.messages = pickChats(input.messages, seen);
+    this.steps = pickChats(input.steps, seen);
+    this.turnStats = sanitizeTurnStats(input.turnStats, seen);
     this.currentId = seen.has(input.currentId ?? "") ? input.currentId : this.chats[0]?.id;
     for (const c of this.chats) {
       this.messages[c.id] = this.messages[c.id] ?? [];
       this.steps[c.id] = this.steps[c.id] ?? [];
+      this.turnStats[c.id] = this.turnStats[c.id] ?? {};
     }
     for (const id of Object.keys(this.messages)) this.trimChat(id);
   }
   snapshot(): ChatSnapshot {
     const messages: Record<string, unknown[]> = {};
-    for (const [k, v] of Object.entries(this.messages)) messages[k] = [...v];
+    for (const [k, v] of Object.entries(this.messages)) {
+      const cleaned = stripHiddenMessages(v);
+      messages[k] = cleaned === v ? v : cleaned;
+    }
     const steps: Record<string, unknown[]> = {};
-    for (const [k, v] of Object.entries(this.steps)) steps[k] = [...v];
-    return { chats: this.chats.map((c) => ({ ...c })), currentId: this.currentId, messages, steps };
+    for (const [k, v] of Object.entries(this.steps)) steps[k] = v;
+    const turnStats: Record<string, Record<string, TurnStatRecord>> = {};
+    for (const [k, v] of Object.entries(this.turnStats)) turnStats[k] = v;
+    return { chats: this.chats.map((c) => ({ ...c })), currentId: this.currentId, messages, steps, turnStats };
   }
   list(): ChatMeta[] {
     return this.chats.slice().sort((a, b) => b.updatedAt - a.updatedAt);
@@ -83,6 +99,7 @@ export class ChatHistory {
     this.currentId = c.id;
     this.messages[c.id] = [];
     this.steps[c.id] = [];
+    this.turnStats[c.id] = {};
     return c;
   }
   ensure(id?: string): ChatMeta {
@@ -123,6 +140,7 @@ export class ChatHistory {
     this.chats.push(clean);
     this.messages[meta.id] = Array.isArray(messages) ? [...messages] : [];
     this.steps[meta.id] = Array.isArray(steps) ? [...steps] : [];
+    this.turnStats[meta.id] = {};
     this.trimChat(meta.id);
     return true;
   }
@@ -130,6 +148,7 @@ export class ChatHistory {
     this.chats = this.chats.filter((c) => c.id !== id);
     delete this.messages[id];
     delete this.steps[id];
+    delete this.turnStats[id];
     if (this.currentId === id) {
       let latest: ChatMeta | undefined;
       for (const c of this.chats) {
@@ -162,7 +181,7 @@ export class ChatHistory {
     return this.messages[id] ?? [];
   }
   setMessages(id: string, msgs: unknown[]): void {
-    this.messages[id] = Array.isArray(msgs) ? [...msgs] : [];
+    this.messages[id] = Array.isArray(msgs) ? [...(msgs as ChatMessage[])] : [];
     this.trimChat(id);
   }
   setSteps(id: string, s: unknown[]): void {
@@ -171,6 +190,34 @@ export class ChatHistory {
   }
   getSteps(id: string): unknown[] {
     return this.steps[id] ?? [];
+  }
+  getTurnStats(id: string): Record<string, TurnStatRecord> {
+    return this.turnStats[id] ?? {};
+  }
+  setTurnStats(id: string, stats: Record<string, TurnStatRecord>): void {
+    const clean: Record<string, TurnStatRecord> = {};
+    for (const [k, v] of Object.entries(stats ?? {})) {
+      if (typeof k !== "string" || !k || v === null || typeof v !== "object") continue;
+      const s = v as TurnStatRecord;
+      if (!Number.isFinite(s.startTs)) continue;
+      clean[k] = {
+        startTs: Math.floor(s.startTs),
+        ...(Number.isFinite(s.firstTokenTs) ? { firstTokenTs: Math.floor(s.firstTokenTs as number) } : {}),
+        ...(Number.isFinite(s.endTs) ? { endTs: Math.floor(s.endTs as number) } : {}),
+        prompt: Math.max(0, Math.floor(s.prompt ?? 0)),
+        completion: Math.max(0, Math.floor(s.completion ?? 0)),
+        thinking: Math.max(0, Math.floor(s.thinking ?? 0)),
+        cost: typeof s.cost === "number" && Number.isFinite(s.cost) ? s.cost : 0,
+        ...(typeof s.costIn === "number" && Number.isFinite(s.costIn) ? { costIn: s.costIn } : {}),
+        ...(typeof s.costOut === "number" && Number.isFinite(s.costOut) ? { costOut: s.costOut } : {}),
+      };
+    }
+    const ids = Object.keys(clean).sort((a, b) => (clean[a].startTs ?? 0) - (clean[b].startTs ?? 0));
+    while (ids.length > MAX_TURN_STATS_PER_CHAT) {
+      const drop = ids.shift()!;
+      delete clean[drop];
+    }
+    this.turnStats[id] = clean;
   }
   search(query: string, limit = 50): { chat: ChatMeta; matches: { index: number; text: string }[] }[] {
     if (!query.trim()) return [];
@@ -181,30 +228,7 @@ export class ChatHistory {
       const msgs = this.messages[chat.id] ?? [];
       const matches: { index: number; text: string }[] = [];
       for (let i = 0; i < msgs.length; i++) {
-        const m = msgs[i] as { role?: string; content?: unknown; toolCalls?: { id?: string; name?: string; args?: unknown; function?: { name?: string; arguments?: string } }[]; name?: string };
-        const texts: string[] = [];
-        if (typeof m.content === "string") texts.push(m.content);
-        else if (Array.isArray(m.content)) {
-          for (const part of m.content) {
-            if (typeof part === "string") texts.push(part);
-            else if (part && typeof (part as { text?: unknown }).text === "string") texts.push((part as { text: string }).text);
-          }
-        }
-        if (m.role === "assistant" && Array.isArray(m.toolCalls)) {
-          for (const tc of m.toolCalls) {
-            const name = tc?.name ?? tc?.function?.name;
-            if (name) texts.push(name);
-            const args = tc?.args ?? tc?.function?.arguments;
-            if (typeof args === "string") texts.push(args);
-            else if (args !== undefined) {
-              try {
-                const s = JSON.stringify(args);
-                if (typeof s === "string") texts.push(s);
-              } catch { }
-            }
-          }
-        }
-        if (m.role === "tool" && typeof m.name === "string") texts.push(m.name);
+        const texts = messageSearchTexts(msgs[i]);
         for (const t of texts) {
           if (t.toLowerCase().includes(lower)) {
             matches.push({ index: i, text: t.slice(0, 200) });
@@ -220,55 +244,104 @@ export class ChatHistory {
     return results;
   }
   private trimChat(id: string): void {
-    const msgs = this.messages[id];
-    if (msgs && msgs.length > this.maxMessages) {
-      this.messages[id] = msgs.slice(-this.maxMessages);
+    const stores: [Record<string, unknown[]>, number][] = [[this.messages, this.maxMessages], [this.steps, this.maxSteps]];
+    for (const [store, max] of stores) {
+      const items = store[id];
+      if (items && items.length > max) store[id] = items.slice(-max);
+      if (store[id]) store[id] = trimSerialized(store[id], this.maxSerializedBytes);
     }
-    if (this.messages[id]) this.messages[id] = trimSerialized(this.messages[id], this.maxSerializedBytes);
-    const steps = this.steps[id];
-    if (steps && steps.length > this.maxSteps) {
-      this.steps[id] = steps.slice(-this.maxSteps);
-    }
-    if (this.steps[id]) this.steps[id] = trimSerialized(this.steps[id], this.maxSerializedBytes);
   }
+}
+function pickChats(src: Record<string, unknown[]> | undefined, seen: Set<string>): Record<string, ChatMessage[]> {
+  const out: Record<string, ChatMessage[]> = {};
+  for (const id of Object.keys(src ?? {})) {
+    const v = src![id];
+    if (seen.has(id) && Array.isArray(v)) out[id] = stripHiddenMessages(v as ChatMessage[]);
+  }
+  return out;
+}
+function sanitizeTurnStats(src: Record<string, Record<string, TurnStatRecord>> | undefined, seen: Set<string>): Record<string, Record<string, TurnStatRecord>> {
+  const out: Record<string, Record<string, TurnStatRecord>> = {};
+  for (const id of Object.keys(src ?? {})) {
+    if (!seen.has(id)) continue;
+    const perChat = (src as Record<string, Record<string, TurnStatRecord>>)[id];
+    if (perChat === null || typeof perChat !== "object" || Array.isArray(perChat)) continue;
+    const clean: Record<string, TurnStatRecord> = {};
+    for (const [k, v] of Object.entries(perChat)) {
+      if (typeof k !== "string" || !k || v === null || typeof v !== "object") continue;
+      const s = v as TurnStatRecord;
+      if (!Number.isFinite(s.startTs)) continue;
+      clean[k] = {
+        startTs: Math.floor(s.startTs),
+        ...(Number.isFinite(s.firstTokenTs) ? { firstTokenTs: Math.floor(s.firstTokenTs as number) } : {}),
+        ...(Number.isFinite(s.endTs) ? { endTs: Math.floor(s.endTs as number) } : {}),
+        prompt: Math.max(0, Math.floor((s.prompt as number) ?? 0)),
+        completion: Math.max(0, Math.floor((s.completion as number) ?? 0)),
+        thinking: Math.max(0, Math.floor((s.thinking as number) ?? 0)),
+        cost: typeof s.cost === "number" && Number.isFinite(s.cost) ? s.cost : 0,
+        ...(typeof s.costIn === "number" && Number.isFinite(s.costIn) ? { costIn: s.costIn } : {}),
+        ...(typeof s.costOut === "number" && Number.isFinite(s.costOut) ? { costOut: s.costOut } : {}),
+      };
+    }
+    const ids = Object.keys(clean).sort((a, b) => (clean[a].startTs ?? 0) - (clean[b].startTs ?? 0));
+    while (ids.length > MAX_TURN_STATS_PER_CHAT) {
+      const drop = ids.shift()!;
+      delete clean[drop];
+    }
+    out[id] = clean;
+  }
+  return out;
+}
+function messageSearchTexts(m: unknown): string[] {
+  const msg = m as {
+    role?: string; content?: unknown; name?: string;
+    toolCalls?: { id?: string; name?: string; args?: unknown; function?: { name?: string; arguments?: string } }[];
+  };
+  const texts: string[] = [];
+  if (typeof msg.content === "string") texts.push(msg.content);
+  else if (Array.isArray(msg.content)) {
+    for (const part of msg.content) {
+      if (typeof part === "string") texts.push(part);
+      else if (part && typeof (part as { text?: unknown }).text === "string") texts.push((part as { text: string }).text);
+    }
+  }
+  if (msg.role === "assistant" && Array.isArray(msg.toolCalls)) {
+    for (const tc of msg.toolCalls) {
+      const name = tc?.name ?? tc?.function?.name;
+      if (name) texts.push(name);
+      const args = tc?.args ?? tc?.function?.arguments;
+      if (typeof args === "string") texts.push(args);
+      else if (args !== undefined) {
+        try {
+          const s = JSON.stringify(args);
+          if (typeof s === "string") texts.push(s);
+        } catch { }
+      }
+    }
+  }
+  if (msg.role === "tool" && typeof msg.name === "string") texts.push(msg.name);
+  return texts;
 }
 function toolCallIds(m: unknown): string[] {
   const calls = (m as { toolCalls?: { id?: unknown }[] }).toolCalls;
   if (!Array.isArray(calls)) return [];
   return calls.map((c) => String(c?.id ?? "")).filter((s) => s.length > 0);
 }
-function roughSize(v: unknown, budget: number, seen?: Set<object>): number {
-  if (typeof v === "string") return Math.min(Buffer.byteLength(v), budget + 1);
-  if (v === undefined || v === null) return 4;
-  if (typeof v === "number" || typeof v === "boolean") return 8;
-  if (typeof v !== "object") return 8;
-  seen = seen ?? new Set();
-  if (seen.has(v)) return 16;
-  seen.add(v);
-  let total = 2;
-  if (Array.isArray(v)) {
-    for (const item of v) {
-      total += roughSize(item, budget, seen) + 1;
-      if (total > budget) return total;
-    }
-    return total;
+function msgBytes(v: unknown): number | undefined {
+  try {
+    const s = JSON.stringify(v);
+    return s === undefined ? undefined : Buffer.byteLength(s);
+  } catch {
+    return;
   }
-  for (const [k, item] of Object.entries(v as Record<string, unknown>)) {
-    total += Buffer.byteLength(k) + roughSize(item, budget, seen) + 3;
-    if (total > budget) return total;
-  }
-  return total;
 }
 function trimSerialized(items: unknown[], maxBytes: number): unknown[] {
   let bytes = 0;
   const kept: unknown[] = [];
   for (let index = items.length - 1; index >= 0; index--) {
-    if (roughSize(items[index], Math.min(maxBytes, 64 * 1024 * 1024)) > Math.min(maxBytes, 64 * 1024 * 1024)) continue;
-    let size: number;
-    try { size = Buffer.byteLength(JSON.stringify(items[index])); }
-    catch { continue; }
+    const size = msgBytes(items[index]);
+    if (size === undefined || size > maxBytes) continue;
     if (kept.length && bytes + size > maxBytes) break;
-    if (size > maxBytes) continue;
     bytes += size;
     kept.push(items[index]);
   }

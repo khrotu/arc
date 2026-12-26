@@ -24,12 +24,12 @@ describe("ModeRegistry save/delete", () => {
   it("reloads a saved custom mode from disk", async () => {
     const registry = new ModeRegistry(root);
     await registry.load();
-    await registry.save({ slug: "reviewer", roleDefinition: "You review code.", allowedTools: ["file.read"], description: "d", whenToUse: "w", model: "gpt-5" });
+    await registry.save({ slug: "reviewer", roleDefinition: "You review code.", allowedTools: ["file.read"], description: "d", whenToUse: "w", model: "krill-code-1" });
     const registry2 = new ModeRegistry(root);
     await registry2.load();
     const mode = registry2.get("reviewer");
     expect(mode?.allowedTools).toEqual(["file.read"]);
-    expect(mode?.model).toBe("gpt-5");
+    expect(mode?.model).toBe("krill-code-1");
   });
   it("rejects a mode with an invalid slug", async () => {
     const registry = new ModeRegistry(root);

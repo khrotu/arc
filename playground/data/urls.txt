@@ -1,15 +1,15 @@
 # URLs for web.fetch and web.search tool testing
 
 ## web.fetch URLs
-1. https://example.com — Simple HTML page (should return raw HTML)
-2. https://httpbin.org/html — Structured HTML with known content
-3. https://httpbin.org/json — JSON response
-4. https://httpbin.org/status/404 — Deliberate 404 for error handling (expect ok:false)
-5. https://this-domain-does-not-exist-arc-test.invalid — DNS failure for error handling
+1. https://example.com - Simple HTML page (should return raw HTML)
+2. https://httpbin.org/html - Structured HTML with known content
+3. https://httpbin.org/json - JSON response
+4. https://httpbin.org/status/404 - Deliberate 404 for error handling (expect ok:false)
+5. https://this-domain-does-not-exist-arc-test.invalid - DNS failure for error handling
 
 ## web.search queries
 Use `web.search` with these terms to verify the search tool works.
 `count` caps results (default 10, max 20):
-1. "Arc agentic coding assistant VS Code extension" — should find the Arc extension
-2. "TypeScript type narrowing best practices" — programming topic, try count=5 vs count=20
-3. "REPLACE_ME in code search" — rare query; few/no results is a valid outcome, log how you distinguished "no results" from backend failure
+1. "Arc agentic coding assistant VS Code extension" - should find the Arc extension
+2. "TypeScript type narrowing best practices" - programming topic, try count=5 vs count=20
+3. "REPLACE_ME in code search" - rare query; few/no results is a valid outcome, log how you distinguished "no results" from backend failure

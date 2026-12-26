@@ -1,8 +1,16 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
+interface FakeSentMessage { role?: unknown; content: unknown }
+interface FakeSendOptions { justification?: string; tools?: unknown; [key: string]: unknown }
+interface FakeChatModel {
+  id: string; name: string; vendor: string; family: string; maxInputTokens: number;
+  capabilities: { imageInput: boolean; toolCalling: boolean };
+  countTokens: () => Promise<number>;
+  sendRequest: (messages: FakeSentMessage[], options: FakeSendOptions) => Promise<{ stream: AsyncIterable<unknown> }>;
+}
 const store = vi.hoisted(() => ({
-  models: [] as any[],
-  sent: [] as { messages: any[]; options: any }[],
-  sendImpl: undefined as undefined | ((messages: any[], options: any) => any),
+  models: [] as FakeChatModel[],
+  sent: [] as { messages: FakeSentMessage[]; options: FakeSendOptions }[],
+  sendImpl: undefined as undefined | ((messages: FakeSentMessage[], options: FakeSendOptions) => unknown),
   modelListeners: [] as (() => void)[],
   noDataPart: false,
 }));
@@ -32,7 +40,7 @@ vi.mock("vscode", () => {
     User: (content: unknown) => ({ role: 1, content }),
     Assistant: (content: unknown) => ({ role: 2, content }),
   };
-  const mocked: Record<string, any> = {
+  const mocked: Record<string, unknown> = {
     LanguageModelTextPart,
     LanguageModelToolCallPart,
     LanguageModelToolResultPart,
@@ -72,35 +80,36 @@ vi.mock("@arc/host", async () => {
   };
 });
 import { createVscodeLmTransport, listVscodeLmModels, getVscodeLmVisionSupport } from "../src/extension/vscode-lm-transport.ts";
-import type { ModelDescriptor, ProviderConfig, StreamEvent } from "@arc/host";
-function fakeModel(overrides: Record<string, any> = {}) {
+import type { ModelDescriptor, ProviderConfig, StreamEvent, ChatMessage, ToolSpec, StreamRequest } from "@arc/host";
+function fakeModel(overrides: Record<string, unknown> = {}): FakeChatModel {
   return {
-    id: "copilot/gpt-4o",
-    name: "GPT-4o",
+    id: "copilot/krill-code-1",
+    name: "Krill Code 1",
     vendor: "copilot",
-    family: "gpt-4o",
+    family: "krill-code-1",
     maxInputTokens: 64000,
     capabilities: { imageInput: true, toolCalling: true },
     countTokens: vi.fn(async () => 7),
-    sendRequest: vi.fn(async (messages: any[], options: any) => {
+    sendRequest: vi.fn(async (messages: FakeSentMessage[], options: FakeSendOptions) => {
       store.sent.push({ messages, options });
       if (store.sendImpl) return store.sendImpl(messages, options);
       const { LanguageModelTextPart } = await import("vscode");
+      const TextPart = LanguageModelTextPart as unknown as new (value: string) => unknown;
       return {
         stream: (async function* () {
-          yield new (LanguageModelTextPart as any)("hello ");
-          yield new (LanguageModelTextPart as any)("world");
+          yield new TextPart("hello ");
+          yield new TextPart("world");
         })(),
       };
     }),
     ...overrides,
-  };
+  } as unknown as FakeChatModel;
 }
-function req(modelId = "m1", remoteModel = "copilot/gpt-4o", messages: any[] = [{ id: "u1", role: "user", content: "hi", ts: 1 }], tools?: any): any {
+function req(modelId = "m1", remoteModel = "copilot/krill-code-1", messages: (ChatMessage & { images?: unknown })[] = [{ id: "u1", role: "user", content: "hi", ts: 1 }], tools?: ToolSpec[]): StreamRequest {
   const model = {
     id: modelId,
     label: "Test",
-    tier: "default",
+    tier: "high",
     contextWindow: 64000,
     costPer1mIn: 0,
     costPer1mOut: 0,
@@ -126,7 +135,7 @@ describe("listVscodeLmModels", () => {
   it("maps vscode models to id/name/vendor/family", async () => {
     store.models = [fakeModel()];
     await expect(listVscodeLmModels()).resolves.toEqual([
-      { id: "copilot/gpt-4o", name: "GPT-4o", vendor: "copilot", family: "gpt-4o", maxInputTokens: 64000 },
+      { id: "copilot/krill-code-1", name: "Krill Code 1", vendor: "copilot", family: "krill-code-1", maxInputTokens: 64000 },
     ]);
   });
 });
@@ -136,7 +145,7 @@ describe("createVscodeLmTransport", () => {
     const t = createVscodeLmTransport();
     const events = await collect(
       await t.stream(
-        req("m1", "copilot/gpt-4o", [
+        req("m1", "copilot/krill-code-1", [
           { id: "s1", role: "system", content: "Be concise.", ts: 1 },
           { id: "u1", role: "user", content: "hi", ts: 2 },
         ]),
@@ -157,19 +166,19 @@ describe("createVscodeLmTransport", () => {
     const { LanguageModelToolCallPart } = await import("vscode");
     store.sendImpl = () => ({
       stream: (async function* () {
-        yield new (LanguageModelToolCallPart as any)("c1", "fileread", { path: "a.ts" });
+        yield new (LanguageModelToolCallPart as unknown as new (callId: string, name: string, input: object) => unknown)("c1", "fileread", { path: "a.ts" });
       })(),
     });
     store.models = [fakeModel()];
     const t = createVscodeLmTransport();
     const events = await collect(
       await t.stream(
-        req("m1", "copilot/gpt-4o", [{ id: "u1", role: "user", content: "read it", ts: 1 }], [
+        req("m1", "copilot/krill-code-1", [{ id: "u1", role: "user", content: "read it", ts: 1 }], [
           { name: "file.read", description: "Read a file", parameters: { type: "object" } },
         ]),
       ),
     );
-    const toolCall = events.find((e) => e.type === "tool_call") as any;
+    const toolCall = events.find((e) => e.type === "tool_call");
     expect(toolCall).toMatchObject({ id: "c1", name: "file.read", args: { path: "a.ts" } });
     expect(store.sent[0].options.tools).toEqual([
       { name: "fileread", description: "Read a file", inputSchema: { type: "object" } },
@@ -180,7 +189,7 @@ describe("createVscodeLmTransport", () => {
     const t = createVscodeLmTransport({ warmupMs: 5 });
     await collect(await t.stream(req()));
     const { lm } = await import("vscode");
-    expect((lm.selectChatModels as any).mock.calls[0]).toEqual([]);
+    expect(vi.mocked(lm.selectChatModels).mock.calls[0]).toEqual([]);
   });
   it("waits for late-activating providers via onDidChangeChatModels", async () => {
     store.models = [];
@@ -197,7 +206,7 @@ describe("createVscodeLmTransport", () => {
     store.models = [fakeModel()];
     const t = createVscodeLmTransport({ warmupMs: 5 });
     await expect(t.stream(req("m1", "copilot/retired-model"))).rejects.toThrow(
-      /'copilot\/retired-model' was not found.*copilot\/gpt-4o/,
+      /'copilot\/retired-model' was not found.*copilot\/krill-code-1/,
     );
   });
   it("throws actionable guidance when no models are available", async () => {
@@ -210,7 +219,7 @@ describe("createVscodeLmTransport", () => {
     const t = createVscodeLmTransport({ warmupMs: 5 });
     await collect(
       await t.stream(
-        req("m1", "copilot/gpt-4o", [
+        req("m1", "copilot/krill-code-1", [
           {
             id: "u1",
             role: "user",
@@ -221,7 +230,7 @@ describe("createVscodeLmTransport", () => {
         ]),
       ),
     );
-    const content = store.sent[0].messages[0].content as any[];
+    const content: unknown = store.sent[0].messages[0].content;
     expect(Array.isArray(content)).toBe(true);
     expect(content).toHaveLength(2);
     expect(content[0]).toMatchObject({ value: "what is this" });
@@ -233,7 +242,7 @@ describe("createVscodeLmTransport", () => {
     const t = createVscodeLmTransport({ warmupMs: 5 });
     await collect(
       await t.stream(
-        req("m1", "copilot/gpt-4o", [
+        req("m1", "copilot/krill-code-1", [
           {
             id: "u1",
             role: "user",
@@ -252,7 +261,7 @@ describe("createVscodeLmTransport", () => {
     const t = createVscodeLmTransport({ warmupMs: 5 });
     await collect(
       await t.stream(
-        req("m1", "copilot/gpt-4o", [
+        req("m1", "copilot/krill-code-1", [
           {
             id: "u1",
             role: "user",
@@ -266,7 +275,7 @@ describe("createVscodeLmTransport", () => {
     expect(store.sent[0].messages[0].content).toBe("what is this");
   });
   it("reports vision support from model capabilities", async () => {
-    const model = req("m1", "copilot/gpt-4o").model;
+    const model = req("m1", "copilot/krill-code-1").model;
     store.models = [fakeModel()];
     await expect(getVscodeLmVisionSupport(model, "p1", { warmupMs: 5 })).resolves.toBe(true);
     store.models = [fakeModel({ capabilities: { imageInput: false } })];

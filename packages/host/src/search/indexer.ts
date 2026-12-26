@@ -1,6 +1,7 @@
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { globToRegExp } from "../util/glob.js";
+import { yieldToEventLoop } from "../util/sched.js";
 const DEFAULT_EXCLUDE = [
   "**/node_modules/**", "**/.git/**", "**/dist/**", "**/out/**", "**/build/**",
   "**/.next/**", "**/.vscode/**", "**/coverage/**", "**/.cache/**",
@@ -16,6 +17,7 @@ export async function walk(
 ): Promise<string[]> {
   const out: string[] = [];
   const maxFiles = opts.maxFiles ?? 50_000;
+  let visited = 0;
   async function visit(dir: string) {
     if (out.length >= maxFiles) return;
     let entries: import("node:fs").Dirent[];
@@ -37,17 +39,12 @@ export async function walk(
         if (opts.ignore?.isIgnored(rel)) continue;
         if (matchesAny(rel, include)) out.push(rel);
       }
+      if (++visited % 512 === 0) await yieldToEventLoop();
     }
   }
   await visit(root);
   return out;
 }
 export function matchesAny(p: string, patterns: string[]): boolean {
-  for (const pat of patterns) {
-    if (matchGlob(p, pat)) return true;
-  }
-  return false;
-}
-function matchGlob(path: string, pattern: string): boolean {
-  return globToRegExp(pattern).test(path);
+  return patterns.some((pat) => globToRegExp(pat).test(p));
 }

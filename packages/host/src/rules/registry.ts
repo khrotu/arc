@@ -59,9 +59,9 @@ export class RuleRegistry {
   get(name: string): RuleEntry | undefined { return this.rules.get(name); }
   list(): RuleEntry[] { return [...this.rules.values()]; }
   async create(name: string, glob: string, description: string, body: string, scope: "workspace" | "global" = "workspace"): Promise<void> {
-    if (!/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$/.test(name)) throw new Error("Rule name must be a safe 1-64 character slug.");
+    if (!/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$/.test(name)) throw new Error("Rule name must be a safe 1-64 character slug");
     for (const [label, value] of [["glob", glob], ["description", description]] as const) {
-      if (/[\r\n]/.test(value) || value.includes("---")) throw new Error(`Rule ${label} must be a single line without frontmatter delimiters.`);
+      if (/[\r\n]/.test(value) || value.includes("---")) throw new Error(`Rule ${label} must be a single line without frontmatter delimiters`);
     }
     const dir = path.join(scope === "global" ? getArcDir() : getWorkspaceArcDir(this.workspaceRoot), "rules");
     await fs.mkdir(dir, { recursive: true });
@@ -92,12 +92,11 @@ export class RuleRegistry {
     };
     for (const dir of dirs) {
       try {
-        const localRoot = this.workspaceRoot ? getLocalWorkspaceArcDir(this.workspaceRoot) : "";
-        const isLocal = !!localRoot && (dir === localRoot || dir.startsWith(localRoot + path.sep));
-        if (isLocal && !fsSync.existsSync(dir)) continue;
-        if (!isLocal) fsSync.mkdirSync(dir, { recursive: true });
-        const w = fsSync.watch(dir, { recursive: true }, () => schedule());
-        this.watchers.push(w);
+        if (!fsSync.existsSync(dir)) {
+          if (this.workspaceRoot && dir.startsWith(getLocalWorkspaceArcDir(this.workspaceRoot))) continue;
+          fsSync.mkdirSync(dir, { recursive: true });
+        }
+        this.watchers.push(fsSync.watch(dir, { recursive: true }, () => schedule()));
       } catch { }
     }
     return () => this.stopWatching();
@@ -117,16 +116,14 @@ function diffRules(before: Map<string, RuleEntry>, after: Map<string, RuleEntry>
     if (!prev) added.push(name);
     else if (prev.body !== rule.body || prev.glob !== rule.glob || prev.description !== rule.description) changed.push(name);
   }
-  for (const name of before.keys()) {
-    if (!after.has(name)) removed.push(name);
-  }
+  for (const name of before.keys()) if (!after.has(name)) removed.push(name);
   return { added, removed, changed };
 }
 function parseRule(name: string, raw: string, scope: "workspace" | "global"): RuleEntry | undefined {
-  const fm = extractYaml(raw);
-  const body = bodyAfterYaml(raw);
+  const { front, body } = splitFrontmatter(raw);
+  const fm = parseFlatFrontmatter(front);
   const description = (fm.description as string) || raw.match(/^#\s+(.+)$/m)?.[1]?.trim() || "";
-  if (!fm.name && !description) return undefined;
+  if (!fm.name && !description) return;
   return {
     name: (fm.name as string) || name,
     glob: fm.glob as string | undefined,
@@ -134,11 +131,5 @@ function parseRule(name: string, raw: string, scope: "workspace" | "global"): Ru
     body: body || raw,
     scope,
   };
-}
-function extractYaml(raw: string): Record<string, unknown> {
-  return parseFlatFrontmatter(splitFrontmatter(raw).front);
-}
-function bodyAfterYaml(raw: string): string {
-  return splitFrontmatter(raw).body;
 }
 export type { RuleEntry } from "./types.js";

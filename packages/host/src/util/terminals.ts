@@ -31,12 +31,12 @@ let cache: TerminalDescriptor[] | undefined;
 export function detectTerminals(): TerminalDescriptor[] {
   if (cache) return cache;
   const out: TerminalDescriptor[] = [];
-  const seenExecutables = new Set<string>();
-  const seenIds = new Set<string>();
+  const seenExe = new Set<string>();
+  const seenId = new Set<string>();
   const push = (d: TerminalDescriptor | undefined) => {
-    if (!d || seenIds.has(d.id) || seenExecutables.has(d.executable.toLowerCase())) return;
-    seenExecutables.add(d.executable.toLowerCase());
-    seenIds.add(d.id);
+    if (!d || seenId.has(d.id) || seenExe.has(d.executable.toLowerCase())) return;
+    seenExe.add(d.executable.toLowerCase());
+    seenId.add(d.id);
     out.push(d);
   };
   if (process.platform === "win32") {
@@ -107,6 +107,6 @@ export function detectTerminals(): TerminalDescriptor[] {
   return out;
 }
 export function resolveTerminal(id: string | undefined): TerminalDescriptor | undefined {
-  if (!id || id === "default") return undefined;
+  if (!id || id === "default") return;
   return detectTerminals().find((t) => t.id === id);
 }

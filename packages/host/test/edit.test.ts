@@ -136,6 +136,23 @@ function f() {
     expect(r.ok).toBe(false);
     expect(r.error).toMatch(/not found/);
   });
+  it("trims trailing whitespace while preserving CRLF endings", () => {
+    const r = applyEdit({ before: "aa\r\nbb  \r\ncc\r\n", search: "aa\nbb\ncc", replace: "ZZ" });
+    expect(r.ok).toBe(true);
+    expect(r.strategy).toBe("trim");
+    expect(r.after).toBe("ZZ\r\n");
+  });
+  it("rejects oversized needles without scanning", () => {
+    const big = Array.from({ length: 3000 }, (_, i) => `line ${i} body text here`).join("\n");
+    const needle = Array.from({ length: 2000 }, (_, i) => `nope ${i}`).join("\n");
+    const r = applyEdit({ before: big, search: needle, replace: "X" });
+    expect(r.ok).toBe(false);
+    expect(r.error).toMatch(/not found/);
+    const hit = applyEdit({ before: `${big}\nneedle-marker\n`, search: "needle-marker", replace: "FOUND" });
+    expect(hit.ok).toBe(true);
+    expect(hit.strategy).toBe("exact");
+    expect(hit.after).toContain("FOUND");
+  });
 });
 describe("file.edit empty-replace guard", () => {
   const dirs: string[] = [];
@@ -163,5 +180,101 @@ describe("file.edit empty-replace guard", () => {
     const r = await tools["file.edit"].fn({ path: "a.txt", search: block, replace: "" }, ctx);
     expect(r.ok).toBe(true);
     expect(await fs.readFile(path.join(tmp, "a.txt"), "utf-8")).toBe("keep\n\nkeep\n");
+  });
+});
+describe("file.edit batch mode", () => {
+  const dirs: string[] = [];
+  afterEach(async () => {
+    await Promise.all(dirs.splice(0).map((d) => fs.rm(d, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })));
+  });
+  async function setupBatch(): Promise<{ tmp: string; ctx: ToolContext }> {
+    const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "arc-edit-batch-"));
+    dirs.push(tmp);
+    await fs.writeFile(path.join(tmp, "a.txt"), "hello world\nfoo bar\n", "utf-8");
+    await fs.writeFile(path.join(tmp, "b.txt"), "alpha\nbeta\n", "utf-8");
+    return { tmp, ctx: { root: tmp, workspacePath: tmp } as unknown as ToolContext };
+  }
+  it("applies multi-file multi-site edits atomically", async () => {
+    const { tmp, ctx } = await setupBatch();
+    const r = await tools["file.edit"].fn(
+      {
+        edits: [
+          { file: "a.txt", search: "hello world", replace: "hi world" },
+          { file: "a.txt", search: "foo bar", replace: "baz qux" },
+          { file: "b.txt", search: "alpha", replace: "ALPHA" },
+        ],
+      },
+      ctx,
+    );
+    expect(r.ok).toBe(true);
+    expect(r.touchedFiles).toEqual(["a.txt", "b.txt"]);
+    expect(await fs.readFile(path.join(tmp, "a.txt"), "utf-8")).toBe("hi world\nbaz qux\n");
+    expect(await fs.readFile(path.join(tmp, "b.txt"), "utf-8")).toBe("ALPHA\nbeta\n");
+  });
+  it("rolls back all files when one edit fails", async () => {
+    const { tmp, ctx } = await setupBatch();
+    const r = await tools["file.edit"].fn(
+      {
+        edits: [
+          { file: "a.txt", search: "hello world", replace: "hi world" },
+          { file: "b.txt", search: "MISSING", replace: "X" },
+        ],
+      },
+      ctx,
+    );
+    expect(r.ok).toBe(false);
+    expect(r.output).toMatch(/edits\[1\]/);
+    expect(await fs.readFile(path.join(tmp, "a.txt"), "utf-8")).toBe("hello world\nfoo bar\n");
+    expect(await fs.readFile(path.join(tmp, "b.txt"), "utf-8")).toBe("alpha\nbeta\n");
+  });
+  it("rejects mixing single and batch modes", async () => {
+    const { ctx } = await setupBatch();
+    const r = await tools["file.edit"].fn({ path: "a.txt", edits: [{ file: "a.txt", search: "hello", replace: "hi" }] }, ctx);
+    expect(r.ok).toBe(false);
+    expect(r.output).toMatch(/either `edits`.*or/i);
+  });
+  it("enforces per-edit empty-replace guard with index", async () => {
+    const { ctx } = await setupBatch();
+    const r = await tools["file.edit"].fn({ edits: [{ file: "a.txt", search: "hello", replace: "" }] }, ctx);
+    expect(r.ok).toBe(false);
+    expect(r.output).toMatch(/non-empty/);
+  });
+  it("rejects ambiguous match without replaceAll", async () => {
+    const { tmp, ctx } = await setupBatch();
+    await fs.writeFile(path.join(tmp, "c.txt"), "x\nfoo\ny\nfoo\nz", "utf-8");
+    const r = await tools["file.edit"].fn({ edits: [{ file: "c.txt", search: "foo", replace: "bar" }] }, ctx);
+    expect(r.ok).toBe(false);
+    expect(await fs.readFile(path.join(tmp, "c.txt"), "utf-8")).toBe("x\nfoo\ny\nfoo\nz");
+  });
+  it("supports SEARCH/REPLACE blocks and replaceAll in batch", async () => {
+    const { tmp, ctx } = await setupBatch();
+    await fs.writeFile(path.join(tmp, "c.txt"), "x\nfoo\ny\nfoo\nz", "utf-8");
+    const block = "<<<<<<< SEARCH\nremove me\n=======\n\n>>>>>>> REPLACE";
+    await fs.writeFile(path.join(tmp, "d.txt"), "keep\nremove me\nkeep\n", "utf-8");
+    const r = await tools["file.edit"].fn(
+      {
+        edits: [
+          { file: "c.txt", search: "foo", replace: "bar", replaceAll: true },
+          { file: "d.txt", search: block, replace: "" },
+        ],
+      },
+      ctx,
+    );
+    expect(r.ok).toBe(true);
+    expect(await fs.readFile(path.join(tmp, "c.txt"), "utf-8")).toBe("x\nbar\ny\nbar\nz");
+    expect(await fs.readFile(path.join(tmp, "d.txt"), "utf-8")).toBe("keep\n\nkeep\n");
+  });
+  it("enforces max edits/files limits", async () => {
+    const { ctx } = await setupBatch();
+    const many = Array.from({ length: 21 }, () => ({ file: "a.txt", search: "hello", replace: "hi" }));
+    const r = await tools["file.edit"].fn({ edits: many }, ctx);
+    expect(r.ok).toBe(false);
+    expect(r.output).toMatch(/at most 20/);
+  });
+  it("fails cleanly for missing files without writing others", async () => {
+    const { tmp, ctx } = await setupBatch();
+    const r = await tools["file.edit"].fn({ edits: [{ file: "a.txt", search: "hello", replace: "hi" }, { file: "nope.txt", search: "x", replace: "y" }] }, ctx);
+    expect(r.ok).toBe(false);
+    expect(await fs.readFile(path.join(tmp, "a.txt"), "utf-8")).toBe("hello world\nfoo bar\n");
   });
 });

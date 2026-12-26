@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { encryptChatSnapshot, decryptChatSnapshot, CHATS_FILE_NAME } from "../src/extension/chats-codec.ts";
+import { encryptChatSnapshot, decryptChatSnapshot } from "../src/extension/chats-codec.ts";
 import type { ChatSnapshot } from "@arc/host";
 const KEY = Buffer.alloc(32, 7);
 function sampleSnapshot(): ChatSnapshot {
@@ -15,7 +15,7 @@ function sampleSnapshot(): ChatSnapshot {
         {
           id: "m2", role: "assistant", content: "Let me look.", thinking: "need to find the bug", ts: 1700000000200,
           toolCalls: [{ id: "t1", name: "file.read", args: { path: "src/index.ts" } }],
-          meta: { modelId: "deepseek-v4-pro", providerId: "deepseek", tier: "default" },
+          meta: { modelId: "krill-code-1", providerId: "krill-lm", tier: "high" },
         },
         { id: "m3", role: "tool", content: "ok", toolCallId: "t1", ts: 1700000000300 },
         {
@@ -25,13 +25,18 @@ function sampleSnapshot(): ChatSnapshot {
         },
       ],
       "chat-2": [
-        { id: "n1", role: "assistant", content: "Refactored.", ts: 1700001000100, meta: { modelId: "gpt-5.6-luna", providerId: "openai", tier: "heavy" } },
+        { id: "n1", role: "assistant", content: "Refactored.", ts: 1700001000100, meta: { modelId: "krill-write-1", providerId: "krill-lm", tier: "max" } },
       ],
     },
     steps: {
       "chat-1": [
         { id: "s1", type: "tool_group", title: "Called 1 tool", status: "done", children: [], ts: 1700000000250 },
       ],
+    },
+    turnStats: {
+      "chat-1": {
+        "m1": { startTs: 1700000000100, firstTokenTs: 1700000000300, endTs: 1700000000500, prompt: 1200, completion: 800, thinking: 100, cost: 0.00423, costIn: 0.003, costOut: 0.00123 },
+      },
     },
   };
 }
@@ -52,6 +57,119 @@ describe("chats codec", () => {
     file[file.length - 1] ^= 0xff;
     expect(() => decryptChatSnapshot(file, KEY)).toThrow();
   });
+  it("rejects a tampered header (AAD-bound)", () => {
+    const file = encryptChatSnapshot(sampleSnapshot(), KEY);
+    file[5] ^= 0x01;
+    expect(() => decryptChatSnapshot(file, KEY)).toThrow();
+  });
+  it("rejects appended trailing bytes", () => {
+    const file = encryptChatSnapshot(sampleSnapshot(), KEY);
+    const grafted = Buffer.concat([file, Buffer.from("evil", "utf8")]);
+    expect(() => decryptChatSnapshot(grafted, KEY)).toThrow();
+  });
+  it("rejects pre-AAD files with a mismatched version header", async () => {
+    const { aesGcmEncrypt } = await import("@arc/host/util");
+    const { encodeSnapshot } = await import("../src/extension/chats-codec.ts");
+    const snap = sampleSnapshot();
+    const plaintext = encodeSnapshot(snap);
+    const { iv, tag, data } = aesGcmEncrypt(KEY, plaintext);
+    const header = Buffer.alloc(10);
+    Buffer.from("ARCX1", "ascii").copy(header, 0);
+    header[5] = 4;
+    header.writeUInt32BE(28 + plaintext.length, 6);
+    const legacyFile = Buffer.concat([header, iv, tag, data]);
+    expect(() => decryptChatSnapshot(legacyFile, KEY)).toThrow();
+  });
+  it("loads consistent pre-AAD files via the migration fallback", async () => {
+    const { aesGcmEncrypt } = await import("@arc/host/util");
+    const { deflateSync } = await import("node:zlib");
+    const { encodeSnapshot } = await import("../src/extension/chats-codec.ts");
+    const snap = sampleSnapshot();
+    const plaintext = encodeSnapshot(snap);
+    const body = deflateSync(plaintext);
+    const { iv, tag, data } = aesGcmEncrypt(KEY, body);
+    const header = Buffer.alloc(10);
+    Buffer.from("ARCX1", "ascii").copy(header, 0);
+    header[5] = 6;
+    header.writeUInt32BE(28 + body.length, 6);
+    const preAadFile = Buffer.concat([header, iv, tag, data]);
+    expect(decryptChatSnapshot(preAadFile, KEY)).toEqual(snap);
+  });
+  it("decodes legacy snapshots with deflated steps", async () => {
+    const { deflateSync } = await import("node:zlib");
+    const { decodeSnapshot } = await import("../src/extension/chats-codec.ts");
+    const stepBytes = deflateSync(Buffer.from(JSON.stringify([{ id: "s1", title: "t" }]), "utf8"));
+    const vlen: number[] = [];
+    let v = stepBytes.length;
+    while (v >= 0x80) { vlen.push((v & 0x7f) | 0x80); v = Math.floor(v / 128); }
+    vlen.push(v);
+    const buf = Buffer.concat([
+      Buffer.from([5, 0, 0, 0, 1, 2]),
+      Buffer.from("c1", "utf8"),
+      Buffer.from(vlen),
+      stepBytes,
+      Buffer.from([0]),
+    ]);
+    const out = decodeSnapshot(buf);
+    expect(out.steps["c1"]).toEqual([{ id: "s1", title: "t" }]);
+    expect(out.turnStats).toEqual({});
+  });
+  it("round-trips compressed files smaller than plaintext", async () => {
+    const { encodeSnapshot } = await import("../src/extension/chats-codec.ts");
+    const snap = sampleSnapshot();
+    const plaintext = encodeSnapshot(snap);
+    expect(plaintext[0]).toBe(6);
+    const file = encryptChatSnapshot(snap, KEY);
+    expect(file[5]).toBe(6);
+    const bodyLen = file.readUInt32BE(6) - 28;
+    expect(bodyLen).toBeLessThan(plaintext.length);
+    expect(decryptChatSnapshot(file, KEY)).toEqual(snap);
+  });
+  it("round-trips long chats without fixed count caps", () => {
+    const toolCalls = Array.from({ length: 500 }, (_, i) => ({ id: `t${i}`, name: "tool", args: { i } }));
+    const images = Array.from({ length: 100 }, (_, i) => ({ type: "image_url", image_url: { url: `data:image/png;base64,${i}` } }));
+    const snap = sampleSnapshot();
+    (snap.messages["chat-1"] as { toolCalls?: unknown; images?: unknown }[]).push(
+      { id: "m-big", role: "assistant", content: "big", ts: 1700000000500, toolCalls, images } as never,
+    );
+    const file = encryptChatSnapshot(snap, KEY);
+    expect(decryptChatSnapshot(file, KEY)).toEqual(snap);
+  });
+  it("loads v4 files without turn stats", async () => {
+    const { decodeSnapshot } = await import("../src/extension/chats-codec.ts");
+    const minimalV4 = Buffer.from([4, 0, 0, 0, 0]);
+    const out = decodeSnapshot(minimalV4);
+    expect(out.chats).toEqual([]);
+    expect(out.turnStats).toBeUndefined();
+  });
+  it("migrates main-era v4 files end to end", async () => {
+    const { aesGcmEncrypt } = await import("@arc/host/util");
+    const { deflateSync } = await import("node:zlib");
+    const stepBytes = deflateSync(Buffer.from(JSON.stringify([{ id: "s1" }]), "utf8"));
+    const vlen: number[] = [];
+    let v = stepBytes.length;
+    while (v >= 0x80) { vlen.push((v & 0x7f) | 0x80); v = Math.floor(v / 128); }
+    vlen.push(v);
+    const plaintext = Buffer.concat([
+      Buffer.from([4, 0, 0, 0, 1, 2]),
+      Buffer.from("c1", "utf8"),
+      Buffer.from(vlen),
+      stepBytes,
+    ]);
+    const { iv, tag, data } = aesGcmEncrypt(KEY, plaintext);
+    const header = Buffer.alloc(10);
+    Buffer.from("ARCX1", "ascii").copy(header, 0);
+    header[5] = 4;
+    header.writeUInt32BE(28 + plaintext.length, 6);
+    const out = decryptChatSnapshot(Buffer.concat([header, iv, tag, data]), KEY);
+    expect(out.steps["c1"]).toEqual([{ id: "s1" }]);
+    expect(out.turnStats).toBeUndefined();
+  });
+  it("rejects absurd counts without hanging or huge allocation", async () => {
+    const { decodeSnapshot } = await import("../src/extension/chats-codec.ts");
+    const evil = Buffer.from([4, 0, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x7f]); 
+    expect(() => decodeSnapshot(evil)).toThrow();
+  });
   it("rejects garbage and truncated files", () => {
     expect(() => decryptChatSnapshot(Buffer.from("not an arcx file at all"), KEY)).toThrow();
     const file = encryptChatSnapshot(sampleSnapshot(), KEY);
@@ -63,9 +181,6 @@ describe("chats codec", () => {
     const jsonLen = Buffer.byteLength(JSON.stringify(snap), "utf8");
     expect(file.length).toBeLessThan(jsonLen);
   });
-  it("exposes the arcx file name", () => {
-    expect(CHATS_FILE_NAME).toBe("arc.chats.arcx");
-  });
   it("recovers surviving messages when one frame is corrupt", async () => {
     const { decodeSnapshot, encodeSnapshot, getLastDecodeWarnings } = await import("../src/extension/chats-codec.ts");
     const snap = sampleSnapshot();
@@ -74,7 +189,7 @@ describe("chats codec", () => {
     expect(at).toBeGreaterThan(0);
     plain[at] ^= 0xff;
     const out = decodeSnapshot(plain);
-    const ids = (out.messages["chat-1"] ?? []).map((m: { id: string }) => m.id);
+    const ids = ((out.messages["chat-1"] ?? []) as { id: string }[]).map((m) => m.id);
     expect(ids).toContain("m1");
     expect(ids).toContain("m3");
     expect(ids).toContain("m4");

@@ -51,8 +51,7 @@ export function ScaleIn({ children, style }: { children: ReactNode; style?: CSSP
   );
 }
 export function RotateArrow({ open, size = 13 }: { open: boolean; size?: number }) {
-  const [rot, setRot] = useState(open ? 90 : 0);
-  useEffect(() => { setRot(open ? 90 : 0); }, [open]);
+  const rot = open ? 90 : 0;
   return (
     <span
       className="arc-proc-chevron"

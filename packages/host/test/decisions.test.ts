@@ -12,17 +12,17 @@ describe("decisions router", () => {
   });
   it("keeps only decisions-modality entries", () => {
     const list = [
-      { id: "perplexity/pplx-decider-v1.1-27b", name: "Perplexity: Decider", architecture: { output_modalities: ["decisions"] } },
-      { id: "openai/gpt-5", name: "GPT-5", architecture: { output_modalities: ["text"] } },
+      { id: "krill-lm/krill-decision-1", name: "Krill LM: Krill Decision 1", architecture: { output_modalities: ["decisions"] } },
+      { id: "krill-lm/krill-write-1", name: "Krill LM: Krill Write 1", architecture: { output_modalities: ["text"] } },
       { id: "noarch", name: "No Arch" },
       { id: "", name: "Empty" },
     ];
-    expect(filterDecisionsModels(list)).toEqual([{ id: "perplexity/pplx-decider-v1.1-27b", name: "Perplexity: Decider" }]);
+    expect(filterDecisionsModels(list)).toEqual([{ id: "krill-lm/krill-decision-1", name: "Krill LM: Krill Decision 1" }]);
     expect(filterDecisionsModels(undefined)).toEqual([]);
   });
   it("builds a five-level score question and reads score/4", () => {
-    const req = buildDifficultyRequest("liquid/d1", "refactor auth");
-    expect(req.model).toBe("liquid/d1");
+    const req = buildDifficultyRequest("krill-lm/krill-decision-1", "refactor auth");
+    expect(req.model).toBe("krill-lm/krill-decision-1");
     expect(req.questions.difficulty.type).toBe("score");
     expect(req.questions.difficulty.criteria).toHaveLength(5);
     expect(parseDifficultyAnswer({ type: "score", score: 3 })).toBe(0.75);

@@ -2,6 +2,7 @@ import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { getWorkspaceArcDir } from "../arc-dir.js";
 import { PROCESS_OUTPUT_LIMIT, runShellCommand } from "../util/process.js";
+import { globToRegExp } from "../util/glob.js";
 import type { SandboxProfile } from "../sandbox/sandbox.js";
 const ANSI_RE = /[\u001b\u009b][[()#;?]*(?:[0-9]{1,4}(?:;[0-9]{0,4})*)?[0-9A-ORZcf-nqry=><]/g;
 function stripAnsi(s: string): string { return s.replace(ANSI_RE, ""); }
@@ -66,31 +67,15 @@ export async function loadVerifyConfig(workspaceRoot: string): Promise<VerifyCon
     const raw = await fs.readFile(filePath, "utf-8");
     return parseVerifyToml(raw);
   } catch {
-    return undefined;
+    return;
   }
 }
 export function matchesVerifyGlob(rel: string, glob: string): boolean {
-  let re = "^";
-  for (let i = 0; i < glob.length; i++) {
-    const c = glob[i];
-    if (c === "?") {
-      re += "[^/]";
-    } else if (c === "*") {
-      if (glob[i + 1] === "*") {
-        re += ".*";
-        i++;
-        if (glob[i + 1] === "/") i++;
-      } else {
-        re += "[^/]*";
-      }
-    } else if (".+^${}()|[]\\".includes(c)) {
-      re += "\\" + c;
-    } else {
-      re += c;
-    }
+  try {
+    return globToRegExp(glob).test(rel.replace(/\\/g, "/"));
+  } catch {
+    return false;
   }
-  re += "$";
-  return new RegExp(re).test(rel);
 }
 export async function runVerification(workspaceRoot: string, config: VerifyConfig, changedFiles: string[], sandboxProfile?: SandboxProfile): Promise<VerifyRunResult> {
   const results: VerifyCommandResult[] = [];

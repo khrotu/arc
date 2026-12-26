@@ -55,10 +55,18 @@ async function buildZip(entries) {
     const name = Buffer.from(e.name, "utf8");
     const flags = /[^\x00-\x7F]/.test(e.name) ? 0x800 : 0;
     let method = 8;
-    let data = e.dir ? Buffer.alloc(0) : await zopfli.deflateAsync(e.data, { numiterations: 30 });
-    if (!e.dir && data.length >= e.data.length) {
-      method = 0;
-      data = e.data;
+    let data = Buffer.alloc(0);
+    if (!e.dir) {
+      if (extname(e.name).toLowerCase() === ".br") {
+        method = 0;
+        data = e.data;
+      } else {
+        data = await zopfli.deflateAsync(e.data, { numiterations: 30 });
+        if (data.length >= e.data.length) {
+          method = 0;
+          data = e.data;
+        }
+      }
     }
     const crc = crc32(e.data);
     const lfh = Buffer.alloc(30);
@@ -123,6 +131,14 @@ const src = (await readEntries(target))
       Buffer.from(text, "utf8");
     } catch {
       return { ...e, madeBy: 20, attrs: e.dir ? 0x10 << 16 : 0x20 << 16 };
+    }
+    if (e.name === "extension/package.json") {
+      try {
+        const pkg = JSON.parse(text);
+        delete pkg.files;
+        delete pkg.dependencies;
+        text = JSON.stringify(pkg);
+      } catch { }
     }
     const data = Buffer.from(text.replace(/\r\n/g, "\n"), "utf8");
     return { ...e, data, crc: crc32(data), madeBy: 20, attrs: e.dir ? 0x10 << 16 : 0x20 << 16 };

@@ -28,29 +28,21 @@ export async function completeSamplingRequest(
   opts?: { proxyUrl?: string },
 ): Promise<SamplingResult> {
   const model = registry.getCurrent();
-  if (!model) throw new Error("No model configured.");
+  if (!model) throw new Error("No model configured");
   const decision = pickProvider(registry, model);
-  if (!decision) throw new Error(`No provider available for model '${model.id}'.`);
+  if (!decision) throw new Error(`No provider available for model '${model.id}'`);
   const transport = transportFor(decision.provider);
   const messages: ChatMessage[] = [];
-  if (params.systemPrompt !== undefined && params.systemPrompt !== null) {
-    const sysText = String(params.systemPrompt).slice(0, 8000);
-    if (sysText) {
-      messages.push({
-        id: randomUUID(),
-        role: "system",
-        content: wrapUntrusted(sysText, "mcp-sampling-system"),
-        ts: Date.now(),
-      });
-    }
+  const sysText = String(params.systemPrompt ?? "").slice(0, 8000);
+  if (sysText) {
+    messages.push({ id: randomUUID(), role: "system", content: wrapUntrusted(sysText, "mcp-sampling-system"), ts: Date.now() });
   }
   for (const m of (Array.isArray(params.messages) ? params.messages : []).slice(0, 20)) {
-    const rawText = m?.content?.text;
-    const text = (typeof rawText === "string" ? rawText : String(rawText ?? "")).slice(0, 8000);
+    const text = String(m.content?.text ?? "").slice(0, 8000);
     messages.push({
       id: randomUUID(),
       role: m.role === "assistant" ? "assistant" : "user",
-      content: m.role === "assistant" ? wrapUntrusted(text, "mcp-sampling-assistant") : wrapUntrusted(text, "mcp-sampling"),
+      content: wrapUntrusted(text, m.role === "assistant" ? "mcp-sampling-assistant" : "mcp-sampling"),
       ts: Date.now(),
     });
   }

@@ -21,13 +21,13 @@ export function markUsed(kind: string, id: string): void {
   lastUsed.delete(key);
   lastUsed.set(key, Date.now());
   if (lastUsed.size > MAX_TRACKED_KEYS) {
-    const oldest = lastUsed.keys().next().value as string | undefined;
-    if (oldest !== undefined) lastUsed.delete(oldest);
+    const next = lastUsed.keys().next();
+    if (!next.done) lastUsed.delete(next.value);
   }
 }
 export function idleMsFor(kind: string, id: string): number | undefined {
   const t = lastUsed.get(`${kind}:${id}`);
-  if (t === undefined) return undefined;
+  if (t === undefined) return;
   return Date.now() - t;
 }
 export function sessionAgeMs(): number {

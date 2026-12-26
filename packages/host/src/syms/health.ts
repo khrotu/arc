@@ -22,7 +22,7 @@ export function fileDepth(fileEdges: Map<string, Set<string>>): { depth: number;
   const stack: string[] = [];
   const comp = new Map<string, number>();
   let counter = 0;
-  let compCount = 0;
+  let ncomp = 0;
   const nodes = new Set<string>(fileEdges.keys());
   for (const tos of fileEdges.values()) for (const to of tos) nodes.add(to);
   if (nodes.size === 0) return { depth: 0, chain: [] };
@@ -53,9 +53,9 @@ export function fileDepth(fileEdges: Map<string, Set<string>>): { depth: number;
           do {
             w = stack.pop()!;
             onStack.delete(w);
-            comp.set(w, compCount);
+            comp.set(w, ncomp);
           } while (w !== top.v);
-          compCount++;
+          ncomp++;
         }
         work.pop();
         if (work.length > 0) {
@@ -81,11 +81,11 @@ export function fileDepth(fileEdges: Map<string, Set<string>>): { depth: number;
       if (!indeg.has(cf)) indeg.set(cf, indeg.get(cf) ?? 0);
     }
   }
-  const compMembers = new Map<number, string[]>();
+  const byComp = new Map<number, string[]>();
   for (const [node, c] of comp) {
-    const arr = compMembers.get(c) ?? [];
+    const arr = byComp.get(c) ?? [];
     arr.push(node);
-    compMembers.set(c, arr);
+    byComp.set(c, arr);
   }
   const dist = new Map<number, number>();
   const prev = new Map<number, number>();
@@ -94,8 +94,8 @@ export function fileDepth(fileEdges: Map<string, Set<string>>): { depth: number;
     dist.set(c, 1);
     if (d === 0) queue.push(c);
   }
-  if (queue.length === 0 && compCount > 0) {
-    for (let c = 0; c < compCount; c++) {
+  if (queue.length === 0 && ncomp > 0) {
+    for (let c = 0; c < ncomp; c++) {
       dist.set(c, 1);
       queue.push(c);
     }
@@ -119,10 +119,10 @@ export function fileDepth(fileEdges: Map<string, Set<string>>): { depth: number;
     }
   }
   const chain: string[] = [];
-  if (compCount === 0) return { depth: 0, chain };
+  if (ncomp === 0) return { depth: 0, chain };
   let cur: number | undefined = bestComp;
   while (cur !== undefined) {
-    const members = compMembers.get(cur) ?? [];
+    const members = byComp.get(cur) ?? [];
     chain.unshift(members[0] ?? `component:${cur}`);
     cur = prev.get(cur);
   }

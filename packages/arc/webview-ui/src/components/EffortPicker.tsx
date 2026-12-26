@@ -10,6 +10,9 @@ const EFFORTS: { value: Effort; label: string }[] = [
   { value: "xhigh", label: "XHigh" },
   { value: "max", label: "Max" },
 ];
+export function isEffort(v: string): v is Effort {
+  return (EFFORTS as { value: string }[]).some((e) => e.value === v);
+}
 type Props = {
   effort: Effort;
   onSelect: (effort: Effort) => void;
@@ -28,14 +31,39 @@ export default function EffortPicker({ effort, onSelect, variant, compact }: Pro
     document.addEventListener("mousedown", handler);
     return () => document.removeEventListener("mousedown", handler);
   }, []);
+  useEffect(() => { if (open) setActiveIdx(EFFORTS.findIndex((e) => e.value === effort)); }, [open, effort]);
   const current = EFFORTS.find((e) => e.value === effort) ?? EFFORTS[4];
+  const select = (value: Effort) => { onSelect(value); setOpen(false); };
+  const handleKey = (e: React.KeyboardEvent) => {
+    if (!open) return;
+    switch (e.key) {
+      case "ArrowDown":
+        e.preventDefault();
+        setActiveIdx((i) => (i + 1) % EFFORTS.length);
+        break;
+      case "ArrowUp":
+        e.preventDefault();
+        setActiveIdx((i) => (i - 1 + EFFORTS.length) % EFFORTS.length);
+        break;
+      case "Enter":
+        e.preventDefault();
+        if (EFFORTS[activeIdx]) select(EFFORTS[activeIdx].value);
+        break;
+      case "Escape":
+        e.preventDefault();
+        setOpen(false);
+        break;
+    }
+  };
   return (
-    <div className="arc-effort-picker" ref={ref}>
+    <div className="arc-effort-picker" ref={ref} onKeyDown={handleKey}>
       {compact ? (
         <button
           className={`arc-effort-trigger arc-effort-trigger-compact ${open ? "is-open" : ""}`}
           onClick={() => setOpen((o) => !o)}
           title="Reasoning effort"
+          aria-expanded={open}
+          aria-haspopup="listbox"
         >
           <span className="arc-effort-value">{current.label}</span>
         </button>
@@ -44,6 +72,8 @@ export default function EffortPicker({ effort, onSelect, variant, compact }: Pro
           className={`arc-effort-trigger ${isFull ? "arc-effort-trigger-full" : ""}`}
           onClick={() => setOpen((o) => !o)}
           title="Reasoning effort"
+          aria-expanded={open}
+          aria-haspopup="listbox"
         >
           <span className="arc-effort-value">{current.label}</span>
           <ChevronDown size={11} className={`arc-effort-chevron ${open ? "arc-effort-chevron-open" : ""}`} />
@@ -62,7 +92,7 @@ export default function EffortPicker({ effort, onSelect, variant, compact }: Pro
               <button
                 key={e.value}
                 className={`arc-effort-item ${e.value === effort ? "is-selected" : ""} ${i === activeIdx ? "is-active" : ""}`}
-                onClick={() => { onSelect(e.value); setOpen(false); }}
+                onClick={() => select(e.value)}
                 onMouseEnter={() => setActiveIdx(i)}
               >
                 {e.label}

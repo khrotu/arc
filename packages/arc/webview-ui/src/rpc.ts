@@ -5,6 +5,7 @@ export type Listener = (e: HostEvent) => void;
 export interface RpcClient {
   send(msg: WebviewRequest): void;
   on(listener: Listener): () => void;
+  onType<T extends HostEvent["type"]>(types: T | readonly T[], listener: (e: Extract<HostEvent, { type: T }>) => void): () => void;
   request<T = unknown>(key: string): Promise<T | undefined>;
   getViewState: () => Record<string, unknown>;
   setViewState: (patch: Record<string, unknown>) => void;
@@ -35,11 +36,19 @@ export function createClient(): RpcClient {
   const client: RpcClient = {
     send(msg) {
       if (vscode) vscode.postMessage(msg);
-      else console.debug("[arc] send", msg);
+      else console.debug("%s %s", "arc.webview", "send deferred: no host");
     },
     on(l) {
       listeners.add(l);
       return () => listeners.delete(l);
+    },
+    onType<T extends HostEvent["type"]>(types: T | readonly T[], listener: (e: Extract<HostEvent, { type: T }>) => void): () => void {
+      const wanted: Set<string> = new Set(Array.isArray(types) ? (types as readonly string[]) : [types as string]);
+      const wrapped = (msg: HostEvent): void => {
+        if (wanted.has(msg.type)) (listener as (e: HostEvent) => void)(msg);
+      };
+      listeners.add(wrapped);
+      return () => listeners.delete(wrapped);
     },
     getViewState() {
       try {
@@ -72,35 +81,22 @@ export function createClient(): RpcClient {
       });
     },
   };
-  (window as unknown as { __ARC_ATTACH?: () => void }).__ARC_ATTACH = () => {
-    vscode?.postMessage({ type: "ui/attachSelection" });
-  };
-  (window as unknown as { __ARC_ATTACH_FILE?: () => void }).__ARC_ATTACH_FILE = () => {
-    vscode?.postMessage({ type: "ui/attachFile" });
-  };
-  (window as unknown as { __ARC_ATTACH_PROBLEMS?: () => void }).__ARC_ATTACH_PROBLEMS = () => {
-    vscode?.postMessage({ type: "ui/attachProblems" });
-  };
-  (window as unknown as { __ARC_ATTACH_ALL_PROBLEMS?: () => void }).__ARC_ATTACH_ALL_PROBLEMS = () => {
-    vscode?.postMessage({ type: "ui/attachAllProblems" });
-  };
-  (window as unknown as { __ARC_ATTACH_FILE_PROBLEMS?: () => void }).__ARC_ATTACH_FILE_PROBLEMS = () => {
-    vscode?.postMessage({ type: "ui/attachFileProblems" });
-  };
-  (window as unknown as { __ARC_ATTACH_CURRENT_FILE?: () => void }).__ARC_ATTACH_CURRENT_FILE = () => {
-    vscode?.postMessage({ type: "ui/attachCurrentFile" });
-  };
-  (window as unknown as { __ARC_ATTACH_GIT_DIFF?: () => void }).__ARC_ATTACH_GIT_DIFF = () => {
-    vscode?.postMessage({ type: "ui/attachGitDiff" });
-  };
-  (window as unknown as { __ARC_ATTACH_GIT_STAGED?: () => void }).__ARC_ATTACH_GIT_STAGED = () => {
-    vscode?.postMessage({ type: "ui/attachGitStaged" });
-  };
-  (window as unknown as { __ARC_ATTACH_CHANGED_FILES?: () => void }).__ARC_ATTACH_CHANGED_FILES = () => {
-    vscode?.postMessage({ type: "ui/attachChangedFiles" });
-  };
-  (window as unknown as { __ARC_ATTACH_PR?: () => void }).__ARC_ATTACH_PR = () => {
-    vscode?.postMessage({ type: "ui/attachPullRequest" });
-  };
+  const attachActions: Array<[string, string]> = [
+    ["__ARC_ATTACH", "ui/attachSelection"],
+    ["__ARC_ATTACH_FILE", "ui/attachFile"],
+    ["__ARC_ATTACH_PROBLEMS", "ui/attachProblems"],
+    ["__ARC_ATTACH_ALL_PROBLEMS", "ui/attachAllProblems"],
+    ["__ARC_ATTACH_FILE_PROBLEMS", "ui/attachFileProblems"],
+    ["__ARC_ATTACH_CURRENT_FILE", "ui/attachCurrentFile"],
+    ["__ARC_ATTACH_GIT_DIFF", "ui/attachGitDiff"],
+    ["__ARC_ATTACH_GIT_STAGED", "ui/attachGitStaged"],
+    ["__ARC_ATTACH_CHANGED_FILES", "ui/attachChangedFiles"],
+    ["__ARC_ATTACH_PR", "ui/attachPullRequest"],
+  ];
+  for (const [slot, type] of attachActions) {
+    (window as unknown as Record<string, () => void>)[slot] = () => {
+      vscode?.postMessage({ type });
+    };
+  }
   return client;
 }

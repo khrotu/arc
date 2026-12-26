@@ -64,7 +64,7 @@ describe("policyFor", () => {
     expect(policyFor("anthropic").maxRetries).toBe(4);
   });
   it("falls back to the default policy for unknown providers", () => {
-    expect(policyFor("some-unknown-provider" as any)).toEqual(DEFAULT_RETRY_POLICY);
+    expect(policyFor("some-unknown-provider")).toEqual(DEFAULT_RETRY_POLICY);
   });
 });
 describe("RetryBudget", () => {

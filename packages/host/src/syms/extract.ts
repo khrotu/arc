@@ -52,13 +52,15 @@ export function splitSearchTerms(name: string): string[] {
     .map((s) => s.toLowerCase())
     .filter((s) => s.length >= 2);
   const out = new Set(parts);
-  const cjk = name.match(/[\u3000-\u303f\u3040-\u309f\u30a0-\u30ff\uff00-\uffef\u4e00-\u9fff\u3400-\u4dbf\uac00-\ud7af]{2,}/g) ?? [];
-  for (const run of cjk) {
+  for (const run of matchCjkRuns(name)) {
     for (let i = 0; i + 1 < run.length && out.size < 100; i++) out.add(run.slice(i, i + 2));
   }
   return [...out];
 }
-interface PendingDef {
+export function matchCjkRuns(text: string): string[] {
+  return text.match(/[\u3000-\u303f\u3040-\u309f\u30a0-\u30ff\uff00-\uffef\u4e00-\u9fff\u3400-\u4dbf\uac00-\ud7af]{2,}/g) ?? [];
+}
+interface Def {
   kind: SymbolKind;
   name: string;
   line: number;
@@ -77,16 +79,16 @@ const PATTERNS: { kind: SymbolKind; re: RegExp; nameIdx: number; check?: (line: 
   { kind: "function", re: /^\s*func\s+(?:\([^)]*\)\s*)?([A-Za-z0-9_]+)\s*\(/, nameIdx: 1 },
   { kind: "const", re: /^\s*(?:export\s+)?(?:const|let|var)\s+([A-Za-z0-9_]+)\b/, nameIdx: 1, check: (line, name) => {
     const rest = line.slice(line.indexOf(name) + name.length);
-    return ARROW_ASSIGN.test(rest) || PLAIN_ASSIGN.test(rest);
+    return ARROW.test(rest) || ASSIGN.test(rest);
   } },
   { kind: "method", re: /^[ \t]*(?:(?:public|private|protected|static|async|override|readonly|abstract|final|synchronized|native|default)\s+){0,4}([A-Za-z0-9_]+)\s*\([^;{}()]*\)\s*[{:]/, nameIdx: 1 },
   { kind: "import", re: /^\s*(?:import|from|use|require)\s+/, nameIdx: -1 },
 ];
 const CALL_RE = /([A-Za-z_][A-Za-z0-9_]*(?:::[A-Za-z_][A-Za-z0-9_]*|\.[A-Za-z_][A-Za-z0-9_]*)?)\s*\(/g;
-const ARROW_ASSIGN = /=\s*(?:async\s*)?(?:function\b|\([^)]*\)\s*(?::[^=;{}]+?)?\s*=>|[A-Za-z0-9_$]+\s*=>|<[^<>{}]*>\s*\([^)]*\)\s*=>)/;
-const PLAIN_ASSIGN = /^\s*(?::[^=;]+)?\s*=\s*\S/;
-const TEST_WRAPPERS = new Set(["describe", "it", "test", "expect", "beforeEach", "afterEach", "beforeAll", "afterAll", "vitest", "jest"]);
-const DEF_KEYWORDS = new Set(
+const ARROW = /=\s*(?:async\s*)?(?:function\b|\([^)]*\)\s*(?::[^=;{}]+?)?\s*=>|[A-Za-z0-9_$]+\s*=>|<[^<>{}]*>\s*\([^)]*\)\s*=>)/;
+const ASSIGN = /^\s*(?::[^=;]+)?\s*=\s*\S/;
+const WRAPPERS = new Set(["describe", "it", "test", "expect", "beforeEach", "afterEach", "beforeAll", "afterAll", "vitest", "jest"]);
+const KEYWORDS = new Set(
   "if,for,while,switch,catch,return,import,from,require,foreach,using,lock,do,try,finally,throw,new,delete,typeof,sizeof,nameof,checked,unchecked,fixed,await,yield,else,elif,except,with,class,def,fn,func,function".split(","),
 );
 function isTestFile(file: string, name: string): boolean {
@@ -94,8 +96,7 @@ function isTestFile(file: string, name: string): boolean {
   if (segs.some((s) => s === "test" || s === "tests" || s === "__tests__")) return true;
   const base = segs[segs.length - 1] ?? "";
   if (base.includes(".test.") || base.includes(".spec.")) return true;
-  if (/^(test_|.*_test\.[^.]+|.*_test)$/i.test(base)) return true;
-  return /^(test_|.*_test)$/i.test(name);
+  return /^(test_|.*_test(\.[^.]+)?)$/i.test(base) || /^(test_|.*_test)$/i.test(name);
 }
 function indentOf(line: string): number {
   const m = line.match(/^(\s*)/);
@@ -104,7 +105,7 @@ function indentOf(line: string): number {
 export function extractFileSymbols(file: string, text: string): CodeSymbol[] {
   const lines = text.split(/\r?\n/);
   if (lines.length > 0 && lines[lines.length - 1] === "") lines.pop();
-  const pending: PendingDef[] = [];
+  const pending: Def[] = [];
   let classScope = "";
   const classStack: { name: string; indent: number }[] = [];
   lines.forEach((line, idx) => {
@@ -117,9 +118,9 @@ export function extractFileSymbols(file: string, text: string): CodeSymbol[] {
       if (!m) continue;
       if (p.kind === "import") break;
       const name = m[p.nameIdx];
-      if (!name || DEF_KEYWORDS.has(name) || name === "if") break;
+      if (!name || KEYWORDS.has(name)) break;
       if (p.check && !p.check(line, name)) continue;
-      if (p.kind === "method" && !classScope && TEST_WRAPPERS.has(name)) {
+      if (p.kind === "method" && !classScope && WRAPPERS.has(name)) {
         pending.push({ kind: "function", name, line: lineNo, indent, isExported: false, classScope: "" });
         break;
       }
@@ -182,7 +183,7 @@ function extractCalls(body: string, baseLine: number, selfName: string): SymbolC
     while ((m = CALL_RE.exec(line)) !== null) {
       const raw = m[1];
       const simple = raw.includes("::") ? raw.split("::").pop()! : raw.includes(".") ? raw.split(".").pop()! : raw;
-      if (simple === selfName || DEF_KEYWORDS.has(simple)) continue;
+      if (simple === selfName || KEYWORDS.has(simple)) continue;
       if (simple.length < 2) continue;
       out.push({ name: simple, line: baseLine + li });
       if (out.length >= 60) return out;

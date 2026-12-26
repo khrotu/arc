@@ -7,9 +7,9 @@ import { pickProvider, routeStream, recordSuccess, costBreakdown, withProviderOv
 import { transportFor, sanitizeToolChains } from "../providers/transport.js";
 export { sanitizeToolChains } from "../providers/transport.js";
 import { CheckpointStore } from "../checkpoint/store.js";
-import { compactAsync, decideCompaction, CompactionTracker, defaultCompactionConfig, estimateTokens, renderForSummary, summarizeInProcess } from "../compaction/compaction.js";
+import { compactAsync, decideCompaction, CompactionTracker, defaultCompactionConfig, estimateTokens, renderForSummary, stripOldImages, summarizeInProcess } from "../compaction/compaction.js";
 import { saveBlob } from "../compress/store.js";
-import { defaultPolicy, nextModelForHandoff, type HandoffRecord } from "../routing/handoff.js";
+import { defaultPolicy, nextModelForHandoff, subagentTierFor, TIER_LADDER, type HandoffRecord } from "../routing/handoff.js";
 import { generateDependencyGraph, formatDepGraph } from "../util/dep-graph.js";
 import { tools as builtinTools, type ToolContext, killActiveProcesses, checkWriteGlob } from "./tools.js";
 import { markUsed } from "../util/suggestions.js";
@@ -18,8 +18,10 @@ import { coreToolNames, scoreDiscoveryPool, SEARCH_TOOL_NAME, DISCOVERY_EXCLUDED
 import { compatAliasReverse, applyCompatAliases } from "../providers/tool-alias.js";
 import { SubagentRunner } from "./subagent.js";
 import { runHooks } from "../hooks/hooks.js";
-import { hostWarn, hostError } from "../log/logger.js";
+import { getLogger, errText } from "../log/logger.js";
+const LOG = getLogger("arc.host.agent");
 import { loadVerifyConfig, runVerification, type VerifyConfig } from "../verify/verify.js";
+import { MAX_IMAGE_BYTES } from "../util/pdf.js";
 import { appendAuditEntry } from "../audit/audit.js";
 import { diffLines } from "../edit/line-diff.js";
 import { tryExtractDiffBlock } from "../edit/apply.js";
@@ -27,8 +29,10 @@ import { classifyWorkspacePath } from "../security/path-policy.js";
 import { getInjectionPolicy, scanInjection, wrapUntrusted, quarantineNotice } from "../security/injection.js";
 import type { ModeRegistry } from "../modes/index.js";
 import { type ApprovalsConfig, type SessionApprovals, type ApproveShellMeta, DEFAULT_APPROVALS, initSession, resolveApproval } from "../approvals/index.js";
-import type { ChatMessage, ModelDescriptor, ToolCall, TurnUsage, ExecutionEvent } from "../protocol/protocol.js";
+import { normalizeModelTier, parseModelTier, type ChatMessage, type ModelDescriptor, type ToolCall, type TurnUsage, type ExecutionEvent } from "../protocol/protocol.js";
 import type { ProcessStep, TodoItem } from "../protocol/process.js";
+import { normalizeTodoState } from "../todo/state.js";
+import { settled } from "../util/error.js";
 const PSEUDO_TOOLS = new Set(["handoff", "subagent.spawn", "subagent.askParent", "clarification.askUser", "checkpoint.revert", "checkpoint.list", "checkpoint.compare", "mode.switch", "skill", "memory", "session.exportTrace", "tool.search"]);
 const TOOL_OUTPUT_MAX_CHARS = 8000;
 const MODE_FREE_TOOLS = new Set(["mode.switch", "clarification.askUser", "subagent.askParent", "tool.search"]);
@@ -90,6 +94,7 @@ export interface AgentOptions {
 export class Agent {
   private messages: ChatMessage[] = [];
   private archivedMessages: ChatMessage[] = [];
+  private static readonly MAX_ARCHIVED_MESSAGES = 2000;
   private steps: ProcessStep[] = [];
   private usageByModel: Record<string, TurnUsage> = {};
   private tracker = new CompactionTracker();
@@ -103,6 +108,7 @@ export class Agent {
   private pendingClarifications = new Map<string, { resolve: (answer: string) => void; question: string; options: string[]; timer: ReturnType<typeof setTimeout> }>();
   private editPreState = new Map<string, { rel: string; hash: string }>();
   private static readonly EDIT_PRE_STATE_MAX = 500;
+  private agentExpected = new Map<string, string>();
   get isActive(): boolean {
     return this.active;
   }
@@ -135,9 +141,9 @@ export class Agent {
       return Number.isFinite(v) && v >= 0 ? v : def;
     };
     return {
-      "web.search": num("ARC_MAX_WEB_SEARCHES_PER_SESSION", Number.POSITIVE_INFINITY),
-      "subagent.spawn": num("ARC_MAX_SUBAGENTS_PER_SESSION", Number.POSITIVE_INFINITY),
-      "mcp.call": num("ARC_MAX_MCP_CALLS_PER_SESSION", Number.POSITIVE_INFINITY),
+      "web.search": num("ARC_MAX_WEB_SEARCHES_PER_SESSION", Infinity),
+      "subagent.spawn": num("ARC_MAX_SUBAGENTS_PER_SESSION", Infinity),
+      "mcp.call": num("ARC_MAX_MCP_CALLS_PER_SESSION", Infinity),
     };
   })();
   private verifyConfigPromise?: Promise<VerifyConfig | undefined>;
@@ -154,15 +160,15 @@ export class Agent {
     if (!process.env.VITEST) void appendAuditEntry(this.opts.workspaceRoot, ev.type, redactAuditData(ev)).catch((error) => {
       const message = (error as Error).message;
       if (/lock|in use|EEXIST|EBUSY/i.test(message)) {
-        hostWarn(`[arc] audit log append skipped (lock contention): ${message}`);
+        LOG.debug("Audit append deferred: %s", message);
         return;
       }
       const now = Date.now();
       if (now - this.lastAuditErrorAt > 60_000) {
         this.lastAuditErrorAt = now;
-        this.sink.error(`Audit log failure: ${message}`);
+        LOG.warning("Audit append failed: %s", message);
       } else {
-        hostWarn(`[arc] audit log failure (suppressed): ${message}`);
+        LOG.debug("Audit append deferred: %s", message);
       }
     });
   }
@@ -177,7 +183,7 @@ export class Agent {
         "utf-8",
       );
     } catch (e) {
-      hostWarn(`[arc] plan persistence failed: ${(e as Error)?.message ?? e}`);
+      LOG.warning("Plan persist failed: %s", errText(e));
     }
   }
   constructor(
@@ -239,6 +245,15 @@ export class Agent {
   getModeRegistry(): ModeRegistry { return this.opts.modeRegistry; }
   getMessages() { return this.messages.slice(); }
   getArchivedMessages() { return this.archivedMessages.slice(); }
+  getTranscriptView(): { messages: readonly ChatMessage[]; archived: readonly ChatMessage[] } {
+    return { messages: this.messages, archived: this.archivedMessages };
+  }
+  private capArchivedMessages(): void {
+    const max = Agent.MAX_ARCHIVED_MESSAGES;
+    if (this.archivedMessages.length > max) {
+      this.archivedMessages = this.archivedMessages.slice(-max);
+    }
+  }
   private leadingSystemCount(): number {
     let i = 0;
     while (i < this.messages.length && this.messages[i].role === "system") i++;
@@ -254,7 +269,7 @@ export class Agent {
     this.messages.push(m);
     this.sink.message(m);
   }
-  snapshot(): { messages: ChatMessage[]; steps: ProcessStep[]; mode: string; todoItems: TodoItem[]; browserTabs?: { url: string }[]; backgroundProcesses?: { command: string }[]; loadedTools?: string[] } {
+  snapshot(): { messages: ChatMessage[]; steps: ProcessStep[]; mode: string; todoItems: TodoItem[]; browserTabs?: { url: string }[]; backgroundProcesses?: { command: string }[]; loadedTools?: string[]; fileStates?: Record<string, string> } {
     const backgroundProcesses = this.opts.getBackgroundProcesses?.().map((p) => ({ command: p.command }));
     return {
       messages: this.messages.slice(),
@@ -263,9 +278,10 @@ export class Agent {
       todoItems: this.todoItems.slice(),
       ...(backgroundProcesses?.length ? { backgroundProcesses } : {}),
       ...(this.loadedTools.size ? { loadedTools: [...this.loadedTools] } : {}),
+      ...(this.agentExpected.size ? { fileStates: Object.fromEntries(this.agentExpected) } : {}),
     };
   }
-  async snapshotWithBrowser(): Promise<{ messages: ChatMessage[]; steps: ProcessStep[]; mode: string; todoItems: TodoItem[]; browserTabs?: { url: string }[]; backgroundProcesses?: { command: string }[] }> {
+  async snapshotWithBrowser(): Promise<{ messages: ChatMessage[]; steps: ProcessStep[]; mode: string; todoItems: TodoItem[]; browserTabs?: { url: string }[]; backgroundProcesses?: { command: string }[]; fileStates?: Record<string, string> }> {
     const base = this.snapshot();
     if (!this.opts.getBrowserTabs) return base;
     try {
@@ -276,13 +292,16 @@ export class Agent {
       return base;
     }
   }
-  async restore(snapshot: { messages: ChatMessage[]; steps?: ProcessStep[]; mode?: string; todoItems?: TodoItem[]; browserTabs?: { url: string }[]; backgroundProcesses?: { command: string }[]; loadedTools?: string[] }): Promise<void> {
+  async restore(snapshot: { messages: ChatMessage[]; steps?: ProcessStep[]; mode?: string; todoItems?: TodoItem[]; browserTabs?: { url: string }[]; backgroundProcesses?: { command: string }[]; loadedTools?: string[]; fileStates?: Record<string, string> }): Promise<void> {
     this.messages = snapshot.messages;
     this.steps = snapshot.steps ?? [];
     this.currentMode = snapshot.mode ?? "code";
     this.todoItems = snapshot.todoItems ?? [];
     this.loadedTools = new Set(snapshot.loadedTools ?? []);
     this.sessionStarted = true;
+    if (snapshot.fileStates && typeof snapshot.fileStates === "object") {
+      this.agentExpected = new Map(Object.entries(snapshot.fileStates));
+    }
     if (snapshot.backgroundProcesses?.length) {
       const list = snapshot.backgroundProcesses.map((p) => `- ${p.command}`).join("\n");
       const note = `The following background process(es) were running before the editor restarted and were NOT resumed (they terminate when the extension host stops):\n${list}\nRestart them with shell.backgroundRun if the task still needs them.`;
@@ -409,7 +428,7 @@ export class Agent {
     }
     if (images?.length) {
       const MAX_SEND_IMAGES = 8;
-      const MAX_SEND_IMAGE_BYTES = 8 * 1024 * 1024;
+      const MAX_SEND_IMAGE_BYTES = MAX_IMAGE_BYTES;
       const kept: { type: string; image_url: { url: string } }[] = [];
       let bytes = 0;
       for (const dataUrl of images.slice(0, MAX_SEND_IMAGES)) {
@@ -462,13 +481,45 @@ export class Agent {
   }
   async retract(turnId: string, skipSteps = false): Promise<{ restored: string[]; conflicts: string[] }> {
     const snap = await this.store.load(this.opts.workspaceRoot, turnId);
-    const r = await this.store.restore(this.opts.workspaceRoot, turnId);
-    if (!skipSteps && snap) {
+    if (!snap) {
+      const r = await this.store.restore(this.opts.workspaceRoot, turnId);
+      return r;
+    }
+    if (snap.sessionId && snap.sessionId !== this.conversationId) {
+      if (!skipSteps) {
+        this.steps = this.steps.filter((s) => (s.ts ?? 0) < snap.ts);
+        this.sink.steps(this.steps);
+      }
+      if (snap.todoItems) {
+        this.todoItems = snap.todoItems.map((t) => ({ id: String(t.id ?? ""), text: String(t.text ?? ""), state: normalizeTodoState(t.state) }));
+        this.sink.todo(this.todoItems);
+      } else if (this.todoItems.length) {
+        this.todoItems = this.todoItems.filter((t) => !t.id.startsWith("sub-"));
+        this.sink.todo(this.todoItems);
+      }
+      return { restored: [], conflicts: Object.keys(snap.files ?? {}) };
+    }
+    const { allowed, skippedExternal } = await this.filterRestoreMap(snap.files ?? {}, [snap]);
+    let r: { restored: string[]; conflicts: string[]; errors?: string[]; skipped?: string[] };
+    if (Object.keys(allowed).length === 0 && skippedExternal.length > 0) {
+      r = { restored: [], conflicts: skippedExternal };
+    } else if (skippedExternal.length === 0 && Object.keys(allowed).length === Object.keys(snap.files ?? {}).length) {
+      r = await this.store.restore(this.opts.workspaceRoot, turnId);
+      const extra = skippedExternal.filter((f) => !r.conflicts.includes(f));
+      if (extra.length) r.conflicts.push(...extra);
+    } else {
+      const fr = await this.store.restoreFileMap(this.opts.workspaceRoot, allowed);
+      await settled(this.store.deleteNewerThan(this.opts.workspaceRoot, turnId));
+      const mergedConflicts = [...fr.conflicts];
+      for (const f of skippedExternal) if (!mergedConflicts.includes(f)) mergedConflicts.push(f);
+      r = { restored: fr.restored, conflicts: mergedConflicts, ...(fr.errors ? { errors: fr.errors } : {}), ...(fr.skipped ? { skipped: fr.skipped } : {}) };
+    }
+    if (!skipSteps) {
       this.steps = this.steps.filter((s) => (s.ts ?? 0) < snap.ts);
       this.sink.steps(this.steps);
     }
-    if (snap && snap.todoItems) {
-      this.todoItems = snap.todoItems.map((t) => ({ id: String(t.id ?? ""), text: String(t.text ?? ""), state: t.state === "in_progress" || t.state === "done" ? t.state : "pending" as const }));
+    if (snap.todoItems) {
+      this.todoItems = snap.todoItems.map((t) => ({ id: String(t.id ?? ""), text: String(t.text ?? ""), state: normalizeTodoState(t.state) }));
       this.sink.todo(this.todoItems);
     } else if (this.todoItems.length) {
       this.todoItems = this.todoItems.filter((t) => !t.id.startsWith("sub-"));
@@ -521,7 +572,57 @@ export class Agent {
     this.lastPromptTokens = 0;
     this.sink.message({ id: randomUUID(), role: "system", content: `Conversation reverted to before message ${messageId.slice(0, 8)}. ${removed} messages removed.`, ts: Date.now() });
     if (restoreFiles) {
-      const r = await this.store.restoreRange(this.opts.workspaceRoot, newMessages[newMessages.length - 1]?.ts ?? 0, Math.max(endRemovedTs, Date.now()) + 2_000);
+      const afterTs = newMessages[newMessages.length - 1]?.ts ?? 0;
+      const beforeTs = Math.max(endRemovedTs, Date.now()) + 2_000;
+      const allIds = await this.store.listTurns(this.opts.workspaceRoot);
+      const targets: { id: string; snap: import("../checkpoint/store.js").TurnSnapshot }[] = [];
+      for (const id of allIds) {
+        const snap = await this.store.load(this.opts.workspaceRoot, id);
+        if (snap && snap.ts > afterTs && snap.ts <= beforeTs) targets.push({ id, snap });
+      }
+      if (!targets.length) {
+        return { reverted: true, filesRestored: [], conflicts: [], messagesRemoved: removed };
+      }
+      const ownTargets = targets.filter(({ snap }) => !snap.sessionId || snap.sessionId === this.conversationId);
+      const foreignCount = targets.length - ownTargets.length;
+      if (!ownTargets.length) {
+        return { reverted: true, filesRestored: [], conflicts: targets.flatMap(({ snap }) => Object.keys(snap.files ?? {})), messagesRemoved: removed };
+      }
+      targets.sort((a, b) => a.snap.ts - b.snap.ts);
+      const chosen = new Map<string, string>();
+      for (const { snap } of targets.filter(({ snap }) => !snap.sessionId || snap.sessionId === this.conversationId)) {
+        for (const [rel, h] of Object.entries(snap.files ?? {})) {
+          if (!chosen.has(rel)) chosen.set(rel, h);
+        }
+      }
+      const ownSnaps = ownTargets.map(({ snap }) => snap);
+      const { allowed, skippedExternal, skippedSession } = await this.filterRestoreMap(Object.fromEntries(chosen), ownSnaps);
+      const skippedAll = [...skippedExternal, ...skippedSession];
+      if (foreignCount > 0) {
+        for (const { snap } of targets.filter(({ snap }) => snap.sessionId && snap.sessionId !== this.conversationId)) {
+          for (const rel of Object.keys(snap.files ?? {})) {
+            if (!skippedAll.includes(rel) && !(rel in allowed)) skippedAll.push(rel);
+          }
+        }
+      }
+      let r: { restored: string[]; conflicts: string[]; errors?: string[]; skipped?: string[] };
+      if (skippedAll.length === 0) {
+        const rr = await this.store.restoreRange(this.opts.workspaceRoot, afterTs, beforeTs);
+        r = rr;
+      } else if (Object.keys(allowed).length === 0) {
+        r = { restored: [], conflicts: skippedAll };
+        try {
+          await this.store.deleteTurns(this.opts.workspaceRoot, ownTargets.map(({ id }) => id));
+        } catch { }
+      } else {
+        const fr = await this.store.restoreFileMap(this.opts.workspaceRoot, allowed);
+        try {
+          await this.store.deleteTurns(this.opts.workspaceRoot, ownTargets.map(({ id }) => id));
+        } catch { }
+        const merged = [...fr.conflicts];
+        for (const f of skippedAll) if (!merged.includes(f)) merged.push(f);
+        r = { restored: fr.restored, conflicts: merged, ...(fr.errors ? { errors: fr.errors } : {}), ...(fr.skipped ? { skipped: fr.skipped } : {}) };
+      }
       return { reverted: true, filesRestored: r.restored, conflicts: r.conflicts, ...(r.errors ? { errors: r.errors } : {}), messagesRemoved: removed };
     }
     return { reverted: true, messagesRemoved: removed };
@@ -558,6 +659,7 @@ export class Agent {
     const turnId = randomUUID();
     this.sink.turnStart(turnId);
     this.abortController = new AbortController();
+    stripOldImages(this.messages);
     try {
       const current = this.getCurrentModel();
       const modeDef = this.opts.modeRegistry.get(this.currentMode);
@@ -599,13 +701,14 @@ export class Agent {
               let archivedNote = "";
               if (dropped.length) {
                 this.archivedMessages.push(...dropped);
+                this.capArchivedMessages();
                 try {
                   const transcriptId = await saveBlob(this.opts.workspaceRoot, "compaction", renderTranscript(dropped));
                   archivedNote = `\n\n> The full original text of the ${dropped.length} compacted messages is archived. To re-read any of it in detail, call \`context.retrieve\` with id "${transcriptId}".`;
                   const summaryMsg2 = afterArr.find((m) => !beforeArr.includes(m) && typeof m.content === "string" && m.content.startsWith("## Compaction summary of"));
                   if (summaryMsg2) summaryMsg2.content += archivedNote;
                 } catch (e) {
-                  hostWarn(`[arc] compaction transcript archive failed: ${(e as Error)?.message ?? e}`);
+                  LOG.warning("Compaction archive failed: %s", errText(e));
                 }
               }
               this.lastPromptTokens = estimateTokens(afterArr, toolSpecs);
@@ -624,7 +727,7 @@ export class Agent {
       }
       let model = this.getCurrentModel();
       if (!model) {
-        const msg: ChatMessage = { id: randomUUID(), role: "assistant", content: "No model configured. Open Arc settings → Models to add one.", ts: Date.now() };
+        const msg: ChatMessage = { id: randomUUID(), role: "assistant", content: "No model configured. Open Arc settings > Models to add one.", ts: Date.now() };
         this.messages.push(msg);
         this.sink.message(msg);
         this.sink.turnEnd(turnId, false, "no-model");
@@ -878,8 +981,7 @@ export class Agent {
       if (r.status === "rejected") {
         const tc = phase[i];
         const msg = `Tool error (parallel): ${(r.reason as Error)?.message ?? r.reason}`;
-        this.appendToolOutput(tc.id, msg, false);
-        this.messages.push({ id: randomUUID(), role: "tool", content: msg, toolCallId: tc.id, ts: Date.now() });
+        this.recordTool(tc, msg, false);
       }
     }
   }
@@ -890,16 +992,14 @@ export class Agent {
     if (level !== "ask") return { ok: true, allowExternalPath };
     const approvalHandler = this.opts.approveShell ?? this.opts.toolContext.requestApproval;
     if (!approvalHandler) {
-      this.appendToolOutput(tc.id, `Tool '${tc.name}' requires approval and no approval handler is set.`, false);
-      this.messages.push({ id: randomUUID(), role: "tool", content: `Approval required but no handler available.`, toolCallId: tc.id, ts: Date.now() });
+      this.recordTool(tc, `Tool '${tc.name}' requires approval and no approval handler is set.`, false, `Approval required but no handler available.`);
       return { ok: false, allowExternalPath };
     }
     const rawCommand = extra?.command || String(tc.args.command ?? "");
     const approved = await approvalHandler(`Run ${tc.name}?\n\n${prettyToolSummary(tc.name, tc.args)}`, rawCommand ? { command: rawCommand } : undefined);
     this.pushTimeline({ type: "approval", turnId, toolName: tc.name, category, allowed: approved, ts: Date.now() });
     if (!approved) {
-      this.appendToolOutput(tc.id, `Tool '${tc.name}' denied by user.`, false);
-      this.messages.push({ id: randomUUID(), role: "tool", content: "Denied by user.", toolCallId: tc.id, ts: Date.now() });
+      this.recordTool(tc, `Tool '${tc.name}' denied by user.`, false, "Denied by user.");
       return { ok: false, allowExternalPath };
     }
     return { ok: true, allowExternalPath };
@@ -916,8 +1016,7 @@ export class Agent {
     for (const hookDecision of decisions) {
       if (hookDecision.decision === "deny") {
         const msg = hookDecision.message ?? `Tool '${tc.name}' blocked by pre.tool hook.`;
-        this.appendToolOutput(tc.id, msg, false);
-        this.messages.push({ id: randomUUID(), role: "tool", content: msg, toolCallId: tc.id, ts: Date.now() });
+        this.recordTool(tc, msg, false);
         return false;
       }
       if (hookDecision.decision === "ask") {
@@ -943,9 +1042,23 @@ export class Agent {
     entries.sort((a, b) => b.ts - a.ts || (a.turnId < b.turnId ? -1 : a.turnId > b.turnId ? 1 : 0));
     return entries;
   }
+  private recordTool(call: ToolCall, content: string, ok: boolean, msgContent: string = content): void {
+    this.appendToolOutput(call.id, content, ok);
+    this.messages.push({ id: randomUUID(), role: "tool", content: msgContent, toolCallId: call.id, ts: Date.now() });
+  }
   private denyTool(tc: ToolCall, content: string): void {
-    this.appendToolOutput(tc.id, content, false);
-    this.messages.push({ id: randomUUID(), role: "tool", content, toolCallId: tc.id, ts: Date.now() });
+    this.recordTool(tc, content, false);
+  }
+  private subagentCtx() {
+    return {
+      ...this.opts.toolContext,
+      root: this.opts.workspaceRoot,
+      shell: { policy: "allowlist" as const, allowlist: [] },
+      requestApproval: this.opts.approveShell,
+      approvalsConfig: this.opts.approvalsConfig,
+      sessionApprovals: this.getSessionApprovals(),
+      conversationId: this.conversationId,
+    };
   }
   private rememberEditPreState(stepId: string, rel: string, hash: string): void {
     this.editPreState.delete(stepId);
@@ -957,13 +1070,100 @@ export class Agent {
     }
   }
   hasEditPreState(stepId: string): boolean {
-    return this.editPreState.has(stepId);
+    if (this.editPreState.has(stepId)) return true;
+    for (const id of this.editPreState.keys()) {
+      if (id === stepId || id.startsWith(`${stepId}:`)) return true;
+    }
+    return false;
   }
   forgetEditPreState(stepId: string): void {
     this.editPreState.delete(stepId);
+    for (const id of [...this.editPreState.keys()]) {
+      if (id.startsWith(`${stepId}:`)) this.editPreState.delete(id);
+    }
   }
   private static normEditRel(rel: string): string {
     return rel.replace(/\\/g, "/").trim();
+  }
+  private normExpectedKey(rel: string): string {
+    return Agent.normEditRel(rel);
+  }
+  private async hashCurrentFile(rel: string): Promise<string | undefined> {
+    try {
+      const { resolveAuthorizedPath } = await import("../security/path-policy.js");
+      const { default: path } = await import("node:path");
+      void path;
+      const abs = resolveAuthorizedPath(this.opts.workspaceRoot, rel);
+      const { default: fsp } = await import("node:fs/promises");
+      const lst = await fsp.lstat(abs).catch(() => undefined);
+      if (!lst || lst.isSymbolicLink() || !lst.isFile()) {
+        if (!lst) return "__none__";
+        return;
+      }
+      if (lst.size > 5_000_000) return;
+      const buf = await fsp.readFile(abs);
+      const { CheckpointStore } = await import("../checkpoint/store.js");
+      return CheckpointStore.hash(buf);
+    } catch {
+      try {
+        const { resolveAuthorizedPath } = await import("../security/path-policy.js");
+        const { default: fsp } = await import("node:fs/promises");
+        await fsp.stat(resolveAuthorizedPath(this.opts.workspaceRoot, rel));
+        return;
+      } catch {
+        return "__none__";
+      }
+    }
+  }
+  private async filterRestoreMap(
+    files: Record<string, string>,
+    snapshots: { sessionId?: string; changed?: string[] }[],
+  ): Promise<{ allowed: Record<string, string>; skippedExternal: string[]; skippedSession: string[] }> {
+    const allowed: Record<string, string> = {};
+    const skippedExternal: string[] = [];
+    const skippedSession: string[] = [];
+    const sessionMismatch = snapshots.length > 0 && snapshots.every((s) => !!s.sessionId) && snapshots.every((s) => s.sessionId !== this.conversationId);
+    void sessionMismatch;
+    const hasChangedInfo = snapshots.some((s) => Array.isArray(s.changed));
+    const changedSet = new Set<string>();
+    for (const s of snapshots) {
+      for (const c of s.changed ?? []) changedSet.add(Agent.normEditRel(c));
+    }
+    for (const [rel, hash] of Object.entries(files)) {
+      const norm = Agent.normEditRel(rel);
+      const snapForFile = snapshots.find((s) => s.sessionId !== undefined && (s as unknown as { files: Record<string, string> }).files?.[rel] !== undefined)
+        ?? snapshots.find((s) => (s as unknown as { files: Record<string, string> }).files?.[rel] !== undefined);
+      const snapSession = (snapForFile as unknown as { sessionId?: string } | undefined)?.sessionId;
+      if (snapSession && snapSession !== this.conversationId) {
+        skippedSession.push(rel);
+        continue;
+      }
+      if (hasChangedInfo && !changedSet.has(rel) && !changedSet.has(norm)) {
+        const cur = await this.hashCurrentFile(rel);
+        if (cur !== undefined && cur !== hash) {
+          skippedExternal.push(rel);
+          continue;
+        }
+        continue;
+      }
+      const expected = this.agentExpected.get(rel) ?? this.agentExpected.get(norm);
+      const cur = await this.hashCurrentFile(rel);
+      if (cur === undefined) {
+        allowed[rel] = hash;
+        continue;
+      }
+      if (cur === hash) continue;
+      if (expected !== undefined) {
+        if (cur === expected) {
+          allowed[rel] = hash;
+        } else {
+          skippedExternal.push(rel);
+        }
+      } else {
+        allowed[rel] = hash;
+      }
+    }
+    return { allowed, skippedExternal, skippedSession };
   }
   private forgetEditsForFile(rel: string): void {
     const want = Agent.normEditRel(rel);
@@ -1023,8 +1223,7 @@ export class Agent {
     if (!MODE_FREE_TOOLS.has(tc.name)) {
       const modeDef = this.opts.modeRegistry.get(this.currentMode);
       if (modeDef && !modeDef.allowedTools.includes(tc.name)) {
-        this.appendToolOutput(tc.id, `Tool '${tc.name}' is not allowed in '${this.currentMode}' mode.`, false);
-        this.messages.push({ id: randomUUID(), role: "tool", content: `Tool '${tc.name}' not allowed in ${this.currentMode} mode.`, toolCallId: tc.id, ts: Date.now() });
+        this.recordTool(tc, `Tool '${tc.name}' is not allowed in '${this.currentMode}' mode.`, false, `Tool '${tc.name}' not allowed in ${this.currentMode} mode.`);
         return;
       }
     }
@@ -1040,21 +1239,18 @@ export class Agent {
       const parsed = parseMcpToolSpec(tc.name);
       if (!parsed) {
         const out = { ok: false, output: `Bad MCP tool spec: ${tc.name}` };
-        this.appendToolOutput(tc.id, out.output, out.ok);
-        this.messages.push({ id: randomUUID(), role: "tool", content: out.output, toolCallId: tc.id, ts: Date.now() });
+        this.recordTool(tc, out.output, out.ok);
         return;
       }
       const mcp = this.opts.toolContext.mcp;
       if (!mcp) {
         const out = { ok: false, output: "MCP not available." };
-        this.appendToolOutput(tc.id, out.output, out.ok);
-        this.messages.push({ id: randomUUID(), role: "tool", content: out.output, toolCallId: tc.id, ts: Date.now() });
+        this.recordTool(tc, out.output, out.ok);
         return;
       }
       const resolved = this.mcpReverse.get(tc.name);
       if (!resolved) {
-        this.appendToolOutput(tc.id, `Unknown MCP tool '${tc.name}': no live server provides it. Ask the user to check Tools > MCP.`, false);
-        this.messages.push({ id: randomUUID(), role: "tool", content: `Unknown MCP tool '${tc.name}'.`, toolCallId: tc.id, ts: Date.now() });
+        this.recordTool(tc, `Unknown MCP tool '${tc.name}': no live server provides it. Ask the user to check Tools > MCP.`, false, `Unknown MCP tool '${tc.name}'.`);
         return;
       }
       const server = resolved.server;
@@ -1066,8 +1262,7 @@ export class Agent {
       const raw = typeof result.output === "string" ? result.output : JSON.stringify(result.output, null, 2);
       const guarded = await this.guardToolOutput(tc.name, raw);
       const output = await this.truncateToolOutput(guarded, tc.name);
-      this.appendToolOutput(tc.id, output, result.ok);
-      this.messages.push({ id: randomUUID(), role: "tool", content: output, toolCallId: tc.id, ts: Date.now() });
+      this.recordTool(tc, output, result.ok);
       return;
     }
     const cap = this.maxSessionCaps[tc.name];
@@ -1080,8 +1275,7 @@ export class Agent {
           "mcp.call": "ARC_MAX_MCP_CALLS_PER_SESSION",
         }[tc.name];
         const out = { ok: false, output: `Session cap reached for ${tc.name}: ${used} used, max ${cap} per session (${envVar}). Stop using this tool.` };
-        this.appendToolOutput(tc.id, out.output, out.ok);
-        this.messages.push({ id: randomUUID(), role: "tool", content: out.output, toolCallId: tc.id, ts: Date.now() });
+        this.recordTool(tc, out.output, out.ok);
         return;
       }
       this.sessionToolCounts.set(tc.name, used + 1);
@@ -1090,13 +1284,15 @@ export class Agent {
     const isPseudo = PSEUDO_TOOLS.has(tc.name);
     if (!def && !isPseudo) {
       const out = { ok: false, output: `Unknown tool: ${tc.name}` };
-      this.appendToolOutput(tc.id, out.output, out.ok);
-      this.messages.push({ id: randomUUID(), role: "tool", content: out.output, toolCallId: tc.id, ts: Date.now() });
+      this.recordTool(tc, out.output, out.ok);
       return;
     }
     if (tc.name === "handoff") {
       const reason = String(tc.args.reason ?? "model requested handoff");
-      const direction = (tc.args.direction === "de-escalate" ? "de-escalate" : "escalate") as "escalate" | "de-escalate";
+      const requestedDirection = (tc.args.direction === "de-escalate" ? "de-escalate" : "escalate") as "escalate" | "de-escalate";
+      const requestedTier = parseModelTier(tc.args.tier);
+      const maxCostPer1mIn = optionalPrice(tc.args.maxCostPer1mIn);
+      const maxCostPer1mOut = optionalPrice(tc.args.maxCostPer1mOut);
       const current = this.getCurrentModel();
       let output: string;
       let ok = true;
@@ -1104,8 +1300,13 @@ export class Agent {
         output = "No current model to hand off from.";
         ok = false;
       } else {
-        const target = nextModelForHandoff(this.registry, current, direction, defaultPolicy, this.handoffs);
+        const target = nextModelForHandoff(this.registry, current, requestedDirection, defaultPolicy, this.handoffs, {
+          tier: requestedTier,
+          maxCostPer1mIn,
+          maxCostPer1mOut,
+        });
         if (target) {
+          const direction = TIER_LADDER.indexOf(normalizeModelTier(target.tier)) < TIER_LADDER.indexOf(normalizeModelTier(current.tier)) ? "de-escalate" : "escalate";
           void runHooks({
             event: "pre.handoff",
             workspaceRoot: this.opts.workspaceRoot,
@@ -1117,14 +1318,20 @@ export class Agent {
           this.sink.handoff(current.label, target.label, reason);
           this.pushTimeline({ type: "handoff", turnId, fromModel: current.id, toModel: target.id, direction, reason, ts: Date.now() });
           this.registry.setCurrent(target.id);
-          output = `Handed off to ${target.label} (${direction}). You are now the active model - continue the task.`;
+          output = `Handed off to ${target.label} (${direction}, ${target.tier} tier). You are now the active model - continue the task.`;
         } else {
-          output = `No model available in the target tier for ${direction}. Staying on ${current.label}; continue without handing off.`;
+          const caps = [
+            requestedTier ? `tier ${requestedTier}` : "",
+            maxCostPer1mIn !== undefined ? `max $${maxCostPer1mIn}/1M input` : "",
+            maxCostPer1mOut !== undefined ? `max $${maxCostPer1mOut}/1M output` : "",
+          ].filter(Boolean).join(", ");
+          output = caps
+            ? `No model available for ${caps}. Staying on ${current.label}; continue without handing off.`
+            : `No model available in the target tier for ${requestedDirection}. Staying on ${current.label}; continue without handing off.`;
           ok = false;
         }
       }
-      this.appendToolOutput(tc.id, output, ok);
-      this.messages.push({ id: randomUUID(), role: "tool", content: output, toolCallId: tc.id, ts: Date.now() });
+      this.recordTool(tc, output, ok);
       return;
     }
     if (tc.name === "subagent.spawn") {
@@ -1133,8 +1340,7 @@ export class Agent {
         ? `Spawn ${tc.args.batch.length} subagent(s):\n\n${JSON.stringify(tc.args.batch, null, 2)}`
         : `Spawn subagent '${String(tc.args.name ?? "subagent")}':\n\n${String(tc.args.instructions ?? "")}`;
       if (!approvalHandler || !await approvalHandler(spawnSummary)) {
-        this.appendToolOutput(tc.id, "Subagent spawn denied by user.", false);
-        this.messages.push({ id: randomUUID(), role: "tool", content: "Denied by user.", toolCallId: tc.id, ts: Date.now() });
+        this.recordTool(tc, "Subagent spawn denied by user.", false, "Denied by user.");
         return;
       }
       void runHooks({
@@ -1150,40 +1356,19 @@ export class Agent {
         this.denyTool(tc, "No current model to spawn from.");
         return;
       }
-      const batch = Array.isArray(tc.args.batch) ? (tc.args.batch as any[]) : null;
+      const batch = Array.isArray(tc.args.batch) ? (tc.args.batch as Record<string, unknown>[]) : null;
       if (batch && batch.length) {
         if (batch.length > 5) {
           this.denyTool(tc, `Too many subagents requested (${batch.length}; maximum is 5). Split the work into smaller batches.`);
           return;
         }
-        const specs: import("./subagent.js").SubagentSpec[] = batch.map((b: any) => ({
-          name: String(b.name ?? "subagent"),
-          instructions: String(b.instructions ?? ""),
-          tier: (b.tier as import("../protocol/protocol.js").ModelTier | undefined) ?? undefined,
-          modelId: b.modelId ? String(b.modelId) : undefined,
-          rules: b.rules as import("./subagent.js").SubagentRules | undefined,
-        }));
-        const results = await this.subagentRunner.runBatch(specs, parent, {
-          ...this.opts.toolContext,
-          root: this.opts.workspaceRoot,
-          shell: { policy: "allowlist" as const, allowlist: [] },
-          requestApproval: this.opts.approveShell,
-          approvalsConfig: this.opts.approvalsConfig,
-          sessionApprovals: this.getSessionApprovals(),
-          conversationId: this.conversationId,
-        }, (question: string, options: string[]) => this.askFromSubagent(question, options, parent));
+        const specs: import("./subagent.js").SubagentSpec[] = batch.map(toSubagentSpec);
+        const results = await this.subagentRunner.runBatch(specs, parent, this.subagentCtx(), (question: string, options: string[]) => this.askFromSubagent(question, options, parent));
         const outputs = results.map((r, i) =>
           r.ok ? `[${specs[i].name}] ${r.output}` : `[${specs[i].name}] FAILED: ${r.output}`,
         );
         const combinedOutput = outputs.join("\n\n");
-        this.appendToolOutput(tc.id, combinedOutput, results.every((r) => r.ok));
-        this.messages.push({
-          id: randomUUID(),
-          role: "tool",
-          content: combinedOutput,
-          toolCallId: tc.id,
-          ts: Date.now(),
-        });
+        this.recordTool(tc, combinedOutput, results.every((r) => r.ok));
         const allChildren: ProcessStep[] = [];
         for (let i = 0; i < results.length; i++) {
           const result = results[i];
@@ -1195,7 +1380,7 @@ export class Agent {
               title: spec.name,
               children: result.steps,
               ts: Date.now(),
-              ...(result.model ? { modelId: result.model.id, modelLabel: result.model.label } : {}),
+              ...(result.model ? { modelId: result.model.id, modelLabel: result.model.label, ...(result.model.remoteModel ? { modelSlug: result.model.remoteModel } : {}) } : {}),
             });
           }
           if (result.todo.length) {
@@ -1208,7 +1393,7 @@ export class Agent {
           this.appendStepChildren(tc.id, allChildren);
         }
         for (const spec of specs) {
-          this.pushTimeline({ type: "subagent_spawn", turnId, name: spec.name, tier: spec.tier ?? parent.tier, ts: Date.now() });
+          this.pushTimeline({ type: "subagent_spawn", turnId, name: spec.name, tier: spec.tier ?? subagentTierFor(parent), ts: Date.now() });
         }
         if (this.todoItems.length) {
           const stepId = `todo-${turnId}-${randomUUID().slice(0, 6)}`;
@@ -1218,38 +1403,17 @@ export class Agent {
         }
         return;
       }
-      const spec: import("./subagent.js").SubagentSpec = {
-        name: String(tc.args.name ?? "subagent"),
-        instructions: String(tc.args.instructions ?? ""),
-        tier: (tc.args.tier as import("../protocol/protocol.js").ModelTier | undefined) ?? undefined,
-        modelId: tc.args.modelId ? String(tc.args.modelId) : undefined,
-        rules: tc.args.rules as import("./subagent.js").SubagentRules | undefined,
-      };
-      const result = await this.subagentRunner.run(spec, parent, {
-        ...this.opts.toolContext,
-        root: this.opts.workspaceRoot,
-        shell: { policy: "allowlist" as const, allowlist: [] },
-        requestApproval: this.opts.approveShell,
-        approvalsConfig: this.opts.approvalsConfig,
-        sessionApprovals: this.getSessionApprovals(),
-        conversationId: this.conversationId,
-      }, (question: string, options: string[]) => this.askFromSubagent(question, options, parent), (steps) => {
+      const spec: import("./subagent.js").SubagentSpec = toSubagentSpec(tc.args);
+      const result = await this.subagentRunner.run(spec, parent, this.subagentCtx(), (question: string, options: string[]) => this.askFromSubagent(question, options, parent), (steps) => {
         this.appendStepChildren(tc.id, steps);
       });
-      this.appendToolOutput(tc.id, result.ok ? result.output : `Subagent failed: ${result.output}`, result.ok);
-      this.messages.push({
-        id: randomUUID(),
-        role: "tool",
-        content: result.ok ? result.output : `Subagent failed: ${result.output}`,
-        toolCallId: tc.id,
-        ts: Date.now(),
-      });
+      this.recordTool(tc, result.ok ? result.output : `Subagent failed: ${result.output}`, result.ok);
       if (result.model) {
-        this.appendStepChildren(tc.id, result.steps, { modelId: result.model.id, modelLabel: result.model.label });
+        this.appendStepChildren(tc.id, result.steps, { modelId: result.model.id, modelLabel: result.model.label, ...(result.model.remoteModel ? { modelSlug: result.model.remoteModel } : {}) });
       } else if (result.steps.length) {
         this.appendStepChildren(tc.id, result.steps);
       }
-      this.pushTimeline({ type: "subagent_spawn", turnId, name: spec.name, tier: spec.tier ?? parent.tier, ts: Date.now() });
+      this.pushTimeline({ type: "subagent_spawn", turnId, name: spec.name, tier: spec.tier ?? subagentTierFor(parent), ts: Date.now() });
       if (result.todo.length) {
         const idPrefix = `sub-${tc.id}-`;
         const rolled: TodoItem[] = result.todo.map((t) => ({ id: idPrefix + t.id, text: `[${spec.name}] ${t.text}`, state: t.state }));
@@ -1267,23 +1431,14 @@ export class Agent {
         return;
       }
       if (!this.opts.parent) {
-        this.appendToolOutput(tc.id, "No parent agent available.", false);
-        this.messages.push({ id: randomUUID(), role: "tool", content: "No parent agent available.", toolCallId: tc.id, ts: Date.now() });
+        this.recordTool(tc, "No parent agent available.", false);
         return;
       }
-      const question = String(tc.args.question ?? "");
-      const options = Array.isArray(tc.args.options) ? (tc.args.options as unknown[]).map((o) => String(o)) : [];
+      const { question, options } = askParts(tc.args);
       const clId = `cl-${randomUUID()}`;
       this.openStep({ id: clId, type: "clarification", title: "Asking parent", content: question, options });
       const answer = await this.opts.parent.askFromSubagent(question, options);
-      this.appendToolOutput(tc.id, answer || "(parent gave no answer)", true);
-      this.messages.push({
-        id: randomUUID(),
-        role: "tool",
-        content: answer || "(parent gave no answer)",
-        toolCallId: tc.id,
-        ts: Date.now(),
-      });
+      this.recordTool(tc, answer || "(parent gave no answer)", true);
       return;
     }
     if (tc.name === "clarification.askUser") {
@@ -1291,17 +1446,9 @@ export class Agent {
         this.denyTool(tc, "Subagents must use subagent.askParent, not askUser.");
         return;
       }
-      const question = String(tc.args.question ?? "");
-      const options = Array.isArray(tc.args.options) ? (tc.args.options as unknown[]).map((o) => String(o)) : [];
+      const { question, options } = askParts(tc.args);
       const answer = await this.askUserInteractive(question, options);
-      this.appendToolOutput(tc.id, answer || "(no answer)", true);
-      this.messages.push({
-        id: randomUUID(),
-        role: "tool",
-        content: answer || "(no answer)",
-        toolCallId: tc.id,
-        ts: Date.now(),
-      });
+      this.recordTool(tc, answer || "(no answer)", true);
       return;
     }
     if (tc.name === "checkpoint.revert") {
@@ -1314,8 +1461,7 @@ export class Agent {
         if (idx >= 0 && idx < entries.length) resolvedId = entries[idx].turnId;
       }
       if (!resolvedId) {
-        this.appendToolOutput(tc.id, "checkpoint.revert requires a valid index (1=most recent) or turnId. Use checkpoint.list to see available turns.", false);
-        this.messages.push({ id: randomUUID(), role: "tool", content: "checkpoint.revert requires a valid index or turnId.", toolCallId: tc.id, ts: Date.now() });
+        this.recordTool(tc, "checkpoint.revert requires a valid index (1=most recent) or turnId. Use checkpoint.list to see available turns.", false, "checkpoint.revert requires a valid index or turnId.");
         return;
       }
       const approvalHandler = this.opts.approveShell ?? this.opts.toolContext.requestApproval;
@@ -1328,23 +1474,21 @@ export class Agent {
       }
       const snap = await this.store.load(this.opts.workspaceRoot, resolvedId);
       if (!snap) {
-        this.appendToolOutput(tc.id, `No checkpoint snapshot found for '${resolvedId}'.`, false);
-        this.messages.push({ id: randomUUID(), role: "tool", content: `No checkpoint snapshot found for '${resolvedId}'.`, toolCallId: tc.id, ts: Date.now() });
+        this.recordTool(tc, `No checkpoint snapshot found for '${resolvedId}'.`, false);
         return;
       }
       const { restored, conflicts } = await this.retract(resolvedId, true);
       this.verifyAttempts = 0;
       this.consecutiveMistakes = 0;
       this.emptyResponseRetries = 0;
-      const conflictNote = conflicts.length ? ` (note: ${conflicts.length} file(s) had uncommitted changes since snapshot: ${conflicts.map((f) => `\`${f}\``).join(", ")})` : "";
+      const conflictNote = conflicts.length ? ` (note: ${conflicts.length} file(s) had external changes since the snapshot and were preserved, not reverted: ${conflicts.map((f) => `\`${f}\``).join(", ")})` : "";
       const snapFileCount = Object.keys(snap.files ?? {}).length;
       const output = restored.length
         ? `Reverted to checkpoint ${resolvedId}. Restored ${restored.length} file(s).${conflictNote}`
         : (snapFileCount === 0
           ? `Reverted to checkpoint ${resolvedId}. The snapshot recorded no file changes, so there was nothing to restore.${conflictNote}`
           : `Reverted to checkpoint ${resolvedId}. No files needed restoring (working tree already matches the snapshot).${conflictNote}`);
-      this.appendToolOutput(tc.id, output, true);
-      this.messages.push({ id: randomUUID(), role: "tool", content: output, toolCallId: tc.id, ts: Date.now() });
+      this.recordTool(tc, output, true);
       return;
     }
     if (tc.name === "checkpoint.list") {
@@ -1358,8 +1502,7 @@ export class Agent {
       const totalNote = `(${turns.length} checkpoint(s) total${Number.isNaN(sinceMs) ? `, showing latest ${entries.length} - pass limit or since (ISO date) to widen` : `, showing ${entries.length} since ${sinceRaw}`})`;
       const output = lines.length ? `${totalNote}\n${lines.join("\n")}` : "No checkpoints match the given filter.";
       const capped = await this.truncateToolOutput(output, "checkpoint.list");
-      this.appendToolOutput(tc.id, capped, true);
-      this.messages.push({ id: randomUUID(), role: "tool", content: capped, toolCallId: tc.id, ts: Date.now() });
+      this.recordTool(tc, capped, true);
       return;
     }
     if (tc.name === "checkpoint.compare") {
@@ -1371,13 +1514,12 @@ export class Agent {
       const resolveId = (idOrIndex: string | number | undefined): string | undefined => {
         if (typeof idOrIndex === "number" && idOrIndex > 0 && idOrIndex <= entries.length) return entries[idOrIndex - 1].turnId;
         if (typeof idOrIndex === "string" && entries.some((e) => e.turnId === idOrIndex)) return idOrIndex;
-        return undefined;
+        return;
       };
       const idA = resolveId(turnIdA ?? indexA);
       const idB = resolveId(turnIdB ?? indexB);
       if (!idA || !idB) {
-        this.appendToolOutput(tc.id, "Provide two valid turn indices (1-based) or turnIds. Use checkpoint.list first.", false);
-        this.messages.push({ id: randomUUID(), role: "tool", content: "Invalid checkpoint indices. Use checkpoint.list first.", toolCallId: tc.id, ts: Date.now() });
+        this.recordTool(tc, "Provide two valid turn indices (1-based) or turnIds. Use checkpoint.list first.", false, "Invalid checkpoint indices. Use checkpoint.list first.");
         return;
       }
       try {
@@ -1387,30 +1529,25 @@ export class Agent {
         if (diff.added.length) lines.push(`Added (${diff.added.length}):\n${diff.added.map((f) => `  + ${f}`).join("\n")}`);
         if (diff.removed.length) lines.push(`Removed (${diff.removed.length}):\n${diff.removed.map((f) => `  - ${f}`).join("\n")}`);
         const output = lines.join("\n\n") || "(no differences between checkpoints)";
-        this.appendToolOutput(tc.id, output, true);
-        this.messages.push({ id: randomUUID(), role: "tool", content: output, toolCallId: tc.id, ts: Date.now() });
+        this.recordTool(tc, output, true);
       } catch (e: unknown) {
-        this.appendToolOutput(tc.id, `Compare failed: ${(e as Error).message}`, false);
-        this.messages.push({ id: randomUUID(), role: "tool", content: `Compare failed: ${(e as Error).message}`, toolCallId: tc.id, ts: Date.now() });
+        this.recordTool(tc, `Compare failed: ${(e as Error).message}`, false);
       }
       return;
     }
     if (tc.name === "mode.switch") {
       const slug = String(tc.args.slug ?? "").trim();
       if (!slug) {
-        this.appendToolOutput(tc.id, "mode.switch requires a `slug` argument. Use one of: " + this.opts.modeRegistry.list().map((m) => m.slug).join(", "), false);
-        this.messages.push({ id: randomUUID(), role: "tool", content: "mode.switch requires a slug.", toolCallId: tc.id, ts: Date.now() });
+        this.recordTool(tc, "mode.switch requires a `slug` argument. Use one of: " + this.opts.modeRegistry.list().map((m) => m.slug).join(", "), false, "mode.switch requires a slug.");
         return;
       }
       const output = this.setMode(slug, turnId);
       if (output.startsWith("Unknown mode")) {
         const available = this.opts.modeRegistry.list().map((m) => m.slug).join(", ");
-        this.appendToolOutput(tc.id, `Unknown mode '${slug}'. Available modes: ${available}`, false);
-        this.messages.push({ id: randomUUID(), role: "tool", content: `Unknown mode '${slug}'. Available modes: ${available}.`, toolCallId: tc.id, ts: Date.now() });
+        this.recordTool(tc, `Unknown mode '${slug}'. Available modes: ${available}`, false, `Unknown mode '${slug}'. Available modes: ${available}.`);
         return;
       }
-      this.appendToolOutput(tc.id, `Switched to ${slug} mode.`, true);
-      this.messages.push({ id: randomUUID(), role: "tool", content: output, toolCallId: tc.id, ts: Date.now() });
+      this.recordTool(tc, `Switched to ${slug} mode.`, true, output);
       if (slug === "audit") {
         generateDependencyGraph(this.opts.workspaceRoot).then((nodes) => {
           this.addContextMessage(formatDepGraph(nodes, this.opts.workspaceRoot));
@@ -1435,10 +1572,10 @@ export class Agent {
             mdLines.push(`- **${ev.toolName}** - ${ev.ok ? "OK" : "FAILED"} - ${ev.durationMs}ms${ev.output ? ` - ${ev.output.slice(0, 120)}` : ""}`);
             break;
           case "handoff":
-            mdLines.push(`- **Handoff** ${ev.direction} - ${ev.fromModel} → ${ev.toModel} - ${ev.reason}`);
+            mdLines.push(`- **Handoff** ${ev.direction} - ${ev.fromModel} to ${ev.toModel} - ${ev.reason}`);
             break;
           case "compaction":
-            mdLines.push(`- **Compaction** - ${ev.before} → ${ev.after} messages - ${ev.reason}`);
+            mdLines.push(`- **Compaction** - ${ev.before} to ${ev.after} messages - ${ev.reason}`);
             break;
           case "approval":
             mdLines.push(`- **Approval** - ${ev.toolName} (${ev.category}) - ${ev.allowed ? "Allowed" : "Denied"}`);
@@ -1453,7 +1590,7 @@ export class Agent {
             mdLines.push(`- **Checkpoint** - ${ev.fileCount} file(s)`);
             break;
           case "mode_switch":
-            mdLines.push(`- **Mode switch** - ${ev.from} → ${ev.to}`);
+            mdLines.push(`- **Mode switch** - ${ev.from} to ${ev.to}`);
             break;
           case "error":
             mdLines.push(`- **Error** - ${ev.message}`);
@@ -1495,8 +1632,7 @@ export class Agent {
         }
       }
       const output = `## Session Trace (${events.length} events)\n\n${md}\n\n## JSON (first 4000 chars inline; use the archived copy for the complete JSON)\n\n\`\`\`json\n${json.slice(0, 4000)}\n\`\`\`${retrievalNote}${fileNote}`;
-      this.appendToolOutput(tc.id, `Exported ${events.length} event(s).`, true);
-      this.messages.push({ id: randomUUID(), role: "tool", content: output, toolCallId: tc.id, ts: Date.now() });
+      this.recordTool(tc, `Exported ${events.length} event(s).`, true, output);
       return;
     }
     if (tc.name === "skill") {
@@ -1513,8 +1649,7 @@ export class Agent {
       const meta = reg.get(name);
       if (!meta) {
         const available = reg.list().map((s) => s.name).join(", ");
-        this.appendToolOutput(tc.id, `Skill '${name}' not found. Available: ${available}`, false);
-        this.messages.push({ id: randomUUID(), role: "tool", content: `Skill '${name}' not found.`, toolCallId: tc.id, ts: Date.now() });
+        this.recordTool(tc, `Skill '${name}' not found. Available: ${available}`, false, `Skill '${name}' not found.`);
         return;
       }
       const body = await reg.readBody(name);
@@ -1528,8 +1663,7 @@ export class Agent {
       if (meta.references.length) resources.push("## References\n" + meta.references.map((r: string) => `- ${r}`).join("\n"));
       if (meta.assets.length) resources.push("## Assets\n" + meta.assets.map((a: string) => `- ${a}`).join("\n"));
       const output = (body ?? "(empty skill)") + (resources.length ? "\n\n" + resources.join("\n\n") : "");
-      this.appendToolOutput(tc.id, `Loaded skill '${name}'.`, true);
-      this.messages.push({ id: randomUUID(), role: "tool", content: output, toolCallId: tc.id, ts: Date.now() });
+      this.recordTool(tc, `Loaded skill '${name}'.`, true, output);
       return;
     }
     if (tc.name === "memory") {
@@ -1542,8 +1676,7 @@ export class Agent {
         const entries = await loadMemory(this.opts.workspaceRoot, undefined, teamStores);
         const slice = entries.slice(-limit);
         const output = slice.length ? slice.map((e, i) => `${entries.length - slice.length + i}. [${e.category}] ${e.content} (${e.createdAt})`).join("\n") : "No memories stored.";
-        this.appendToolOutput(tc.id, `Listed ${slice.length} memories.`, true);
-        this.messages.push({ id: randomUUID(), role: "tool", content: output, toolCallId: tc.id, ts: Date.now() });
+        this.recordTool(tc, `Listed ${slice.length} memories.`, true, output);
         return;
       }
       if (action === "add") {
@@ -1562,8 +1695,7 @@ export class Agent {
         const entries = await loadMemory(this.opts.workspaceRoot);
         const idx = entries.length - 1;
         const output = `Memory added under **${entry.category}** (index ${idx}).\n\n${entry.content}`;
-        this.appendToolOutput(tc.id, `Memory added: ${entry.content.slice(0, 80)}`, true);
-        this.messages.push({ id: randomUUID(), role: "tool", content: output, toolCallId: tc.id, ts: Date.now() });
+        this.recordTool(tc, `Memory added: ${entry.content.slice(0, 80)}`, true, output);
         return;
       }
       if (action === "edit") {
@@ -1574,8 +1706,7 @@ export class Agent {
           this.appendToolOutput(tc.id, `Invalid index ${tc.args.index ?? "?"} or missing content.`, false);
           return;
         }
-        this.appendToolOutput(tc.id, `Memory ${idx} updated.`, true);
-        this.messages.push({ id: randomUUID(), role: "tool", content: `Memory ${idx} updated.`, toolCallId: tc.id, ts: Date.now() });
+        this.recordTool(tc, `Memory ${idx} updated.`, true);
         return;
       }
       if (action === "delete") {
@@ -1585,8 +1716,7 @@ export class Agent {
           this.appendToolOutput(tc.id, `Invalid index ${tc.args.index ?? "?"}.`, false);
           return;
         }
-        this.appendToolOutput(tc.id, `Memory ${idx} deleted.`, true);
-        this.messages.push({ id: randomUUID(), role: "tool", content: `Memory ${idx} deleted.`, toolCallId: tc.id, ts: Date.now() });
+        this.recordTool(tc, `Memory ${idx} deleted.`, true);
         return;
       }
       if (action === "note") {
@@ -1606,8 +1736,7 @@ export class Agent {
           this.denyTool(tc, "memory note requires a `content` argument.");
           return;
         }
-        this.appendToolOutput(tc.id, `Note saved (entry ${r.index} of ${r.total}).`, true);
-        this.messages.push({ id: randomUUID(), role: "tool", content: `Note saved to workspace notes. It will be shown to future sessions in this workspace.`, toolCallId: tc.id, ts: Date.now() });
+        this.recordTool(tc, `Note saved (entry ${r.index} of ${r.total}).`, true, `Note saved to workspace notes. It will be shown to future sessions in this workspace.`);
         return;
       }
       this.denyTool(tc, "memory requires an `action` of list, add, edit, delete, or note.");
@@ -1639,8 +1768,7 @@ export class Agent {
       const matches = scoreDiscoveryPool(query, pool);
       if (!matches.length) {
         const output = `No further tools match '${query.slice(0, 80)}'.`;
-        this.appendToolOutput(tc.id, output, true);
-        this.messages.push({ id: randomUUID(), role: "tool", content: output, toolCallId: tc.id, ts: Date.now() });
+        this.recordTool(tc, output, true);
         return;
       }
       const loaded: string[] = [];
@@ -1654,8 +1782,7 @@ export class Agent {
         lines.push(`## ${m.name}\n${desc}\nparameters: ${schema}`);
       }
       const output = `Matching tools (loaded for subsequent calls: ${loaded.join(", ")}):\n\n${lines.join("\n\n")}`;
-      this.appendToolOutput(tc.id, `Discovered tools: ${loaded.join(", ")}`, true);
-      this.messages.push({ id: randomUUID(), role: "tool", content: output, toolCallId: tc.id, ts: Date.now() });
+      this.recordTool(tc, `Discovered tools: ${loaded.join(", ")}`, true, output);
       return;
     }
     if (!def) return;
@@ -1664,13 +1791,21 @@ export class Agent {
       if (!await this.runPreToolHooks(tc)) return;
     }
     const target = (tc.args.path as string) ?? (tc.args.file as string);
-    const shouldSnapshot = target && this.opts.enabledTools.has(tc.name);
+    const batchFiles = tc.name === "file.edit" && Array.isArray(tc.args.edits)
+      ? [...new Set((tc.args.edits as unknown[]).filter((e): e is Record<string, unknown> => !!e && typeof e === "object").map((e) => String((e as { file?: unknown }).file ?? "")).filter(Boolean))]
+      : [];
+    const snapshotFiles = batchFiles.length ? batchFiles : (target ? [String(target)] : []);
+    const shouldSnapshot = snapshotFiles.length > 0 && this.opts.enabledTools.has(tc.name);
     const isShellOrBrowser = tc.name === "shell.run" || tc.name.startsWith("browser.");
     const isMcpMutation = tc.name === "mcp.create" || tc.name === "mcp.remove" || tc.name === "mcp.toggle";
     const isOtherMutator = tc.name === "notebook.execute" ||
       HOOK_WRITE_TOOLS.has(tc.name) ||
       tc.name === "shell.backgroundRun" || tc.name === "shell.write";
-    if (shouldSnapshot || isShellOrBrowser || isMcpMutation || isOtherMutator) {
+    const isMcpSideEffect = tc.name === "mcp.call" || isMcpToolSpec(tc.name);
+    const hasRunAfter = typeof tc.args.runAfter === "string" && String(tc.args.runAfter).trim().length > 0;
+    const needsWorkspacePre = tc.name === "shell.run" || tc.name === "shell.backgroundRun" || tc.name === "notebook.execute" || tc.name === "browser.runCode" || isMcpSideEffect || hasRunAfter;
+    let wsPreStats: Map<string, { mtimeMs: number; size: number }> | undefined;
+    if (shouldSnapshot || isShellOrBrowser || isMcpMutation || isOtherMutator || needsWorkspacePre) {
       try {
         const label = tc.name === "shell.run"
           ? `shell.run: ${String(tc.args.command ?? "").slice(0, 60)}`
@@ -1678,30 +1813,58 @@ export class Agent {
             ? `${tc.name}: ${String(tc.args.url ?? tc.args.selector ?? "").slice(0, 60)}`
             : isMcpMutation
               ? `${tc.name}: ${String(tc.args.name ?? "").slice(0, 60)}`
-              : `${tc.name}: ${target}`;
-        const filesToSnapshot = shouldSnapshot ? [target] : [];
-        const taken = await this.store.snapshot(turnId, this.opts.workspaceRoot, filesToSnapshot, this.todoItems, label);
+              : `${tc.name}: ${snapshotFiles[0] ?? target}${snapshotFiles.length > 1 ? ` (+${snapshotFiles.length - 1} more)` : ""}`;
+        const filesToSnapshot = shouldSnapshot ? snapshotFiles : [];
+        const taken = await this.store.snapshot(turnId, this.opts.workspaceRoot, filesToSnapshot, this.todoItems, label, this.conversationId);
+        if (needsWorkspacePre) {
+          try {
+            const { statCheckpointFiles } = await import("../checkpoint/workspace.js");
+            wsPreStats = await statCheckpointFiles(this.opts.workspaceRoot).catch(() => new Map());
+          } catch {
+            wsPreStats = undefined;
+          }
+          try {
+            await this.store.snapshotWorkspace(turnId, this.opts.workspaceRoot, { sessionId: this.conversationId, todoItems: this.todoItems, label });
+          } catch (e) {
+            LOG.error("Checkpoint workspace snapshot failed: %s", errText(e));
+          }
+        }
         if (shouldSnapshot) {
-          const rel = String(target);
-          const hash = taken?.files[rel];
-          if (typeof hash === "string") {
-            this.rememberEditPreState(tc.id, rel, hash);
+          if (snapshotFiles.length === 1) {
+            const rel = String(snapshotFiles[0]);
+            const hash = taken?.files[rel];
+            if (typeof hash === "string") {
+              this.rememberEditPreState(tc.id, rel, hash);
+            }
+          } else {
+            for (const rel of snapshotFiles) {
+              const hash = taken?.files[String(rel)];
+              if (typeof hash === "string") {
+                this.editPreState.set(`${tc.id}:${String(rel)}`, { rel: String(rel), hash });
+              }
+            }
+            while (this.editPreState.size > Agent.EDIT_PRE_STATE_MAX) {
+              const oldest = this.editPreState.keys().next();
+              if (oldest.done) break;
+              this.editPreState.delete(oldest.value);
+            }
           }
         }
         this.pushTimeline({ type: "checkpoint_snapshot", turnId, fileCount: filesToSnapshot.length || 1, ts: Date.now() });
       } catch (e) {
-        hostError(`[arc] checkpoint snapshot failed: ${(e as Error)?.message ?? e}`);
+        LOG.error("Checkpoint snapshot failed: %s", errText(e));
       }
     }
     if (WRITE_TOOLS.has(tc.name)) {
-      const writeFilePath = String(tc.args.path);
+      const writeFiles = batchFiles.length ? batchFiles : [String(tc.args.path ?? "")];
       if (modeDef?.writeGlob) {
-        const check = checkWriteGlob(writeFilePath, modeDef.writeGlob, this.opts.workspaceRoot);
-        if (!check.allowed) {
-          const msg = `Write blocked by mode '${this.currentMode}': path '${writeFilePath}' does not match writeGlob pattern '${modeDef.writeGlob}'. Switch to a different mode via mode.switch or narrow your edit scope.`;
-          this.appendToolOutput(tc.id, msg, false);
-          this.messages.push({ id: randomUUID(), role: "tool", content: msg, toolCallId: tc.id, ts: Date.now() });
-          return;
+        for (const writeFilePath of writeFiles) {
+          const check = checkWriteGlob(writeFilePath, modeDef.writeGlob, this.opts.workspaceRoot);
+          if (!check.allowed) {
+            const msg = `Write blocked by mode '${this.currentMode}': path '${writeFilePath}' does not match writeGlob pattern '${modeDef.writeGlob}'. Switch to a different mode via mode.switch or narrow your edit scope.`;
+            this.recordTool(tc, msg, false);
+            return;
+          }
         }
       }
     }
@@ -1740,6 +1903,99 @@ export class Agent {
       result = await def.fn(tc.args, ctx);
     } catch (e) {
       result = { ok: false, output: `Tool error: ${(e as Error).message}` };
+    }
+    try {
+      if (shouldSnapshot && snapshotFiles.length) {
+        const curSnap = await this.store.load(this.opts.workspaceRoot, turnId).catch(() => undefined);
+        const preMap = curSnap?.files ?? {};
+        const toCheck = snapshotFiles.map((f) => String(f));
+        const changedExplicit: string[] = [];
+        for (const rel of toCheck) {
+          const cur = await this.hashCurrentFile(rel);
+          if (cur === undefined) continue;
+          const key = this.normExpectedKey(rel);
+          this.agentExpected.set(key, cur);
+          const pre = preMap[rel] ?? preMap[key];
+          if (typeof pre === "string" && pre !== cur) changedExplicit.push(rel);
+          else if (typeof pre !== "string") changedExplicit.push(rel);
+        }
+        if (changedExplicit.length) {
+          await settled(this.store.addChanged(turnId, this.opts.workspaceRoot, changedExplicit));
+        } else {
+          await settled(this.store.addChanged(turnId, this.opts.workspaceRoot, []));
+        }
+        while (this.agentExpected.size > 2000) {
+          const oldest = this.agentExpected.keys().next();
+          if (oldest.done) break;
+          this.agentExpected.delete(oldest.value);
+        }
+      }
+      if (needsWorkspacePre) {
+        try {
+          const { statCheckpointFiles } = await import("../checkpoint/workspace.js");
+          const postStats = await statCheckpointFiles(this.opts.workspaceRoot).catch(() => new Map<string, { mtimeMs: number; size: number }>());
+          const preKeys = new Set((wsPreStats ?? new Map<string, { mtimeMs: number; size: number }>()).keys());
+          const postKeys = new Set(postStats.keys());
+          let newFiles = [...postKeys].filter((k) => !preKeys.has(k));
+          const deleted = [...preKeys].filter((k) => !postKeys.has(k));
+          if (!wsPreStats) {
+            try {
+              const curSnap = await this.store.load(this.opts.workspaceRoot, turnId).catch(() => undefined);
+              const snapKeys = new Set(Object.keys(curSnap?.files ?? {}).map((k) => k.replace(/\\/g, "/")));
+              newFiles = newFiles.filter((k) => !snapKeys.has(k.replace(/\\/g, "/")));
+            } catch { }
+          }
+          const maybeModified: string[] = [];
+          const preStats = wsPreStats ?? new Map<string, { mtimeMs: number; size: number }>();
+          for (const k of postKeys) {
+            if (!preKeys.has(k)) continue;
+            const a = preStats.get(k);
+            const b = postStats.get(k)!;
+            if (!a || a.mtimeMs !== b.mtimeMs || a.size !== b.size) maybeModified.push(k);
+          }
+          if (newFiles.length) {
+            await settled(this.store.recordAbsent(turnId, this.opts.workspaceRoot, newFiles, this.conversationId));
+            for (const rel of newFiles) {
+              const cur = await this.hashCurrentFile(rel);
+              if (cur !== undefined) this.agentExpected.set(this.normExpectedKey(rel), cur);
+            }
+            await settled(this.store.addChanged(turnId, this.opts.workspaceRoot, newFiles));
+          }
+          if (deleted.length) {
+            for (const rel of deleted) {
+              this.agentExpected.set(this.normExpectedKey(rel), "__none__");
+            }
+            await settled(this.store.addChanged(turnId, this.opts.workspaceRoot, deleted));
+          }
+          if (maybeModified.length) {
+            const curSnap = await this.store.load(this.opts.workspaceRoot, turnId).catch(() => undefined);
+            const preMap = curSnap?.files ?? {};
+            const changedMod: string[] = [];
+            for (const rel of maybeModified.slice(0, 2000)) {
+              const cur = await this.hashCurrentFile(rel);
+              if (cur === undefined) continue;
+              this.agentExpected.set(this.normExpectedKey(rel), cur);
+              const pre = preMap[rel] ?? preMap[this.normExpectedKey(rel)];
+              if (typeof pre === "string" && pre !== cur) changedMod.push(rel);
+              else if (typeof pre !== "string") changedMod.push(rel);
+            }
+            if (changedMod.length) {
+              await settled(this.store.addChanged(turnId, this.opts.workspaceRoot, changedMod));
+            } else {
+              await settled(this.store.addChanged(turnId, this.opts.workspaceRoot, []));
+            }
+          }
+          while (this.agentExpected.size > 2000) {
+            const oldest = this.agentExpected.keys().next();
+            if (oldest.done) break;
+            this.agentExpected.delete(oldest.value);
+          }
+        } catch (e) {
+          LOG.error("Checkpoint post-tool workspace diff failed: %s", errText(e));
+        }
+      }
+    } catch (e) {
+      LOG.error("Checkpoint post-tool tracking failed: %s", errText(e));
     }
     this.pushTimeline({ type: "tool_call", turnId, toolCallId: tc.id, toolName: tc.name, args: tc.args, ts: toolStartTs, durationMs: Date.now() - toolStartTs, ok: result.ok, output: (result.output ?? "").slice(0, 500) });
     const guardedOutput = await this.guardToolOutput(tc.name, result.output);
@@ -1927,7 +2183,7 @@ Rules: terse bullets; no pleasantries; never invent facts; preserve exact identi
       if (!cleaned) return summarizeInProcess(msgs);
       return cleaned.length > 4000 ? cleaned.slice(0, 4000) + "\n...(truncated)" : cleaned;
     } catch (e) {
-      hostWarn(`[arc] LLM compaction summary failed, falling back to in-process summary: ${(e as Error)?.message ?? e}`);
+      LOG.info("Compaction fallback summary used: %s", errText(e));
       return summarizeInProcess(msgs);
     }
   }
@@ -1968,10 +2224,10 @@ Rules: terse bullets; no pleasantries; never invent facts; preserve exact identi
     return (_stream, text) => {
       buffer += text;
       const now = Date.now();
-      if (now - lastFlush >= 80) {
+      if (now - lastFlush >= 50) {
         flush();
       } else if (!pendingFlush) {
-        pendingFlush = setTimeout(flush, 80);
+        pendingFlush = setTimeout(flush, 50);
       }
     };
   }
@@ -2018,7 +2274,7 @@ Rules: terse bullets; no pleasantries; never invent facts; preserve exact identi
       this.messages.push({ id: randomUUID(), role: "system", content: `[Paused] ${question}`, ts: Date.now() });
     }
   }
-  private appendStepChildren(id: string, children: ProcessStep[], model?: { modelId: string; modelLabel: string }) {
+  private appendStepChildren(id: string, children: ProcessStep[], model?: { modelId: string; modelLabel: string; modelSlug?: string }) {
     for (let i = this.steps.length - 1; i >= 0; i--) {
       if (this.steps[i].id === id) {
         this.steps[i] = { ...this.steps[i], children, ...(model ?? {}) };
@@ -2029,8 +2285,7 @@ Rules: terse bullets; no pleasantries; never invent facts; preserve exact identi
   }
   private injectionBlocked(tc: ToolCall, label: string, report: { score: number; hits: { id: string }[] }, why: string): void {
     const msg = `${label} blocked (score ${report.score}: ${report.hits.map((h) => h.id).slice(0, 3).join(", ")}). ${why}`;
-    this.appendToolOutput(tc.id, msg, false);
-    this.messages.push({ id: randomUUID(), role: "tool", content: msg, toolCallId: tc.id, ts: Date.now() });
+    this.recordTool(tc, msg, false);
   }
   private async guardToolOutput(toolName: string, text: string): Promise<string> {
     if (getInjectionPolicy() === "off" || !text) return text;
@@ -2184,9 +2439,32 @@ function parsePartialArgs(json: string): Record<string, unknown> {
   }
   return result;
 }
+function optionalPrice(value: unknown): number | undefined {
+  if (value === undefined || value === null || value === "") return;
+  const n = Number(value);
+  return Number.isFinite(n) && n >= 0 ? n : undefined;
+}
+function toSubagentSpec(b: Record<string, unknown>): import("./subagent.js").SubagentSpec {
+  return {
+    name: String(b.name ?? "subagent"),
+    instructions: String(b.instructions ?? ""),
+    tier: parseModelTier(b.tier),
+    maxCostPer1mIn: optionalPrice(b.maxCostPer1mIn),
+    maxCostPer1mOut: optionalPrice(b.maxCostPer1mOut),
+    modelId: b.modelId ? String(b.modelId) : undefined,
+    rules: b.rules as import("./subagent.js").SubagentRules | undefined,
+  };
+}
+function askParts(args: Record<string, unknown>): { question: string; options: string[] } {
+  return {
+    question: String(args.question ?? ""),
+    options: Array.isArray(args.options) ? (args.options as unknown[]).map((o) => String(o)) : [],
+  };
+}
 export function prettyToolTitle(name: string, args: Record<string, unknown>, state: "processing" | "done" | "error" = "done"): string {
   const path = String(args.path ?? args.file ?? "");
-  const clip = (s: string, n = 64) => (s.length > n ? s.slice(0, n - 1) + "..." : s);
+  const clip = (v: string, n = 64) => (v.length > n ? v.slice(0, n - 1) + "..." : v);
+  const s = (k: string, n = 64) => clip(String(args[k] ?? ""), n);
   const rangeInfo = (): string => {
     const o = args.offset ? Number(args.offset) : undefined;
     const l = args.limit ? Number(args.limit) : undefined;
@@ -2200,213 +2478,100 @@ export function prettyToolTitle(name: string, args: Record<string, unknown>, sta
     if (m) return `${m[1].replace(/_/g, ".")} output`;
     return p.replace(/[/\\]\.arc[/\\]workspaces[/\\][a-f0-9-]+[/\\]/g, "/.arc/.../");
   };
-  if (state === "processing") {
-    switch (name) {
-      case "file.read": return `Reading ${cleanFilePath(path)}${rangeInfo()}`;
-      case "file.edit": return `Editing ${cleanFilePath(path)}`;
-      case "file.write": return `Writing ${cleanFilePath(path)}`;
-      case "file.grep": return `Grepping /${clip(String(args.pattern ?? ""))}/`;
-      case "file.glob": return `Globbing ${clip(String(args.pattern ?? ""))}`;
-      case "shell.run": return `Running ${clip(String(args.command ?? ""))}`;
-      case "shell.backgroundRun": return `Starting ${clip(String(args.command ?? ""))}`;
-      case "shell.check": return `Checking process ${args.id ?? ""}`;
-      case "shell.write": return `Writing to process ${args.id ?? ""}`;
-      case "shell.kill": return `Killing process ${args.id ?? ""}`;
-      case "lsp": return args.path ? `Checking problems in ${cleanFilePath(path)}` : "Checking workspace problems";
-      case "todo.write": return "Updating plan";
-      case "tool.search": return `Searching tools for ${clip(String(args.query ?? ""), 40)}`;
-      case "browser.navigate": return `Navigating to ${clip(String(args.url ?? ""))}`;
-      case "browser.click": return `Clicking ${clip(String(args.selector ?? ""))}`;
-      case "browser.type": return `Typing into ${clip(String(args.selector ?? ""))}`;
-      case "browser.screenshot": return "Taking screenshot";
-      case "browser.evaluate": return "Evaluating script";
-      case "browser.readDom": return "Reading page DOM";
-      case "browser.drag": return `Dragging ${clip(String(args.from ?? ""))}`;
-      case "browser.dialog": return "Handling dialog";
-      case "browser.runCode": return "Running Playwright code";
-      case "browser.readPage": return "Reading page content";
-      case "browser.close": return "Closing browser";
-      case "browser.hover": return `Hovering ${clip(String(args.selector ?? ""))}`;
-      case "browser.scroll": return `Scrolling ${args.selector ? "to " + String(args.selector) : ""}`;
-      case "browser.waitFor": return `Waiting for ${args.selector ?? args.url ?? args.state ?? "condition"}`;
-      case "browser.tab": { const a = String(args.action ?? "list"); return a === "new" ? `Opening new tab${args.url ? " for " + clip(String(args.url)) : ""}` : a === "switch" ? `Switching to tab ${args.tabId ?? ""}` : a === "close" ? `Closing tab ${args.tabId ?? ""}` : "Listing browser tabs"; }
-      case "browser.intercept": return `Intercepting ${clip(String(args.pattern ?? ""))}`;
-      case "browser.unintercept": return `Stopping interception for ${clip(String(args.pattern ?? ""))}`;
-      case "mcp.call": return `Calling ${args.server ?? ""}/${args.tool ?? ""}`;
-      case "mcp.create": return `Registering MCP server ${args.name ?? ""}`;
-      case "mcp.remove": return `Removing MCP server ${args.name ?? ""}`;
-      case "mcp.toggle": return `Toggling MCP server ${args.name ?? ""}`;
-      case "mcp.resources/list": return `Listing MCP resources on ${args.server ?? ""}`;
-      case "mcp.resources/read": return `Reading MCP resource ${args.uri ?? ""}`;
-      case "mcp.prompts/list": return `Listing MCP prompts on ${args.server ?? ""}`;
-      case "mcp.prompts/get": return `Fetching MCP prompt ${args.name ?? ""}`;
-      case "subagent.spawn": return `Spawning subagent ${args.name ?? ""}`;
-      case "checkpoint.revert": return `Reverting to turn ${String(args.turnId ?? args.index ?? "").slice(0, 12)}`;
-      case "checkpoint.list": return "Listing checkpoints";
-      case "checkpoint.compare": return "Comparing checkpoints";
-      case "subagent.askParent": return `Asking parent: ${clip(String(args.question ?? ""), 80)}`;
-      case "handoff": return `Handing off (${args.direction ?? "escalate"})`;
-      case "clarification.askUser": return `Asking: ${clip(String(args.question ?? ""), 80)}`;
-      case "syms.context": return `Building context: ${clip(String(args.query ?? ""), 80)}`;
-      case "web.fetch": return `Fetching ${clip(String(args.url ?? ""))}`;
-      case "web.search": return `Searching for: ${clip(String(args.query ?? ""), 60)}`;
-      case "mode.switch": return `Switching to ${String(args.slug ?? "")} mode`;
-      case "skill": return `Loading skill ${clip(String(args.name ?? ""), 40)}`;
-      case "memory": { const a = String(args.action ?? "list"); return a === "add" ? "Adding memory" : a === "edit" ? "Editing memory" : a === "delete" ? "Deleting memory" : a === "note" ? "Saving note" : "Listing memories"; }
-      case "browser.console": return "Reading browser console";
-      case "browser.network": return "Reading browser network";
-      case "browser.domSnapshot": return "Reading browser snapshot";
-      case "session.exportTrace": return "Exporting session trace";
-      case "notebook.read": return args.cellIndex !== undefined ? `Reading cell ${args.cellIndex} of ${cleanFilePath(path)}` : `Reading notebook ${cleanFilePath(path)}`;
-      case "notebook.editCell": return `Editing cell ${args.cellIndex ?? ""} in ${cleanFilePath(path)}`;
-      case "notebook.addCell": return `Adding a cell to ${cleanFilePath(path)}`;
-      case "notebook.deleteCell": return `Deleting cell ${args.cellIndex ?? ""} from ${cleanFilePath(path)}`;
-      case "notebook.execute": return `Executing cell ${args.cellIndex ?? ""} in ${cleanFilePath(path)}`;
-      case "context.retrieve": return `Retrieving context ${String(args.id ?? "").slice(0, 12)}`;
-      case "hooks.list": return "Listing hooks";
-      case "hooks.create": return `Creating ${String(args.event ?? "hook")} hook`;
-      case "hooks.update": return `Updating hook ${args.index ?? ""}`;
-      case "hooks.delete": return `Deleting hook ${args.index ?? ""}`;
-      default: return name;
+  const batchEditLabel = (): string | undefined => {
+    if (name !== "file.edit" || !Array.isArray(args.edits)) return;
+    const files = [...new Set((args.edits as unknown[]).filter((e): e is Record<string, unknown> => !!e && typeof e === "object").map((e) => String((e as { file?: unknown }).file ?? "")).filter(Boolean))];
+    if (!files.length) return "0 files";
+    if (files.length === 1) return cleanFilePath(files[0]);
+    return `${files.length} files`;
+  };
+  const fp = cleanFilePath(path);
+  const range = rangeInfo();
+  const batch = batchEditLabel();
+  const pick = (processing: string, done: string, failed: string): string =>
+    state === "processing" ? processing : state === "error" ? failed : done;
+  const tabTitles = (): [string, string, string] => {
+    const a = String(args.action ?? "list");
+    if (a === "new") {
+      const suffix = args.url ? ` for ${s("url")}` : "";
+      return [`Opening new tab${suffix}`, `Opened new tab${suffix}`, "Browser tab operation failed"];
     }
-  }
-  if (state === "error") {
-    switch (name) {
-      case "file.read": return `Failed to read ${path}${rangeInfo()}`;
-      case "file.edit": return `Failed to edit ${path}`;
-      case "file.write": return `Failed to write ${path}`;
-      case "file.grep": return `Grep failed: ${clip(String(args.pattern ?? ""))}`;
-      case "file.glob": return `Glob failed: ${clip(String(args.pattern ?? ""))}`;
-      case "shell.run": return `Command failed: ${clip(String(args.command ?? ""))}`;
-      case "shell.backgroundRun": return `Background command failed: ${clip(String(args.command ?? ""))}`;
-      case "shell.check": return `Failed to check process ${args.id ?? ""}`;
-      case "shell.write": return `Failed to write to process ${args.id ?? ""}`;
-      case "shell.kill": return `Failed to kill process ${args.id ?? ""}`;
-      case "lsp": return "Failed to check problems";
-      case "todo.write": return "Failed to update plan";
-      case "tool.search": return "Tool search failed";
-      case "browser.navigate": return `Failed to navigate to ${clip(String(args.url ?? ""))}`;
-      case "browser.click": return `Failed to click ${clip(String(args.selector ?? ""))}`;
-      case "browser.type": return `Failed to type into ${clip(String(args.selector ?? ""))}`;
-      case "browser.screenshot": return "Failed to take screenshot";
-      case "browser.evaluate": return "Failed to evaluate script";
-      case "browser.readDom": return "Failed to read page DOM";
-      case "browser.drag": return `Failed to drag ${clip(String(args.from ?? ""))}`;
-      case "browser.dialog": return "Failed to handle dialog";
-      case "browser.runCode": return "Failed to run Playwright code";
-      case "browser.readPage": return "Failed to read page content";
-      case "browser.close": return "Failed to close browser";
-      case "browser.hover": return `Failed to hover ${clip(String(args.selector ?? ""))}`;
-      case "browser.scroll": return `Failed to scroll ${args.selector ? "to " + String(args.selector) : ""}`;
-      case "browser.waitFor": return `Wait failed for ${args.selector ?? args.url ?? args.state ?? "condition"}`;
-      case "browser.tab": return "Browser tab operation failed";
-      case "browser.intercept": return `Failed to intercept ${clip(String(args.pattern ?? ""))}`;
-      case "browser.unintercept": return `Failed to remove interception for ${clip(String(args.pattern ?? ""))}`;
-      case "mcp.call": return `Failed MCP ${args.server ?? ""}/${args.tool ?? ""}`;
-      case "mcp.create": return `Failed to register MCP server ${args.name ?? ""}`;
-      case "mcp.remove": return `Failed to remove MCP server ${args.name ?? ""}`;
-      case "mcp.toggle": return `Failed to toggle MCP server ${args.name ?? ""}`;
-      case "mcp.resources/list": return `Failed to list MCP resources on ${args.server ?? ""}`;
-      case "mcp.resources/read": return `Failed to read MCP resource ${args.uri ?? ""}`;
-      case "mcp.prompts/list": return `Failed to list MCP prompts on ${args.server ?? ""}`;
-      case "mcp.prompts/get": return `Failed to get MCP prompt ${args.name ?? ""}`;
-      case "subagent.spawn": return `Subagent ${args.name ?? ""} failed`;
-      case "handoff": return `Handoff failed`;
-      case "subagent.askParent": return `Failed to ask parent: ${clip(String(args.question ?? ""), 80)}`;
-      case "clarification.askUser": return `Failed to ask: ${clip(String(args.question ?? ""), 80)}`;
-      case "checkpoint.revert": return `Failed to revert to ${String(args.turnId ?? args.index ?? "")}`;
-      case "checkpoint.list": return "Failed to list checkpoints";
-      case "checkpoint.compare": return "Failed to compare checkpoints";
-      case "syms.context": return `Code context failed: ${clip(String(args.query ?? ""))}`;
-      case "web.fetch": return `Failed to fetch ${clip(String(args.url ?? ""))}`;
-      case "web.search": return `Search failed: ${clip(String(args.query ?? ""))}`;
-      case "mode.switch": return `Failed to switch to ${String(args.slug ?? "")} mode`;
-      case "skill": return `Failed to load skill ${String(args.name ?? "")}`;
-      case "memory": return `Memory operation failed`;
-      case "browser.console": return "Failed to read browser console";
-      case "browser.network": return "Failed to read browser network";
-      case "browser.domSnapshot": return "Failed to read browser snapshot";
-      case "session.exportTrace": return "Failed to export trace";
-      case "notebook.read": return `Failed to read notebook ${path}`;
-      case "notebook.editCell": return `Failed to edit cell ${args.cellIndex ?? ""} in ${path}`;
-      case "notebook.addCell": return `Failed to add cell to ${path}`;
-      case "notebook.deleteCell": return `Failed to delete cell ${args.cellIndex ?? ""} from ${path}`;
-      case "notebook.execute": return `Failed to execute cell ${args.cellIndex ?? ""} in ${path}`;
-      case "context.retrieve": return `Failed to retrieve context ${String(args.id ?? "").slice(0, 12)}`;
-      case "hooks.list": return "Failed to list hooks";
-      case "hooks.create": return `Failed to create ${String(args.event ?? "hook")} hook`;
-      case "hooks.update": return `Failed to update hook ${args.index ?? ""}`;
-      case "hooks.delete": return `Failed to delete hook ${args.index ?? ""}`;
-      default: return `Failed: ${name}`;
-    }
-  }
+    if (a === "switch") return [`Switching to tab ${args.tabId ?? ""}`, `Switched to tab ${args.tabId ?? ""}`, "Browser tab operation failed"];
+    if (a === "close") return [`Closing tab ${args.tabId ?? ""}`, `Closed tab ${args.tabId ?? ""}`, "Browser tab operation failed"];
+    return ["Listing browser tabs", "Listed browser tabs", "Browser tab operation failed"];
+  };
+  const memoryTitles = (): [string, string, string] => {
+    const a = String(args.action ?? "list");
+    const doing = a === "add" ? "Adding memory" : a === "edit" ? "Editing memory" : a === "delete" ? "Deleting memory" : a === "note" ? "Saving note" : "Listing memories";
+    return [doing, `Memory ${a}`, "Memory operation failed"];
+  };
   switch (name) {
-    case "file.read": return `Read ${cleanFilePath(path)}${rangeInfo()}`;
-    case "file.edit": return `Edited ${cleanFilePath(path)}`;
-    case "file.write": return `Wrote ${cleanFilePath(path)}`;
-    case "file.grep": return `Grepped /${clip(String(args.pattern ?? ""))}/`;
-    case "file.glob": return `Globbed ${clip(String(args.pattern ?? ""))}`;
-    case "shell.run": return `Ran ${clip(String(args.command ?? ""))}`;
-    case "shell.backgroundRun": return `Started ${clip(String(args.command ?? ""))}`;
-    case "shell.check": return `Checked process ${args.id ?? ""}`;
-    case "shell.write": return `Wrote to process ${args.id ?? ""}`;
-    case "shell.kill": return `Killed process ${args.id ?? ""}`;
-    case "lsp": return args.path ? `Checked problems in ${cleanFilePath(path)}` : "Checked workspace problems";
-    case "todo.write": return "Updated plan";
-    case "tool.search": return "Searched tools";
-    case "browser.navigate": return `Navigated to ${clip(String(args.url ?? ""))}`;
-    case "browser.click": return `Clicked ${clip(String(args.selector ?? ""))}`;
-    case "browser.type": return `Typed into ${clip(String(args.selector ?? ""))}`;
-    case "browser.screenshot": return "Took screenshot";
-    case "browser.evaluate": return "Evaluated script";
-    case "browser.readDom": return "Read page DOM";
-    case "browser.drag": return `Dragged ${clip(String(args.from ?? ""))}`;
-    case "browser.dialog": return "Handled dialog";
-    case "browser.runCode": return "Ran Playwright code";
-    case "browser.readPage": return "Read page content";
-    case "browser.close": return "Closed browser";
-    case "browser.hover": return `Hovered ${clip(String(args.selector ?? ""))}`;
-    case "browser.scroll": return `Scrolled ${args.selector ? "to " + String(args.selector) : ""}`;
-    case "browser.waitFor": return `Waited for ${args.selector ?? args.url ?? args.state ?? "condition"}`;
-    case "browser.tab": { const a = String(args.action ?? "list"); return a === "new" ? `Opened new tab${args.url ? " for " + clip(String(args.url)) : ""}` : a === "switch" ? `Switched to tab ${args.tabId ?? ""}` : a === "close" ? `Closed tab ${args.tabId ?? ""}` : "Listed browser tabs"; }
-    case "browser.intercept": return `Intercepting ${clip(String(args.pattern ?? ""))}`;
-    case "browser.unintercept": return `Stopped intercepting ${clip(String(args.pattern ?? ""))}`;
-    case "mcp.call": return `Called ${args.server ?? ""}/${args.tool ?? ""}`;
-    case "mcp.create": return `Registered MCP server ${args.name ?? ""}`;
-    case "mcp.remove": return `Removed MCP server ${args.name ?? ""}`;
-    case "mcp.toggle": return `Toggled MCP server ${args.name ?? ""}`;
-    case "mcp.resources/list": return `Listed MCP resources on ${args.server ?? ""}`;
-    case "mcp.resources/read": return `Read MCP resource ${args.uri ?? ""}`;
-    case "mcp.prompts/list": return `Listed MCP prompts on ${args.server ?? ""}`;
-    case "mcp.prompts/get": return `Fetched MCP prompt ${args.name ?? ""}`;
-    case "subagent.spawn": return `Spawned subagent ${args.name ?? ""}`;
-    case "checkpoint.revert": return `Reverted to turn ${String(args.turnId ?? args.index ?? "").slice(0, 12)}`;
-    case "checkpoint.list": return "Listed checkpoints";
-    case "checkpoint.compare": return "Compared checkpoints";
-    case "subagent.askParent": return `Asked parent: ${clip(String(args.question ?? ""), 80)}`;
-    case "handoff": return `Handed off (${args.direction ?? "escalate"})`;
-    case "clarification.askUser": return `Asked: ${clip(String(args.question ?? ""), 80)}`;
-    case "syms.context": return `Built context: ${clip(String(args.query ?? ""), 80)}`;
-    case "web.fetch": return `Fetched ${clip(String(args.url ?? ""))}`;
-    case "web.search": return `Searched for: ${clip(String(args.query ?? ""), 60)}`;
-    case "mode.switch": return `Switched to ${String(args.slug ?? "")} mode`;
-    case "skill": return `Loaded skill ${clip(String(args.name ?? ""), 40)}`;
-    case "memory": return `Memory ${String(args.action ?? "list")}`;
-    case "browser.console": return "Read browser console";
-    case "browser.network": return "Read browser network";
-    case "browser.domSnapshot": return "Read browser snapshot";
-    case "session.exportTrace": return "Exported session trace";
-    case "notebook.read": return args.cellIndex !== undefined ? `Read cell ${args.cellIndex} of ${cleanFilePath(path)}` : `Read notebook ${cleanFilePath(path)}`;
-    case "notebook.editCell": return `Edited cell ${args.cellIndex ?? ""} in ${cleanFilePath(path)}`;
-    case "notebook.addCell": return `Added a cell to ${cleanFilePath(path)}`;
-    case "notebook.deleteCell": return `Deleted cell ${args.cellIndex ?? ""} from ${cleanFilePath(path)}`;
-    case "notebook.execute": return `Executed cell ${args.cellIndex ?? ""} in ${cleanFilePath(path)}`;
-    case "context.retrieve": return `Retrieved context ${String(args.id ?? "").slice(0, 12)}`;
-    case "hooks.list": return "Listed hooks";
-    case "hooks.create": return `Created ${String(args.event ?? "hook")} hook`;
-    case "hooks.update": return `Updated hook ${args.index ?? ""}`;
-    case "hooks.delete": return `Deleted hook ${args.index ?? ""}`;
-    default: return name;
+    case "file.read": return pick(`Reading ${fp}${range}`, `Read ${fp}${range}`, `Failed to read ${path}${range}`);
+    case "file.edit": return batch ? pick(`Editing ${batch}`, `Edited ${batch}`, `Failed to edit ${batch}`) : pick(`Editing ${fp}`, `Edited ${fp}`, `Failed to edit ${path}`);
+    case "file.write": return pick(`Writing ${fp}`, `Wrote ${fp}`, `Failed to write ${path}`);
+    case "file.grep": return pick(`Grepping /${s("pattern")}/`, `Grepped /${s("pattern")}/`, `Grep failed: ${s("pattern")}`);
+    case "file.glob": return pick(`Globbing ${s("pattern")}`, `Globbed ${s("pattern")}`, `Glob failed: ${s("pattern")}`);
+    case "shell.run": return pick(`Running ${s("command")}`, `Ran ${s("command")}`, `Command failed: ${s("command")}`);
+    case "shell.backgroundRun": return pick(`Starting ${s("command")}`, `Started ${s("command")}`, `Background command failed: ${s("command")}`);
+    case "shell.check": return pick(`Checking process ${args.id ?? ""}`, `Checked process ${args.id ?? ""}`, `Failed to check process ${args.id ?? ""}`);
+    case "shell.write": return pick(`Writing to process ${args.id ?? ""}`, `Wrote to process ${args.id ?? ""}`, `Failed to write to process ${args.id ?? ""}`);
+    case "shell.kill": return pick(`Killing process ${args.id ?? ""}`, `Killed process ${args.id ?? ""}`, `Failed to kill process ${args.id ?? ""}`);
+    case "lsp": return args.path ? pick(`Checking problems in ${fp}`, `Checked problems in ${fp}`, "Failed to check problems") : pick("Checking workspace problems", "Checked workspace problems", "Failed to check problems");
+    case "todo.write": return pick("Updating plan", "Updated plan", "Failed to update plan");
+    case "tool.search": return pick(`Searching tools for ${s("query", 40)}`, "Searched tools", "Tool search failed");
+    case "browser.navigate": return pick(`Navigating to ${s("url")}`, `Navigated to ${s("url")}`, `Failed to navigate to ${s("url")}`);
+    case "browser.click": return pick(`Clicking ${s("selector")}`, `Clicked ${s("selector")}`, `Failed to click ${s("selector")}`);
+    case "browser.type": return pick(`Typing into ${s("selector")}`, `Typed into ${s("selector")}`, `Failed to type into ${s("selector")}`);
+    case "browser.screenshot": return pick("Taking screenshot", "Took screenshot", "Failed to take screenshot");
+    case "browser.evaluate": return pick("Evaluating script", "Evaluated script", "Failed to evaluate script");
+    case "browser.readDom": return pick("Reading page DOM", "Read page DOM", "Failed to read page DOM");
+    case "browser.drag": return pick(`Dragging ${s("from")}`, `Dragged ${s("from")}`, `Failed to drag ${s("from")}`);
+    case "browser.dialog": return pick("Handling dialog", "Handled dialog", "Failed to handle dialog");
+    case "browser.runCode": return pick("Running Playwright code", "Ran Playwright code", "Failed to run Playwright code");
+    case "browser.readPage": return pick("Reading page content", "Read page content", "Failed to read page content");
+    case "browser.close": return pick("Closing browser", "Closed browser", "Failed to close browser");
+    case "browser.hover": return pick(`Hovering ${s("selector")}`, `Hovered ${s("selector")}`, `Failed to hover ${s("selector")}`);
+    case "browser.scroll": return pick(`Scrolling ${args.selector ? "to " + String(args.selector) : ""}`, `Scrolled ${args.selector ? "to " + String(args.selector) : ""}`, `Failed to scroll ${args.selector ? "to " + String(args.selector) : ""}`);
+    case "browser.waitFor": return pick(`Waiting for ${args.selector ?? args.url ?? args.state ?? "condition"}`, `Waited for ${args.selector ?? args.url ?? args.state ?? "condition"}`, `Wait failed for ${args.selector ?? args.url ?? args.state ?? "condition"}`);
+    case "browser.tab": { const t = tabTitles(); return pick(t[0], t[1], t[2]); }
+    case "browser.intercept": return pick(`Intercepting ${s("pattern")}`, `Intercepting ${s("pattern")}`, `Failed to intercept ${s("pattern")}`);
+    case "browser.unintercept": return pick(`Stopping interception for ${s("pattern")}`, `Stopped intercepting ${s("pattern")}`, `Failed to remove interception for ${s("pattern")}`);
+    case "mcp.call": return pick(`Calling ${args.server ?? ""}/${args.tool ?? ""}`, `Called ${args.server ?? ""}/${args.tool ?? ""}`, `Failed MCP ${args.server ?? ""}/${args.tool ?? ""}`);
+    case "mcp.create": return pick(`Registering MCP server ${args.name ?? ""}`, `Registered MCP server ${args.name ?? ""}`, `Failed to register MCP server ${args.name ?? ""}`);
+    case "mcp.remove": return pick(`Removing MCP server ${args.name ?? ""}`, `Removed MCP server ${args.name ?? ""}`, `Failed to remove MCP server ${args.name ?? ""}`);
+    case "mcp.toggle": return pick(`Toggling MCP server ${args.name ?? ""}`, `Toggled MCP server ${args.name ?? ""}`, `Failed to toggle MCP server ${args.name ?? ""}`);
+    case "mcp.resources/list": return pick(`Listing MCP resources on ${args.server ?? ""}`, `Listed MCP resources on ${args.server ?? ""}`, `Failed to list MCP resources on ${args.server ?? ""}`);
+    case "mcp.resources/read": return pick(`Reading MCP resource ${args.uri ?? ""}`, `Read MCP resource ${args.uri ?? ""}`, `Failed to read MCP resource ${args.uri ?? ""}`);
+    case "mcp.prompts/list": return pick(`Listing MCP prompts on ${args.server ?? ""}`, `Listed MCP prompts on ${args.server ?? ""}`, `Failed to list MCP prompts on ${args.server ?? ""}`);
+    case "mcp.prompts/get": return pick(`Fetching MCP prompt ${args.name ?? ""}`, `Fetched MCP prompt ${args.name ?? ""}`, `Failed to get MCP prompt ${args.name ?? ""}`);
+    case "subagent.spawn": return pick(`Spawning subagent ${args.name ?? ""}`, `Spawned subagent ${args.name ?? ""}`, `Subagent ${args.name ?? ""} failed`);
+    case "checkpoint.revert": return pick(`Reverting to turn ${String(args.turnId ?? args.index ?? "").slice(0, 12)}`, `Reverted to turn ${String(args.turnId ?? args.index ?? "").slice(0, 12)}`, `Failed to revert to ${String(args.turnId ?? args.index ?? "")}`);
+    case "checkpoint.list": return pick("Listing checkpoints", "Listed checkpoints", "Failed to list checkpoints");
+    case "checkpoint.compare": return pick("Comparing checkpoints", "Compared checkpoints", "Failed to compare checkpoints");
+    case "subagent.askParent": return pick(`Asking parent: ${s("question", 80)}`, `Asked parent: ${s("question", 80)}`, `Failed to ask parent: ${s("question", 80)}`);
+    case "handoff": return pick(`Handing off (${args.direction ?? "escalate"})`, `Handed off (${args.direction ?? "escalate"})`, "Handoff failed");
+    case "clarification.askUser": return pick(`Asking: ${s("question", 80)}`, `Asked: ${s("question", 80)}`, `Failed to ask: ${s("question", 80)}`);
+    case "syms.context": return pick(`Building context: ${s("query", 80)}`, `Built context: ${s("query", 80)}`, `Code context failed: ${s("query")}`);
+    case "web.fetch": return pick(`Fetching ${s("url")}`, `Fetched ${s("url")}`, `Failed to fetch ${s("url")}`);
+    case "web.search": return pick(`Searching for: ${s("query", 60)}`, `Searched for: ${s("query", 60)}`, `Search failed: ${s("query")}`);
+    case "mode.switch": return pick(`Switching to ${String(args.slug ?? "")} mode`, `Switched to ${String(args.slug ?? "")} mode`, `Failed to switch to ${String(args.slug ?? "")} mode`);
+    case "skill": return pick(`Loading skill ${s("name", 40)}`, `Loaded skill ${s("name", 40)}`, `Failed to load skill ${String(args.name ?? "")}`);
+    case "memory": { const t = memoryTitles(); return pick(t[0], t[1], t[2]); }
+    case "browser.console": return pick("Reading browser console", "Read browser console", "Failed to read browser console");
+    case "browser.network": return pick("Reading browser network", "Read browser network", "Failed to read browser network");
+    case "browser.domSnapshot": return pick("Reading browser snapshot", "Read browser snapshot", "Failed to read browser snapshot");
+    case "session.exportTrace": return pick("Exporting session trace", "Exported session trace", "Failed to export trace");
+    case "notebook.read": return args.cellIndex !== undefined ? pick(`Reading cell ${args.cellIndex} of ${fp}`, `Read cell ${args.cellIndex} of ${fp}`, `Failed to read notebook ${path}`) : pick(`Reading notebook ${fp}`, `Read notebook ${fp}`, `Failed to read notebook ${path}`);
+    case "notebook.editCell": return pick(`Editing cell ${args.cellIndex ?? ""} in ${fp}`, `Edited cell ${args.cellIndex ?? ""} in ${fp}`, `Failed to edit cell ${args.cellIndex ?? ""} in ${path}`);
+    case "notebook.addCell": return pick(`Adding a cell to ${fp}`, `Added a cell to ${fp}`, `Failed to add cell to ${path}`);
+    case "notebook.deleteCell": return pick(`Deleting cell ${args.cellIndex ?? ""} from ${fp}`, `Deleted cell ${args.cellIndex ?? ""} from ${fp}`, `Failed to delete cell ${args.cellIndex ?? ""} from ${path}`);
+    case "notebook.execute": return pick(`Executing cell ${args.cellIndex ?? ""} in ${fp}`, `Executed cell ${args.cellIndex ?? ""} in ${fp}`, `Failed to execute cell ${args.cellIndex ?? ""} in ${path}`);
+    case "context.retrieve": return pick(`Retrieving context ${String(args.id ?? "").slice(0, 12)}`, `Retrieved context ${String(args.id ?? "").slice(0, 12)}`, `Failed to retrieve context ${String(args.id ?? "").slice(0, 12)}`);
+    case "hooks.list": return pick("Listing hooks", "Listed hooks", "Failed to list hooks");
+    case "hooks.create": return pick(`Creating ${String(args.event ?? "hook")} hook`, `Created ${String(args.event ?? "hook")} hook`, `Failed to create ${String(args.event ?? "hook")} hook`);
+    case "hooks.update": return pick(`Updating hook ${args.index ?? ""}`, `Updated hook ${args.index ?? ""}`, `Failed to update hook ${args.index ?? ""}`);
+    case "hooks.delete": return pick(`Deleting hook ${args.index ?? ""}`, `Deleted hook ${args.index ?? ""}`, `Failed to delete hook ${args.index ?? ""}`);
+    default: return pick(name, name, `Failed: ${name}`);
   }
 }
 export const READ_TOOLS = new Set(["file.read", "file.grep", "file.glob", "syms.context", "notebook.read"]);
@@ -2430,9 +2595,33 @@ function categoryForTool(name: string): string | undefined {
   if (name === "web.fetch") return "web.fetch";
   if (name === "web.search") return "web.fetch";
   if (MCP_TOOLS.has(name)) return "mcp";
-  return undefined;
+  return;
+}
+function isProtectedRel(rel: string): boolean {
+  const norm = rel.replace(/\\/g, "/");
+  const parts = norm.split("/");
+  if ([".arc", ".vscode", ".cursor", ".claude"].includes(parts[0])) return true;
+  const base = parts[parts.length - 1];
+  if ([".arcignore", ".arcmodes", ".arcrules", ".arcrules.md", "AGENTS.md", "CLAUDE.md"].includes(base)) return true;
+  return false;
 }
 function buildApprovalExtra(name: string, args: Record<string, unknown>, workspaceRoot: string): { toolName?: string; filePath?: string; workspaceRoot?: string; command?: string; mcpServer?: string } | undefined {
+  if (name === "file.edit" && Array.isArray(args.edits)) {
+    const files = [...new Set((args.edits as unknown[]).filter((e): e is Record<string, unknown> => !!e && typeof e === "object").map((e) => String((e as { file?: unknown }).file ?? "")).filter(Boolean))];
+    if (files.length) {
+      let picked = files[0];
+      for (const f of files) {
+        try {
+          if (classifyWorkspacePath(workspaceRoot, f).external) { picked = f; break; }
+        } catch { picked = f; break; }
+      }
+      for (const f of files) {
+        if (isProtectedRel(f) && !isProtectedRel(picked)) { picked = f; break; }
+      }
+      return { toolName: name, filePath: picked, workspaceRoot };
+    }
+    return { toolName: name, filePath: "", workspaceRoot };
+  }
   if (WRITE_TOOLS.has(name) || name === "file.read" || name === "notebook.read" || name === "notebook.execute") return { toolName: name, filePath: String(args.path ?? ""), workspaceRoot };
   if (SHELL_TOOLS.has(name)) return { toolName: name, command: String(args.command ?? ""), workspaceRoot };
   if (HOOK_WRITE_TOOLS.has(name)) {
@@ -2447,34 +2636,41 @@ function buildApprovalExtra(name: string, args: Record<string, unknown>, workspa
   return { toolName: name };
 }
 function prettyToolSummary(name: string, args: Record<string, unknown>): string {
-  const clip = (s: string, n = 80) => (s.length > n ? s.slice(0, n - 1) + "..." : s);
+  const clip = (v: string, n = 80) => (v.length > n ? v.slice(0, n - 1) + "..." : v);
+  const s = (k: string, n = 80) => clip(String(args[k] ?? ""), n);
   switch (name) {
-    case "file.read": return `Read ${clip(String(args.path ?? ""))}`;
-    case "file.edit": return `Edit ${clip(String(args.path ?? ""))}`;
-    case "file.write": return `Write ${clip(String(args.path ?? ""))}`;
-    case "file.grep": return `Search for /${clip(String(args.pattern ?? ""))}/`;
-    case "file.glob": return `Glob ${clip(String(args.pattern ?? ""))}`;
-    case "shell.run": return clip(String(args.command ?? ""));
-    case "shell.backgroundRun": return `[background] ${clip(String(args.command ?? ""))}`;
+    case "file.read": return `Read ${s("path")}`;
+    case "file.edit": {
+      if (Array.isArray(args.edits)) {
+        const files = [...new Set((args.edits as unknown[]).filter((e): e is Record<string, unknown> => !!e && typeof e === "object").map((e) => String((e as { file?: unknown }).file ?? "")).filter(Boolean))];
+        return files.length <= 1 ? `Edit ${files[0] ?? s("path")}` : `Edit ${files.length} files (${files.slice(0, 3).join(", ")}${files.length > 3 ? ", ..." : ""})`;
+      }
+      return `Edit ${s("path")}`;
+    }
+    case "file.write": return `Write ${s("path")}`;
+    case "file.grep": return `Search for /${s("pattern")}/`;
+    case "file.glob": return `Glob ${s("pattern")}`;
+    case "shell.run": return s("command");
+    case "shell.backgroundRun": return `[background] ${s("command")}`;
     case "shell.check": return `Check process ${args.id ?? ""}`;
     case "shell.write": return `Write to process ${args.id ?? ""}`;
     case "shell.kill": return `Kill process ${args.id ?? ""}`;
-    case "browser.navigate": return `Navigate to ${clip(String(args.url ?? ""))}`;
-    case "browser.click": return `Click ${clip(String(args.selector ?? ""))}`;
-    case "browser.type": return `Type into ${clip(String(args.selector ?? ""))}`;
+    case "browser.navigate": return `Navigate to ${s("url")}`;
+    case "browser.click": return `Click ${s("selector")}`;
+    case "browser.type": return `Type into ${s("selector")}`;
     case "browser.screenshot": return "Take screenshot";
-    case "browser.evaluate": return `Evaluate: ${clip(String(args.script ?? ""), 60)}`;
+    case "browser.evaluate": return `Evaluate: ${s("script", 60)}`;
     case "browser.readDom": return "Read page DOM";
-    case "browser.drag": return `Drag ${clip(String(args.from ?? ""))}`;
+    case "browser.drag": return `Drag ${s("from")}`;
     case "browser.dialog": return "Handle dialog";
     case "browser.runCode": return `Run Playwright code:\n\n${String(args.code ?? "")}`;
     case "browser.readPage": return "Read page content";
     case "browser.close": return "Close browser";
-    case "browser.tab": { const a = String(args.action ?? "list"); return a === "new" ? `Open new tab${args.url ? " for " + clip(String(args.url)) : ""}` : a === "switch" ? `Switch to tab ${args.tabId ?? ""}` : a === "close" ? `Close tab ${args.tabId ?? ""}` : "List browser tabs"; }
-    case "browser.intercept": return `Intercept ${clip(String(args.pattern ?? ""))}`;
-    case "browser.unintercept": return `Stop intercepting ${clip(String(args.pattern ?? ""))}`;
-    case "web.fetch": return `Fetch ${clip(String(args.url ?? ""))}`;
-    case "web.search": return `Search for ${clip(String(args.query ?? ""), 40)}`;
+    case "browser.tab": { const a = String(args.action ?? "list"); return a === "new" ? `Open new tab${args.url ? " for " + s("url") : ""}` : a === "switch" ? `Switch to tab ${args.tabId ?? ""}` : a === "close" ? `Close tab ${args.tabId ?? ""}` : "List browser tabs"; }
+    case "browser.intercept": return `Intercept ${s("pattern")}`;
+    case "browser.unintercept": return `Stop intercepting ${s("pattern")}`;
+    case "web.fetch": return `Fetch ${s("url")}`;
+    case "web.search": return `Search for ${s("query", 40)}`;
     case "mcp.call": return `MCP ${args.server ?? ""}/${args.tool ?? ""}`;
     case "mcp.create": return `Register MCP server ${args.name ?? ""}:\n\n${JSON.stringify(args.transport ?? {}, null, 2)}`;
     case "mcp.remove": return `Remove MCP server ${args.name ?? ""}`;
@@ -2487,10 +2683,10 @@ function prettyToolSummary(name: string, args: Record<string, unknown>): string 
     case "notebook.addCell": return "Add notebook cell";
     case "notebook.deleteCell": return `Delete notebook cell ${args.cellIndex ?? ""}`;
     case "notebook.execute": return `Execute notebook cell ${args.cellIndex ?? ""} in ${String(args.path ?? "")}`;
-    case "lsp": return args.path ? `Check problems in ${clip(String(args.path ?? ""))}` : "Check workspace problems";
+    case "lsp": return args.path ? `Check problems in ${s("path")}` : "Check workspace problems";
     case "todo.write": return `Update plan (${Array.isArray(args.items) ? `${args.items.length} items` : "items"})`;
-    case "tool.search": return `Search tools for ${clip(String(args.query ?? ""), 40)}`;
-    case "syms.context": return `Code context for ${clip(String(args.query ?? ""), 40)}`;
+    case "tool.search": return `Search tools for ${s("query", 40)}`;
+    case "syms.context": return `Code context for ${s("query", 40)}`;
     case "mcp.resources/list": return `List MCP resources on ${args.server ?? ""}`;
     case "mcp.resources/read": return `Read MCP resource ${args.uri ?? ""}`;
     case "mcp.prompts/list": return `List MCP prompts on ${args.server ?? ""}`;
@@ -2500,14 +2696,14 @@ function prettyToolSummary(name: string, args: Record<string, unknown>): string 
     case "checkpoint.list": return "List checkpoints";
     case "checkpoint.compare": return `Compare checkpoints ${args.indexA !== undefined ? `#${args.indexA}` : ""}${args.indexB !== undefined ? ` and #${args.indexB}` : ""}`;
     case "subagent.spawn": return Array.isArray(args.batch) ? `Spawn ${args.batch.length} subagents in parallel` : `Spawn subagent ${String(args.name ?? "")}`;
-    case "subagent.askParent": return `Ask parent: ${clip(String(args.question ?? ""), 40)}`;
+    case "subagent.askParent": return `Ask parent: ${s("question", 40)}`;
     case "handoff": return `Hand off (${args.direction ?? "escalate"})`;
-    case "clarification.askUser": return `Ask: ${clip(String(args.question ?? ""), 40)}`;
+    case "clarification.askUser": return `Ask: ${s("question", 40)}`;
     case "mode.switch": return `Switch to mode '${String(args.slug ?? "")}'`;
     case "skill": return `Load skill ${String(args.name ?? "")}`;
     case "memory": return `Memory ${String(args.action ?? "list")}`;
-    case "browser.hover": return `Hover ${clip(String(args.selector ?? ""))}`;
-    case "browser.scroll": return args.pixels !== undefined ? `Scroll ${args.pixels}px` : `Scroll to ${clip(String(args.selector ?? ""))}`;
+    case "browser.hover": return `Hover ${s("selector")}`;
+    case "browser.scroll": return args.pixels !== undefined ? `Scroll ${args.pixels}px` : `Scroll to ${s("selector")}`;
     case "browser.waitFor": return `Wait for ${clip(String(args.selector ?? args.url ?? ""))}`;
     case "context.retrieve": return `Restore compressed output ${args.id ?? ""}`;
     default: return name;

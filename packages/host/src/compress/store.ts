@@ -14,17 +14,9 @@ export async function saveBlob(workspaceRoot: string, _toolName: string, content
   await fs.mkdir(dir, { recursive: true });
   const target = path.join(dir, `${full}.txt`);
   try {
-    await fs.access(target);
-  } catch {
-    try {
-      await fs.writeFile(target, content, { encoding: "utf-8", mode: 0o600 });
-    } catch {
-      try {
-        await fs.access(target);
-      } catch {
-        throw new Error("failed to persist context blob");
-      }
-    }
+    await fs.writeFile(target, content, { encoding: "utf-8", mode: 0o600, flag: "wx" });
+  } catch (e) {
+    if ((e as { code?: string })?.code !== "EEXIST") await fs.access(target);
   }
   await prune(dir);
   return full;
@@ -32,13 +24,13 @@ export async function saveBlob(workspaceRoot: string, _toolName: string, content
 const BLOB_NAME_RE = /^[0-9a-f]{64}\.txt$/;
 const MAX_BLOB_READ = 512 * 1024;
 export async function loadBlob(workspaceRoot: string, id: string): Promise<{ content: string; truncated: boolean; totalBytes: number } | undefined> {
-  const safe = String(id ?? "").trim().toLowerCase();
-  if (!/^[0-9a-f]{64}$/.test(safe)) return undefined;
+  const safe = id.trim().toLowerCase();
+  if (!/^[0-9a-f]{64}$/.test(safe)) return;
   const target = path.join(contextDir(workspaceRoot), `${safe}.txt`);
   try {
     const stat = await fs.stat(target);
-    if (!stat.isFile()) return undefined;
-    if (stat.size > 64 * 1024 * 1024) return undefined;
+    if (!stat.isFile()) return;
+    if (stat.size > 64 * 1024 * 1024) return;
     const fh = await fs.open(target, "r");
     try {
       const hash = createHash("sha256");
@@ -59,13 +51,13 @@ export async function loadBlob(workspaceRoot: string, id: string): Promise<{ con
       }
       const tail = decoder.end();
       if (tail && !(truncated && tail === "�")) content += tail;
-      if (hash.digest("hex") !== safe) return undefined;
+      if (hash.digest("hex") !== safe) return;
       return { content, truncated, totalBytes: stat.size };
     } finally {
       await fh.close();
     }
   } catch {
-    return undefined;
+    return;
   }
 }
 async function prune(dir: string): Promise<void> {
@@ -80,7 +72,7 @@ async function prune(dir: string): Promise<void> {
             const s = await fs.stat(path.join(dir, n));
             return { name: n, size: s.size, mtimeMs: s.mtimeMs };
           } catch {
-            return undefined;
+            return;
           }
         }),
     );

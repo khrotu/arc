@@ -3,6 +3,7 @@ import { Agent, type AgentEventSink } from "../src/agent/agent";
 import { ModelRegistry } from "../src/routing/registry";
 import { CheckpointStore } from "../src/checkpoint/store";
 import { ModeRegistry } from "../src/modes/index";
+import { caps } from "../src/providers/capability-tracker";
 import type { ChatMessage } from "../src/protocol/protocol";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -35,21 +36,22 @@ const handoffCallSse = (): string => [
 describe("Agent handoff conversation integrity", () => {
   it("pushes a tool message answering the handoff tool_call, so the next request is valid", async () => {
     const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "arc-handoff-"));
+    caps.markUnsupported("p1:krill-code-1", "responses");
     const registry = new ModelRegistry();
     registry.load({
       models: [{
-        id: "m1", label: "Only", tier: "default", contextWindow: 8000,
+        id: "m1", label: "Only", tier: "high", contextWindow: 8000,
         costPer1mIn: 0, costPer1mOut: 0,
-        providers: [{ id: "p1", kind: "openai-compatible", priority: 0, remoteModel: "deepseek-chat" }],
+        providers: [{ id: "p1", kind: "openai-compatible", priority: 0, remoteModel: "krill-code-1" }],
       }],
-      providers: [{ id: "p1", kind: "openai-compatible", label: "ds", enabled: true, baseUrl: "https://api.deepseek.com/v1" }],
+      providers: [{ id: "p1", kind: "openai-compatible", label: "Krill LM", enabled: true, baseUrl: "https://api.deepseek.com/v1" }],
     });
     const store = new CheckpointStore({ dir: tmp });
     const { sink, messages, events } = makeSink();
     let reqNum = 0;
     let secondBody = "";
     const real = globalThis.fetch;
-    globalThis.fetch = (async (_url: string | URL | Request, init: any) => {
+    globalThis.fetch = (async (_url: string | URL | Request, init?: { body?: unknown }) => {
       reqNum++;
       if (reqNum === 1) {
         return new Response(handoffCallSse(), { status: 200, headers: { "content-type": "text/event-stream" } });

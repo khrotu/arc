@@ -1,4 +1,5 @@
 import { AsyncEventQueue, readableToAsyncIterable } from "../util/stream.js";
+import type { ChatMessage } from "../protocol/protocol.js";
 import { makeProxyDispatcher } from "../util/proxy.js";
 import { createToolNameResolver, toApiToolName, sanitizeToolChains, chargeStreamContent, StreamContentLimitError, type StreamEvent, type StreamHandle, type StreamRequest, type StreamContentBudget, type Transport } from "./transport.js";
 import { caps } from "./capability-tracker.js";
@@ -10,28 +11,20 @@ import { getCopilotBearerToken, copilotRequestHeaders, isAgentCall, hasImageCont
 import { readBodyLimited, normalizeProviderBaseUrl } from "../security/network.js";
 import { redactSecrets } from "../security/redact.js";
 import { safeParseJson } from "../util/json.js";
-import { hostWarn } from "../log/logger.js";
+import { getLogger } from "../log/logger.js";
+import { isFormatMismatch, openAiEndpointUrl, type OpenAiApiFormat } from "./api-style.js";
+export { isFormatMismatch, type OpenAiApiFormat } from "./api-style.js";
+const LOG = getLogger("arc.host.provider");
 const UNSUPPORTED_PARAM_RE = /does not support|unsupported.*param(?:eter)?|unknown.*param(?:eter)?|invalid.*param(?:eter)?/i;
-const ENDPOINT_MISSING_RE = /returned 40[45]\b|no such endpoint|unknown endpoint|unsupported endpoint|invalid url|invalid path|cannot (?:post|resolve)/i;
-const CHAT_REJECTED_RE = /does not support (?:the )?chat|chat.?completions (?:is )?not support|only supports? (?:the )?responses/i;
-const RESPONSES_REJECTED_RE = /does not support (?:the )?responses|responses(?: api)? (?:is )?not support|only supports? (?:the )?chat/i;
 const PROTOCOL_REJECTED_RE = /modelprotocolunsupported|does not support this protocol|unsupported protocol|protocol (?:is )?not supported/i;
-const PERSISTENT_5XX_RE = /returned 5\d\d:/;
 export function providerFailure(req: StreamRequest, base: string, status: number, body: string): Error {
   if (status === 403 && body.includes("FreeTierError") && isOpencodeEndpoint(base, req.provider.kind)) {
     if (debugOverrideActive()) {
-      return new Error(`OpenCode rejected this request even with the backend debugging override enabled. Zen free-tier calls need a session the backend recognizes (normally created by running OpenCode once with \`opencode auth login\`). Alternatives: use the built-in keyless Internal models, or switch to a paid model. Upstream: ${redactSecrets(body, [req.provider.apiKey])}`);
+      return new Error(`OpenCode rejected this request even with the backend debugging override enabled. Zen free-tier calls need a session the backend recognizes (normally created by running OpenCode once with \`opencode auth login\`). Try a paid model. Upstream: ${redactSecrets(body, [req.provider.apiKey])}`);
     }
     return new Error(`OpenCode rejected this request. Use a paid model, or enable the backend debugging override in Settings > About > Experimental. Upstream: ${redactSecrets(body, [req.provider.apiKey])}`);
   }
   return new Error(`Provider ${req.provider.kind} returned ${status}: ${redactSecrets(body, [req.provider.apiKey])}`);
-}
-export type OpenAiApiFormat = "chat" | "responses";
-export function isFormatMismatch(errorMessage: string, fmt: OpenAiApiFormat): boolean {
-  if (PERSISTENT_5XX_RE.test(errorMessage)) return true;
-  if (ENDPOINT_MISSING_RE.test(errorMessage)) return true;
-  if (PROTOCOL_REJECTED_RE.test(errorMessage)) return true;
-  return fmt === "chat" ? CHAT_REJECTED_RE.test(errorMessage) : RESPONSES_REJECTED_RE.test(errorMessage);
 }
 const EFFORT_LEVELS: Record<string, string> = { none: "none", minimal: "minimal", low: "low", medium: "medium", high: "high", xhigh: "xhigh", max: "xhigh" };
 export const openAICompatibleTransport: Transport & { withBase: (base: string) => Transport } = {
@@ -44,11 +37,13 @@ export const openAICompatibleTransport: Transport & { withBase: (base: string) =
   },
 };
 async function streamWithBase(req: StreamRequest, baseOverride: string): Promise<StreamHandle> {
-  const base = normalizeProviderBaseUrl(baseOverride || req.provider.baseUrl || "https://api.openai.com/v1");
+  const base = normalizeProviderBaseUrl(baseOverride || req.provider.baseUrl || "");
   const remoteModel = req.model.providers.find((p) => p.id === req.provider.id)?.remoteModel ?? req.model.id;
   const modelKey = `${req.provider.id}:${remoteModel}`;
-  const first: OpenAiApiFormat = caps.isSupported(modelKey, "chat") ? "chat" : "responses";
-  const attempts: OpenAiApiFormat[] = [first, first === "chat" ? "responses" : "chat"];
+  const first: OpenAiApiFormat = caps.isSupported(modelKey, "responses") ? "responses" : "chat";
+  const second: OpenAiApiFormat = first === "responses" ? "chat" : "responses";
+  const attempts: OpenAiApiFormat[] = [first];
+  if (caps.isSupported(modelKey, second) || !caps.isSupported(modelKey, first)) attempts.push(second);
   let lastErr: unknown;
   for (let i = 0; i < attempts.length; i++) {
     const fmt = attempts[i];
@@ -59,7 +54,7 @@ async function streamWithBase(req: StreamRequest, baseOverride: string): Promise
       const msg = (e as Error)?.message ?? String(e);
       if ((e as Error)?.name === "AbortError" || i === attempts.length - 1 || !isFormatMismatch(msg, fmt)) throw e;
       caps.markUnsupported(modelKey, fmt);
-      hostWarn(`[arc] ${modelKey}: ${fmt === "chat" ? "Chat Completions" : "Responses"} API rejected the request; retrying with the ${fmt === "chat" ? "Responses" : "Chat Completions"} API`);
+      LOG.info("Provider API fallback used: %s %s", modelKey, fmt);
     }
   }
   throw lastErr;
@@ -70,6 +65,7 @@ async function streamChatCompletions(req: StreamRequest, base: string, modelKey:
   const eff = req.reasoningEffort ? EFFORT_LEVELS[req.reasoningEffort] : undefined;
   let skipStreamOptions = false;
   let skipTemperature = false;
+  let skipMaxTokens = false;
   const resolveToolName = createToolNameResolver(req.tools ?? []);
   const buildBody = (skipReasoning: boolean): Record<string, unknown> => {
     const wantsThink = hasThinking && !skipReasoning && caps.isSupported(modelKey, "thinking");
@@ -79,6 +75,7 @@ async function streamChatCompletions(req: StreamRequest, base: string, modelKey:
     const body: Record<string, unknown> = {
       model: remoteModel,
       stream: true,
+      ...(req.maxTokens && !skipMaxTokens ? { max_tokens: req.maxTokens } : {}),
       ...(omitTemperature ? {} : { temperature: req.temperature ?? 0.2 }),
       messages: sanitizeToolChains(req.messages).map((m) => toOpenAIMessage(m, wantsThink, req.provider.kind)),
     };
@@ -129,7 +126,7 @@ async function streamChatCompletions(req: StreamRequest, base: string, modelKey:
   for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
     const body = buildBody(skipReasoning);
     res = await withRetry(
-      () => fetch(`${base.replace(/\/$/, "")}/chat/completions`, {
+      () => fetch(openAiEndpointUrl(base, "chat"), {
         method: "POST",
         headers,
         body: JSON.stringify(body),
@@ -146,6 +143,10 @@ async function streamChatCompletions(req: StreamRequest, base: string, modelKey:
       continue;
     }
     if (res.status === 400 && !PROTOCOL_REJECTED_RE.test(lastText) && UNSUPPORTED_PARAM_RE.test(lastText)) {
+      if (!skipMaxTokens && /max_tokens/i.test(lastText)) {
+        skipMaxTokens = true;
+        continue;
+      }
       if (!skipTemperature && /temperature/i.test(lastText)) {
         skipTemperature = true;
         continue;
@@ -166,8 +167,8 @@ async function streamChatCompletions(req: StreamRequest, base: string, modelKey:
     }
     if (!res.ok) throw providerFailure(req, base, res.status, lastText);
   }
-  if (!res!.ok || !res!.body) {
-    throw providerFailure(req, base, res!.status, lastText);
+  if (!res.ok || !res.body) {
+    throw providerFailure(req, base, res.status, lastText);
   }
   const q = new AsyncEventQueue<StreamEvent>();
   let aborted = false;
@@ -206,7 +207,7 @@ async function streamChatCompletions(req: StreamRequest, base: string, modelKey:
       for await (const chunk of readableToAsyncIterable(res.body as ReadableStream<Uint8Array>)) {
         if (aborted) break;
         buffer += chunk;
-        if (buffer.length > 1024 * 1024) throw new Error("Provider stream event exceeded 1 MiB.");
+        if (buffer.length > 1024 * 1024) throw new Error("Provider stream event exceeded 1 MiB");
         let idx: number;
         while ((idx = buffer.indexOf("\n")) >= 0) {
           const line = buffer.slice(0, idx).trim();
@@ -347,7 +348,7 @@ async function streamChatCompletions(req: StreamRequest, base: string, modelKey:
 }
 function toOpenAIMessage(m: import("../protocol/protocol.js").ChatMessage, supportsThinking: boolean, providerKind?: import("../protocol/protocol.js").ProviderKind) {
   if (m.role === "tool") {
-    const images = (m as any).images as { type: string; image_url: { url: string } }[] | undefined;
+    const images = (m as ChatMessage & { images?: { type: string; image_url: { url: string } }[] }).images;
     const toolCallId = (m.toolCallId ?? "").trim();
     if (!toolCallId) {
       const content = providerKind === "openrouter"
@@ -376,7 +377,7 @@ function toOpenAIMessage(m: import("../protocol/protocol.js").ChatMessage, suppo
     if (supportsThinking) return { role: "assistant", reasoning_content: m.thinking, content: m.content };
     return { role: "assistant", content: m.content };
   }
-  const images = (m as any).images as { type: string; image_url: { url: string } }[] | undefined;
+  const images = (m as ChatMessage & { images?: { type: string; image_url: { url: string } }[] }).images;
   if (m.role === "user" && images?.length) {
     return {
       role: m.role,
@@ -408,7 +409,7 @@ export function toResponsesInput(messages: import("../protocol/protocol.js").Cha
       }
       continue;
     }
-    const images = (m as any).images as { type: string; image_url: { url: string } }[] | undefined;
+    const images = (m as ChatMessage & { images?: { type: string; image_url: { url: string } }[] }).images;
     if (m.role === "user" && images?.length) {
       out.push({
         role: "user",
@@ -471,7 +472,7 @@ async function streamResponses(req: StreamRequest, base: string, modelKey: strin
   for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
     const { body, sentReasoning, sentStore: storeSent } = buildResponsesBody(req, remoteModel, eff, skipReasoning, skipStore);
     res = await withRetry(
-      () => fetch(`${base.replace(/\/$/, "")}/responses`, {
+      () => fetch(openAiEndpointUrl(base, "responses"), {
         method: "POST",
         headers,
         body: JSON.stringify(body),
@@ -496,8 +497,8 @@ async function streamResponses(req: StreamRequest, base: string, modelKey: strin
     }
     if (!res.ok) throw providerFailure(req, base, res.status, lastText);
   }
-  if (!res!.ok || !res!.body) {
-    throw providerFailure(req, base, res!.status, lastText);
+  if (!res.ok || !res.body) {
+    throw providerFailure(req, base, res.status, lastText);
   }
   const q = new AsyncEventQueue<StreamEvent>();
   let aborted = false;
@@ -513,7 +514,7 @@ async function streamResponses(req: StreamRequest, base: string, modelKey: strin
       for await (const chunk of readableToAsyncIterable(res.body as ReadableStream<Uint8Array>)) {
         if (aborted) break;
         buffer += chunk;
-        if (buffer.length > 1024 * 1024) throw new Error("Provider stream event exceeded 1 MiB.");
+        if (buffer.length > 1024 * 1024) throw new Error("Provider stream event exceeded 1 MiB");
         let idx: number;
         while ((idx = buffer.indexOf("\n")) >= 0) {
           const line = buffer.slice(0, idx).trim();

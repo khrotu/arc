@@ -28,13 +28,10 @@ export function render(template: string, ctx: PromptContext): string {
 export async function loadGlobalPrompts(): Promise<PromptFile[]> {
   const out: PromptFile[] = [];
   const arcDir = getArcDir();
-  for (const rel of ["instructions.md"]) {
-    const p = path.join(arcDir, rel);
-    try {
-      const body = await fs.readFile(p, "utf-8");
-      out.push({ scope: "global", path: p, body });
-    } catch { }
-  }
+  try {
+    const p = path.join(arcDir, "instructions.md");
+    out.push({ scope: "global", path: p, body: await fs.readFile(p, "utf-8") });
+  } catch { }
   return out;
 }
 export async function loadWorkspacePrompts(root: string, includeRepositoryFiles = true): Promise<PromptFile[]> {
@@ -53,7 +50,7 @@ export async function loadWorkspacePrompts(root: string, includeRepositoryFiles 
     const p = path.join(wsDir, rel);
     try {
       const body = await fs.readFile(p, "utf-8");
-      out.push({ scope: "workspace", path: p, body });
+      out.push({ scope: "workspace", path: p, body, meta: { trust: "repository" } });
     } catch { }
   }
   try {
@@ -63,7 +60,7 @@ export async function loadWorkspacePrompts(root: string, includeRepositoryFiles 
       if (!e.endsWith(".md")) continue;
       const p = path.join(dir, e);
       const body = await fs.readFile(p, "utf-8");
-      out.push({ scope: "mode", path: p, body, meta: { mode: e.replace(/\.md$/, "") } });
+      out.push({ scope: "mode", path: p, body, meta: { trust: "repository", mode: e.replace(/\.md$/, "") } });
     }
   } catch { }
   return out;
@@ -75,19 +72,14 @@ export interface RegistryRuleInput {
 function globMatches(glob: string, fileRel: string, fileBase: string): boolean {
   const alts = glob.split("|").map((a) => a.trim()).filter(Boolean);
   if (!alts.length) return false;
-  const variants: string[] = [];
-  for (const a of alts) {
-    variants.push(a);
-    if (!a.startsWith("**")) variants.push(`**/${a}`);
-  }
-  const src = variants.map((a) => globToRegExpSource(a)).join("|");
+  const src = alts.flatMap((a) => (a.startsWith("**") ? [a] : [a, `**/${a}`])).map((a) => globToRegExpSource(a)).join("|");
   let re: RegExp;
   try {
     re = new RegExp(`^(?:${src})$`, "i");
   } catch {
     return false;
   }
-  return re.test(fileRel) || (fileBase !== fileRel && re.test(fileBase));
+  return re.test(fileRel) || re.test(fileBase);
 }
 export function injectRelevantRules(prompts: PromptFile[], activeFilePath?: string, taskContext?: string, registryRules?: RegistryRuleInput[]): PromptFile[] {
   if (!activeFilePath && !taskContext && !(registryRules?.length)) return prompts;
@@ -95,34 +87,36 @@ export function injectRelevantRules(prompts: PromptFile[], activeFilePath?: stri
   const rules = collectRules(prompts);
   if (registryRules) {
     for (const r of registryRules) {
-      if (r.body) rules.push({ body: r.body, glob: r.glob });
+      if (r.body) rules.push({ body: r.body, glob: r.glob, untrusted: true });
     }
   }
   if (!rules.length) return result;
-  const matched: string[] = [];
+  const matched: { body: string; untrusted: boolean }[] = [];
   const ext = activeFilePath ? path.extname(activeFilePath).toLowerCase() : "";
-  const fileRel = activeFilePath ? activeFilePath.toLowerCase().replace(/\\/g, "/") : "";
-  const fileBase = fileRel ? fileRel.slice(fileRel.lastIndexOf("/") + 1) : "";
+  const fileRel = (activeFilePath ?? "").toLowerCase().replace(/\\/g, "/");
+  const fileBase = fileRel.slice(fileRel.lastIndexOf("/") + 1);
+  const ctx = (taskContext ?? "").toLowerCase();
+  const dotExt = (e: string): string => (e.startsWith(".") ? e : `.${e}`);
   for (const rule of rules) {
-    let match = false;
-    if (rule.glob && fileRel && globMatches(rule.glob, fileRel, fileBase)) match = true;
-    if (!match && rule.extensions && rule.extensions.map((e) => e.startsWith(".") ? e : `.${e}`).includes(ext)) match = true;
-    if (!match && rule.keywords && taskContext) {
-      const ctx = taskContext.toLowerCase();
-      if (rule.keywords.some((kw: string) => ctx.includes(kw.toLowerCase()))) match = true;
-    }
-    if (match) matched.push(rule.body);
+    const hit =
+      (!!rule.glob && !!fileRel && globMatches(rule.glob, fileRel, fileBase)) ||
+      (!!rule.extensions && !!ext && rule.extensions.map(dotExt).includes(ext)) ||
+      (!!rule.keywords && !!ctx && rule.keywords.some((kw) => ctx.includes(kw.toLowerCase())));
+    if (hit) matched.push({ body: rule.body, untrusted: rule.untrusted });
   }
   if (matched.length) {
+    const untrusted = matched.some((m) => m.untrusted);
     result.push({
       scope: "workspace",
-      body: `## Relevant rules for current context\n\n${matched.join("\n\n")}`,
+      body: `## Relevant rules for current context\n\n${matched.map((m) => m.body).join("\n\n")}`,
+      ...(untrusted ? { meta: { trust: "repository" } } : {}),
     });
   }
   return result;
 }
 interface InlineRule {
   body: string;
+  untrusted: boolean;
   glob?: string;
   extensions?: string[];
   keywords?: string[];
@@ -131,20 +125,18 @@ function collectRules(prompts: PromptFile[]): InlineRule[] {
   const rules: InlineRule[] = [];
   for (const p of prompts) {
     if (!p.body) continue;
-    const sections = p.body.split(/\n(?=###?\s+)/);
-    for (const section of sections) {
-      const headerMatch = section.match(/^###?\s+(.+)/m);
-      if (!headerMatch) continue;
-      const body = section.trim();
+    for (const section of p.body.split(/\n(?=###?\s+)/)) {
+      if (!/^###?\s+.+/m.test(section)) continue;
       const globs = extractAnnotations(section, "glob");
       const exts = extractAnnotations(section, "ext");
       const kws = extractAnnotations(section, "keywords");
       if (globs.length || exts.length || kws.length) {
         rules.push({
-          body,
+          body: section.trim(),
           glob: globs.length ? globs.join("|") : undefined,
           extensions: exts.length ? exts : undefined,
           keywords: kws,
+          untrusted: p.meta?.trust === "repository",
         });
       }
     }
@@ -174,7 +166,10 @@ function injectionGuardBody(p: PromptFile): string {
   const policy = getInjectionPolicy();
   if (policy === "off") return body;
   const report = scanInjection(body);
-  if (report.verdict === "deny") return `This file was withheld from context (score ${report.score}: ${report.hits.map((h) => h.id).slice(0, 3).join(", ")}). Review ${p.path ?? "the file"} manually before trusting it.`;
-  if (policy === "strict" && report.verdict !== "clean") return `This file was withheld from context under the strict prompt-injection policy (score ${report.score}: ${report.hits.map((h) => h.id).slice(0, 3).join(", ")}). Review ${p.path ?? "the file"} manually before trusting it.`;
+  if (report.verdict === "deny" || (policy === "strict" && report.verdict !== "clean")) {
+    const why = `${report.score}: ${report.hits.map((h) => h.id).slice(0, 3).join(", ")}`;
+    const strict = policy === "strict" && report.verdict !== "deny" ? " under the strict prompt-injection policy" : "";
+    return `This file was withheld from context${strict} (score ${why}). Review ${p.path ?? "the file"} manually before trusting it.`;
+  }
   return body;
 }

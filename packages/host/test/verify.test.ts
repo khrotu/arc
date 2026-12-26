@@ -34,7 +34,7 @@ describe("matchesVerifyGlob", () => {
 });
 describe("runVerification", () => {
   it("runs matching commands and reports success", async () => {
-    const config = { commands: [{ name: "echo", command: process.platform === "win32" ? "echo ok" : "echo ok" }], maxRetries: 3 };
+    const config = { commands: [{ name: "echo", command: "echo ok" }], maxRetries: 3 };
     const result = await runVerification(process.cwd(), config, ["a.ts"]);
     expect(result.ok).toBe(true);
     expect(result.results[0].name).toBe("echo");

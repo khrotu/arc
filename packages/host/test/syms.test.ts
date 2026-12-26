@@ -99,7 +99,7 @@ describe("syms health", () => {
     expect(gini([5, 5, 5, 5])).toBeCloseTo(0, 5);
     expect(gini([1, 1, 1, 100])).toBeGreaterThan(0.5);
   });
-  it("fileDepth finds the longest chain", () => {
+  it("fileDepth finds the longest chain and is zero for an empty graph", () => {
     const edges = new Map([
       ["a", new Set(["b"])],
       ["b", new Set(["c"])],
@@ -108,6 +108,7 @@ describe("syms health", () => {
     const { depth, chain } = fileDepth(edges);
     expect(depth).toBe(3);
     expect(chain).toEqual(["a", "b", "c"]);
+    expect(fileDepth(new Map())).toEqual({ depth: 0, chain: [] });
   });
   it("risk penalizes untested complex hotspots", () => {
     const risky = riskScore({ complexity: 10, fanIn: 8, tested: false, churn90d: 30 });
@@ -129,12 +130,8 @@ describe("syms health", () => {
     expect(assertUniqueAnchor("aaa bbb aaa", "aaa").ok).toBe(false);
     expect(assertUniqueAnchor("aaa bbb ccc", "bbb").ok).toBe(true);
     expect(assertUniqueAnchor("aaa", "zzz").ok).toBe(false);
-  });
-  it("fileDepth on an empty graph is depth zero", () => {
-    expect(fileDepth(new Map())).toEqual({ depth: 0, chain: [] });
-  });
-  it("counts every anchor occurrence", () => {
     expect(countOccurrences("a a a a a", "a")).toBe(5);
+    expect(countOccurrences("aaa", "")).toBe(0);
   });
 });
 describe("syms report fixes", () => {

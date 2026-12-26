@@ -4,6 +4,7 @@ import type { AddressInfo } from "node:net";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { safeFetch, readBodyLimited, assertSafeUrl } from "../security/network.js";
 import type { McpOAuthTokens } from "./client.js";
+import { settled } from "../util/error.js";
 export interface OAuthClientInfo {
   clientId: string;
   clientSecret?: string;
@@ -34,7 +35,7 @@ interface ProtectedResourceMetadata {
   scopes_supported?: string[];
 }
 function base64Url(buf: Buffer): string {
-  return buf.toString("base64").replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  return buf.toString("base64url");
 }
 function parseWwwAuthenticate(header: string): Record<string, string> {
   const out: Record<string, string> = {};
@@ -48,26 +49,28 @@ async function fetchJson(url: string, sameOrigin?: string): Promise<Record<strin
   try {
     const res = await safeFetch(url, { headers: { accept: "application/json" }, signal: AbortSignal.timeout(10_000) }, sameOrigin ? { sameOrigin } : {});
     if (!res.ok) {
-      await res.body?.cancel().catch(() => undefined);
-      return undefined;
+      await settled(res.body?.cancel());
+      return;
     }
     const text = await readBodyLimited(res, 1024 * 1024);
     const json = JSON.parse(text);
     return json && typeof json === "object" && !Array.isArray(json) ? json as Record<string, unknown> : undefined;
   } catch {
-    return undefined;
+    return;
   }
+}
+function closeServer(s: http.Server): Promise<void> {
+  return new Promise<void>((resolve) => s.close(() => resolve()));
 }
 function wellKnownCandidates(issuer: string): string[] {
   const url = new URL(issuer);
-  const path = url.pathname.replace(/\/+$/, "");
-  const origin = url.origin;
-  const out: string[] = [];
-  if (path) out.push(`${origin}/.well-known/oauth-authorization-server${path}`);
-  out.push(`${origin}/.well-known/oauth-authorization-server`);
-  if (path) out.push(`${origin}/.well-known/openid-configuration${path}`);
-  out.push(`${origin}/.well-known/openid-configuration`);
-  return out;
+  const suffix = url.pathname.replace(/\/+$/, "");
+  return [
+    ...(suffix ? [`${url.origin}/.well-known/oauth-authorization-server${suffix}`] : []),
+    `${url.origin}/.well-known/oauth-authorization-server`,
+    ...(suffix ? [`${url.origin}/.well-known/openid-configuration${suffix}`] : []),
+    `${url.origin}/.well-known/openid-configuration`,
+  ];
 }
 export async function discoverAuthorizationServer(serverUrl: string, wwwAuthenticate?: string): Promise<{ metadata: AuthServerMetadata; issuer: string; resourceScopes?: string[] } | undefined> {
   let issuer: string | undefined;
@@ -84,9 +87,9 @@ export async function discoverAuthorizationServer(serverUrl: string, wwwAuthenti
   if (!issuer) issuer = new URL(serverUrl).origin;
   try {
     const issuerUrl = new URL(issuer);
-    if (issuerUrl.protocol !== "https:") return undefined;
+    if (issuerUrl.protocol !== "https:") return;
   } catch {
-    return undefined;
+    return;
   }
   for (const candidate of wellKnownCandidates(issuer)) {
     const metadata = await fetchJson(candidate) as AuthServerMetadata | undefined;
@@ -101,7 +104,7 @@ export async function discoverAuthorizationServer(serverUrl: string, wwwAuthenti
       return { metadata, issuer, ...(resourceScopes ? { resourceScopes } : {}) };
     }
   }
-  return undefined;
+  return;
 }
 export async function registerClient(registrationEndpoint: string, redirectUri: string): Promise<OAuthClientInfo> {
   const res = await safeFetch(registrationEndpoint, {
@@ -117,10 +120,10 @@ export async function registerClient(registrationEndpoint: string, redirectUri: 
     }),
     signal: AbortSignal.timeout(15_000),
   });
-  if (!res.ok) throw new Error(`Dynamic client registration failed (HTTP ${res.status}).`);
+  if (!res.ok) throw new Error(`Dynamic client registration failed (HTTP ${res.status})`);
   const json = JSON.parse(await readBodyLimited(res, 1024 * 1024)) as Record<string, unknown>;
   const clientId = typeof json.client_id === "string" ? json.client_id : undefined;
-  if (!clientId) throw new Error("Dynamic client registration returned no client_id.");
+  if (!clientId) throw new Error("Dynamic client registration returned no client_id");
   return { clientId, clientSecret: typeof json.client_secret === "string" ? json.client_secret : undefined };
 }
 export function pkce(): { verifier: string; challenge: string } {
@@ -133,7 +136,7 @@ export function selectOAuthScopes(explicit?: string[], resourceScopes?: string[]
 }
 export async function runAuthorizationFlow(opts: OAuthFlowOptions): Promise<OAuthFlowResult> {
   const discovered = await discoverAuthorizationServer(opts.serverUrl, opts.wwwAuthenticate);
-  if (!discovered) throw new Error("Could not discover OAuth authorization server metadata for this MCP server.");
+  if (!discovered) throw new Error("Could not discover OAuth authorization server metadata for this MCP server");
   const { metadata, resourceScopes } = discovered;
   const server: http.Server = http.createServer();
   const port = await new Promise<number>((resolve, reject) => {
@@ -151,14 +154,14 @@ export async function runAuthorizationFlow(opts: OAuthFlowOptions): Promise<OAut
       if (regUrl.protocol !== "https:") throw new Error("registration endpoint must use https");
       await assertSafeUrl(regUrl);
     } catch (e) {
-      await new Promise<void>((resolve) => server.close(() => resolve()));
+      await closeServer(server);
       throw e instanceof Error ? e : new Error("Invalid registration endpoint.");
     }
     client = await registerClient(metadata.registration_endpoint, redirectUri).catch(() => undefined);
   }
   if (!client) {
-    await new Promise<void>((resolve) => server.close(() => resolve()));
-    throw new Error("MCP OAuth requires dynamic client registration, which the authorization server does not support.");
+    await closeServer(server);
+    throw new Error("MCP OAuth requires dynamic client registration, which the authorization server does not support");
   }
   const state = base64Url(crypto.randomBytes(16));
   const { verifier, challenge } = pkce();
@@ -227,7 +230,7 @@ export async function runAuthorizationFlow(opts: OAuthFlowOptions): Promise<OAut
     return { tokens, client, tokenEndpoint: metadata.token_endpoint!, scopes: scopes?.join(" ") };
   } finally {
     if (timer) clearTimeout(timer);
-    await new Promise<void>((resolve) => server.close(() => resolve()));
+    await closeServer(server);
   }
 }
 export async function exchangeCode(args: { tokenEndpoint: string; code: string; redirectUri: string; client: OAuthClientInfo; verifier: string; resource?: string }): Promise<McpOAuthTokens> {

@@ -49,15 +49,15 @@ export function resolveApproval(
   if (session.autoApproveMode === "off") return "ask";
   if (session.autoApproveMode === "all") return "auto";
   const toolName = extra?.toolName ?? "";
+  const protectedPath = !!(extra?.filePath && extra?.workspaceRoot && isProtectedPath(extra.workspaceRoot, extra.filePath));
   let policyCategory = category;
   if (category === "read" && extra?.filePath && extra.workspaceRoot && classifyWorkspacePath(extra.workspaceRoot, extra.filePath).external) policyCategory = "read.external";
   if (category === "write.local" || category === "write.external") {
-    const actual = classifyWritePath(extra?.filePath, extra?.workspaceRoot);
-    policyCategory = actual;
-    if (extra?.filePath && extra?.workspaceRoot && isProtectedConfigPath(extra.workspaceRoot, extra.filePath)) policyCategory = "write.local-protected";
+    policyCategory = classifyWrite(extra?.filePath, extra?.workspaceRoot);
+    if (protectedPath) policyCategory = "write.local-protected";
   }
   if (category === "shell.safe" || category === "shell.other") {
-    policyCategory = extra?.command && isSessionAllowed(session, extra.command) ? "shell.safe" : category;
+    policyCategory = extra?.command && isAllowed(session, extra.command) ? "shell.safe" : category;
   }
   const policy = policyLevelFor(toolName, policyCategory);
   if (policy !== null && LEVEL_ORDER[policy] <= LEVEL_ORDER[session.autoApproveMode]) return "auto";
@@ -66,48 +66,38 @@ export function resolveApproval(
     if (perServer) return perServer;
     return taskConfig.mcp.default;
   }
-  if (category === "read" && extra?.filePath && extra.workspaceRoot) {
-    const actual = classifyWorkspacePath(extra.workspaceRoot, extra.filePath).external ? "read.external" : "read";
-    return taskConfig[actual] ?? "ask";
+  if (category === "read") {
+    return taskConfig[policyCategory as "read" | "read.external"] ?? "ask";
   }
   if (category === "write.local" || category === "write.external") {
-    if (extra?.filePath && extra?.workspaceRoot && isProtectedConfigPath(extra.workspaceRoot, extra.filePath)) return "ask";
-    const actual = classifyWritePath(extra?.filePath, extra?.workspaceRoot);
-    return taskConfig[actual] ?? "ask";
+    if (protectedPath) return "ask";
+    return taskConfig[policyCategory as "write.local" | "write.external"] ?? "ask";
   }
   if (category === "shell.safe" || category === "shell.other") {
-    if (extra?.command && isSessionAllowed(session, extra.command)) return "auto";
+    if (extra?.command && isAllowed(session, extra.command)) return "auto";
     return taskConfig[category] ?? "ask";
   }
   const configured = (taskConfig as unknown as Record<string, unknown>)[category];
   return configured === "auto" ? "auto" : "ask";
 }
-function classifyWritePath(filePath: string | undefined, workspaceRoot: string | undefined): "write.local" | "write.external" {
+function classifyWrite(filePath: string | undefined, workspaceRoot: string | undefined): "write.local" | "write.external" {
   if (!filePath || !workspaceRoot) return "write.external";
   return classifyWorkspacePath(workspaceRoot, filePath).external ? "write.external" : "write.local";
 }
-const PROTECTED_CONFIG_DIRS = [".arc", ".vscode", ".cursor", ".claude"];
-const PROTECTED_CONFIG_FILES = [".arcignore", ".arcmodes", ".arcrules", ".arcrules.md", "AGENTS.md", "CLAUDE.md"];
-function isProtectedConfigPath(workspaceRoot: string, filePath: string): boolean {
-  const rel = path.relative(workspaceRoot, filePath).replace(/\\/g, "/");
+const CFG_DIRS = [".arc", ".vscode", ".cursor", ".claude"];
+const CFG_FILES = [".arcignore", ".arcmodes", ".arcrules", ".arcrules.md", "AGENTS.md", "CLAUDE.md"];
+function isProtectedPath(workspaceRoot: string, filePath: string): boolean {
+  const rel = path.relative(workspaceRoot, path.resolve(workspaceRoot, filePath)).replace(/\\/g, "/");
   if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) return false;
   const parts = rel.split("/");
-  if (PROTECTED_CONFIG_DIRS.includes(parts[0])) return true;
+  if (CFG_DIRS.includes(parts[0])) return true;
   const base = parts[parts.length - 1];
-  if (PROTECTED_CONFIG_FILES.includes(base)) return true;
-  if (base.startsWith(".arcrules.")) return true;
-  if (base.endsWith(".code-workspace")) return true;
-  return false;
+  return CFG_FILES.includes(base) || base.startsWith(".arcrules.") || base.endsWith(".code-workspace");
 }
-function isSessionAllowed(session: SessionApprovals, command: string): boolean {
+function isAllowed(session: SessionApprovals, command: string): boolean {
   const trimmed = command.trim();
-  for (const prefix of session.sessionCommandAllowlist) {
-    if (trimmed === prefix || trimmed.startsWith(prefix + " ")) return true;
-  }
-  for (const mem of session.commandPrefixMemory) {
-    if (trimmed === mem.prefix || trimmed.startsWith(mem.prefix + " ")) return true;
-  }
-  return false;
+  const allowed = [...session.sessionCommandAllowlist, ...session.commandPrefixMemory.map((m) => m.prefix)];
+  return allowed.some((p) => trimmed === p || trimmed.startsWith(p + " "));
 }
 export function initSession(): SessionApprovals {
   return {

@@ -78,8 +78,8 @@ export function matchIntelligence(modelId: string, label?: string): AAMatch | un
     }
   }
   if (best) return best;
-  const labelTokens = label ? label.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean) : [];
-  const idTokens = modelId.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+  const labelTokens = label ? tokenSet(label) : [];
+  const idTokens = tokenSet(modelId);
   for (const tokens of [labelTokens, idTokens]) {
     if (!tokens.length) continue;
     for (const x of index) {
@@ -88,7 +88,7 @@ export function matchIntelligence(modelId: string, label?: string): AAMatch | un
     }
     if (best) return best;
   }
-  return undefined;
+  return;
 }
 export function lookupIntelligence(modelId: string, label?: string): AAModel | undefined {
   return matchIntelligence(modelId, label)?.entry;

@@ -1,16 +1,18 @@
-const STABLE_APP_ID = "Microsoft.VisualStudioCode";
-const INSIDERS_APP_ID = "Microsoft.VisualStudioCodeInsiders";
-const OSS_APP_ID = "Microsoft.CodeOSS";
-const VSCODIUM_APP_ID = "VSCodium.VSCodium";
-const VSCODIUM_INSIDERS_APP_ID = "VSCodium.VSCodiumInsiders";
+const APP_IDS = {
+  stable: "Microsoft.VisualStudioCode",
+  insiders: "Microsoft.VisualStudioCodeInsiders",
+  oss: "Microsoft.CodeOSS",
+  vscodium: "VSCodium.VSCodium",
+  vscodiumInsiders: "VSCodium.VSCodiumInsiders",
+} as const;
 export function resolveHostAppId(appName?: string, uriScheme?: string): string {
   const name = (appName ?? "").toLowerCase();
   const scheme = (uriScheme ?? "").toLowerCase();
-  if (scheme === "vscode-insiders" || name === "visual studio code - insiders") return INSIDERS_APP_ID;
-  if (scheme === "vscodium-insiders" || name === "vscodium - insiders") return VSCODIUM_INSIDERS_APP_ID;
-  if (scheme === "vscodium" || name === "vscodium") return VSCODIUM_APP_ID;
-  if (scheme === "code-oss" || name === "code - oss") return OSS_APP_ID;
-  return STABLE_APP_ID;
+  if (scheme === "vscode-insiders" || name === "visual studio code - insiders") return APP_IDS.insiders;
+  if (scheme === "vscodium-insiders" || name === "vscodium - insiders") return APP_IDS.vscodiumInsiders;
+  if (scheme === "vscodium" || name === "vscodium") return APP_IDS.vscodium;
+  if (scheme === "code-oss" || name === "code - oss") return APP_IDS.oss;
+  return APP_IDS.stable;
 }
 export function escapePsXml(s: string): string {
   return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&apos;");

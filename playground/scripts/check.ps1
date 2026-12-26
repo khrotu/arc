@@ -7,7 +7,7 @@ $dataDir = "$PSScriptRoot/../data"
 Write-Host "Checking data files..."
 if (Test-Path "$dataDir/sample.json") {
     $json = Get-Content "$dataDir/sample.json" -Raw | ConvertFrom-Json
-    Write-Host "  OK    sample.json: $($json.name) — $($json.version)"
+    Write-Host "  OK    sample.json: $($json.name) - $($json.version)"
 } else {
     Write-Host "  ERR   sample.json not found."
 }

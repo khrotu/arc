@@ -1,7 +1,8 @@
 import { renderMath, esc as escape } from "./math";
 const FILE_REF_RE = /(?<![\w./\\-])([A-Za-z0-9_@][\w./\\-]*\.[A-Za-z0-9]{1,8}):(\d+)(?:-(\d+))?(?![\d-])/g;
 const FILE_REF_FULL = new RegExp(FILE_REF_RE.source);
-function renderInline(s: string): string {  const mathBlocks: string[] = [];
+function renderInline(s: string): string {
+  const mathBlocks: string[] = [];
   s = s.replace(/\$\$([\s\S]+?)\$\$/g, (_, latex: string) => {
     mathBlocks.push(renderMath(latex, true));
     return `\u0001M${mathBlocks.length - 1}\u0001`;
@@ -72,7 +73,7 @@ function renderInline(s: string): string {  const mathBlocks: string[] = [];
   s = s.replace(/\u0001M(\d+)\u0001/g, (_, idx) => mathBlocks[Number(idx)]);
   return s;
 }
-type Lang = "python" | "javascript" | "typescript" | "json" | "bash" | "css" | "html" | "go" | "rust" | "java" | "cpp" | "ruby" | "php" | "sql" | "yaml" | "powershell" | "diff" | string;
+type Lang = string;
 const KEYWORDS: Record<string, RegExp> = {
   python: /\b(def|class|return|if|elif|else|for|while|in|not|and|or|import|from|as|with|try|except|finally|raise|pass|break|continue|lambda|yield|global|nonlocal|is|None|True|False|self|async|await)\b/g,
   javascript: /\b(var|let|const|function|return|if|else|for|while|do|switch|case|break|continue|new|class|extends|super|this|throw|try|catch|finally|typeof|instanceof|in|of|async|await|yield|import|export|from|as|default|null|undefined|true|false)\b/g,

@@ -7,6 +7,7 @@ import {
   parseHnResults,
   parseWikiResults,
   dedupeSearchResults,
+  type ToolContext,
 } from "../src/agent/tools";
 const ctx = {
   root: process.cwd(),
@@ -15,7 +16,7 @@ const ctx = {
   proxyShell: undefined,
   proxyUrl: undefined,
   requestApproval: async () => true,
-} as any;
+} as unknown as ToolContext;
 afterEach(() => {
   vi.unstubAllGlobals();
 });

@@ -1,12 +1,16 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi, afterEach } from "vitest";
 import { openAICompatibleTransport } from "../src/providers/openai-compatible";
 import { anthropicTransport } from "../src/providers/anthropic";
 import { ollamaTransport } from "../src/providers/ollama";
+import { transportFor } from "../src/providers/transport";
+import { caps } from "../src/providers/capability-tracker";
 import type { ModelDescriptor, ProviderConfig, ChatMessage } from "../src/protocol/protocol";
+import type { StreamEvent, StreamRequest } from "../src/providers/transport";
+caps.markUnsupported("p1:m1", "responses");
 function mkReq(): { model: ModelDescriptor; provider: ProviderConfig; messages: ChatMessage[] } {
   return {
     model: {
-      id: "m1", label: "m1", tier: "default", contextWindow: 8000,
+      id: "m1", label: "m1", tier: "high", contextWindow: 8000,
       costPer1mIn: 0, costPer1mOut: 0,
       providers: [{ id: "p1", kind: "openai-compatible", priority: 0 }],
     },
@@ -49,8 +53,8 @@ describe("transports end the stream cleanly", () => {
     ].join("\n");
     globalThis.fetch = mockFetchOk(sse) as typeof fetch;
     try {
-      const handle = await openAICompatibleTransport.stream(mkReq() as any);
-      const events: any[] = [];
+      const handle = await openAICompatibleTransport.stream(mkReq());
+      const events: StreamEvent[] = [];
       const timeout = new Promise<never>((_, reject) => setTimeout(() => reject(new Error("for-await did not terminate")), 1000));
       await Promise.race([
         (async () => { for await (const ev of handle.events) events.push(ev); })(),
@@ -76,8 +80,8 @@ describe("transports end the stream cleanly", () => {
     ];
     globalThis.fetch = mockFetchChunked(chunks);
     try {
-      const handle = await openAICompatibleTransport.stream(mkReq() as any);
-      const events: any[] = [];
+      const handle = await openAICompatibleTransport.stream(mkReq());
+      const events: StreamEvent[] = [];
       const timeout = new Promise<never>((_, reject) => setTimeout(() => reject(new Error("for-await hung on a split SSE separator")), 2000));
       await Promise.race([
         (async () => { for await (const ev of handle.events) events.push(ev); })(),
@@ -101,8 +105,8 @@ describe("transports end the stream cleanly", () => {
     });
     globalThis.fetch = (async () => new Response(body, { status: 200, headers: { "content-type": "text/event-stream" } })) as unknown as typeof fetch;
     try {
-      const handle = await openAICompatibleTransport.stream(mkReq() as any);
-      const events: any[] = [];
+      const handle = await openAICompatibleTransport.stream(mkReq());
+      const events: StreamEvent[] = [];
       const timeout = new Promise<never>((_, reject) => setTimeout(() => reject(new Error("for-await did not terminate")), 1000));
       await Promise.race([
         (async () => { for await (const ev of handle.events) events.push(ev); })(),
@@ -125,9 +129,9 @@ describe("transports end the stream cleanly", () => {
     ].join("\n");
     globalThis.fetch = mockFetchOk(sse) as typeof fetch;
     try {
-      const req: any = { ...mkReq(), provider: { id: "p1", kind: "openrouter", label: "p1", enabled: true, baseUrl: "https://openrouter.ai/api/v1" } };
+      const req: StreamRequest = { ...mkReq(), provider: { id: "p1", kind: "openrouter", label: "p1", enabled: true, baseUrl: "https://openrouter.ai/api/v1" } };
       const handle = await openAICompatibleTransport.stream(req);
-      const events: any[] = [];
+      const events: StreamEvent[] = [];
       const timeout = new Promise<never>((_, reject) => setTimeout(() => reject(new Error("for-await did not terminate")), 1000));
       await Promise.race([
         (async () => { for await (const ev of handle.events) events.push(ev); })(),
@@ -149,9 +153,9 @@ describe("transports end the stream cleanly", () => {
     ].join("\n");
     globalThis.fetch = mockFetchOk(sse) as typeof fetch;
     try {
-      const req: any = { ...mkReq(), provider: { id: "p1", kind: "openrouter", label: "p1", enabled: true, baseUrl: "https://openrouter.ai/api/v1" } };
+      const req: StreamRequest = { ...mkReq(), provider: { id: "p1", kind: "openrouter", label: "p1", enabled: true, baseUrl: "https://openrouter.ai/api/v1" } };
       const handle = await openAICompatibleTransport.stream(req);
-      const events: any[] = [];
+      const events: StreamEvent[] = [];
       for await (const ev of handle.events) events.push(ev);
       expect(events.filter((e) => e.type === "thinking").map((e) => e.delta).join("")).toBe("alpha");
     } finally {
@@ -170,9 +174,9 @@ describe("transports end the stream cleanly", () => {
     ].join("\n");
     globalThis.fetch = mockFetchOk(sse) as typeof fetch;
     try {
-      const req: any = { ...mkReq(), provider: { id: "p1", kind: "openrouter", label: "p1", enabled: true, baseUrl: "https://openrouter.ai/api/v1" } };
+      const req: StreamRequest = { ...mkReq(), provider: { id: "p1", kind: "openrouter", label: "p1", enabled: true, baseUrl: "https://openrouter.ai/api/v1" } };
       const handle = await openAICompatibleTransport.stream(req);
-      const events: any[] = [];
+      const events: StreamEvent[] = [];
       for await (const ev of handle.events) events.push(ev);
       expect(events.filter((e) => e.type === "thinking").map((e) => e.delta).join("")).toBe("hello world");
     } finally {
@@ -187,7 +191,7 @@ describe("transports end the stream cleanly", () => {
       return new Response("data: [DONE]\n\n", { status: 200, headers: { "content-type": "text/event-stream" } });
     }) as unknown as typeof fetch;
     try {
-      const req: any = { ...mkReq(), provider: { id: "p1", kind: "openrouter", label: "p1", enabled: true, baseUrl: "https://openrouter.ai/api/v1" }, reasoningEffort: "high" };
+      const req: StreamRequest = { ...mkReq(), provider: { id: "p1", kind: "openrouter", label: "p1", enabled: true, baseUrl: "https://openrouter.ai/api/v1" }, reasoningEffort: "high" };
       const handle = await openAICompatibleTransport.stream(req);
       for await (const _ev of handle.events) { }
       expect(sentBody?.reasoning).toMatchObject({ effort: "high", enabled: true, exclude: false });
@@ -204,7 +208,7 @@ describe("transports end the stream cleanly", () => {
       return new Response("data: [DONE]\n\n", { status: 200, headers: { "content-type": "text/event-stream" } });
     }) as unknown as typeof fetch;
     try {
-      const req: any = {
+      const req: StreamRequest = {
         ...mkReq(),
         provider: { id: "p1", kind: "openrouter", label: "p1", enabled: true, baseUrl: "https://openrouter.ai/api/v1" },
         messages: [
@@ -229,7 +233,7 @@ describe("transports end the stream cleanly", () => {
       return new Response("data: [DONE]\n\n", { status: 200, headers: { "content-type": "text/event-stream" } });
     }) as unknown as typeof fetch;
     try {
-      const req: any = {
+      const req: StreamRequest = {
         ...mkReq(),
         provider: { id: "p1", kind: "openai", label: "p1", enabled: true, baseUrl: "https://api.openai.com/v1" },
         messages: [
@@ -244,6 +248,37 @@ describe("transports end the stream cleanly", () => {
       const sentMessages = (sentBody?.messages ?? []) as Array<Record<string, unknown>>;
       expect(sentMessages.map((m) => m.role)).toEqual(["user", "assistant", "tool"]);
       expect(sentMessages[2]?.tool_call_id).toBe("t1");
+    } finally {
+      globalThis.fetch = real;
+    }
+  });
+  it("openai-compatible: forwards maxTokens as max_tokens", async () => {
+    const real = globalThis.fetch;
+    let sentBody: Record<string, unknown> | undefined;
+    globalThis.fetch = (async (_url: RequestInfo | URL, init?: RequestInit) => {
+      if (typeof init?.body === "string") sentBody = JSON.parse(init.body);
+      return new Response("data: [DONE]\n\n", { status: 200, headers: { "content-type": "text/event-stream" } });
+    }) as unknown as typeof fetch;
+    try {
+      const handle = await openAICompatibleTransport.stream({ ...mkReq(), maxTokens: 1234 });
+      for await (const _ev of handle.events) { }
+      expect(sentBody?.max_tokens).toBe(1234);
+    } finally {
+      globalThis.fetch = real;
+    }
+  });
+  it("ollama: forwards maxTokens as options.num_predict", async () => {
+    const real = globalThis.fetch;
+    let sentBody: Record<string, unknown> | undefined;
+    globalThis.fetch = (async (_url: RequestInfo | URL, init?: RequestInit) => {
+      if (typeof init?.body === "string") sentBody = JSON.parse(init.body);
+      return new Response(JSON.stringify({ message: { role: "assistant", content: "ok" }, done: true }), { status: 200, headers: { "content-type": "application/x-ndjson" } });
+    }) as unknown as typeof fetch;
+    try {
+      const req: StreamRequest = { ...mkReq(), provider: { id: "p1", kind: "ollama", label: "p1", enabled: true, baseUrl: "http://127.0.0.1:11434" }, maxTokens: 321 };
+      const handle = await ollamaTransport.stream!(req);
+      for await (const _ev of handle.events) { }
+      expect(sentBody?.options).toEqual({ num_predict: 321 });
     } finally {
       globalThis.fetch = real;
     }
@@ -266,9 +301,9 @@ describe("transports end the stream cleanly", () => {
     ].join("\n");
     globalThis.fetch = mockFetchOk(sse) as typeof fetch;
     try {
-      const req: any = { ...mkReq(), provider: { id: "p1", kind: "anthropic", label: "p1", enabled: true, baseUrl: "https://example.invalid" } };
+      const req: StreamRequest = { ...mkReq(), provider: { id: "p1", kind: "anthropic", label: "p1", enabled: true, baseUrl: "https://example.invalid" } };
       const handle = await anthropicTransport.stream!(req);
-      const events: any[] = [];
+      const events: StreamEvent[] = [];
       const timeout = new Promise<never>((_, reject) => setTimeout(() => reject(new Error("for-await did not terminate")), 1000));
       await Promise.race([
         (async () => { for await (const ev of handle.events) events.push(ev); })(),
@@ -288,9 +323,9 @@ describe("transports end the stream cleanly", () => {
     ].join("\n");
     globalThis.fetch = mockFetchOk(lines) as typeof fetch;
     try {
-      const req: any = { ...mkReq(), provider: { id: "p1", kind: "ollama", label: "p1", enabled: true, baseUrl: "http://127.0.0.1:11434" } };
+      const req: StreamRequest = { ...mkReq(), provider: { id: "p1", kind: "ollama", label: "p1", enabled: true, baseUrl: "http://127.0.0.1:11434" } };
       const handle = await ollamaTransport.stream!(req);
-      const events: any[] = [];
+      const events: StreamEvent[] = [];
       const timeout = new Promise<never>((_, reject) => setTimeout(() => reject(new Error("for-await did not terminate")), 1000));
       await Promise.race([
         (async () => { for await (const ev of handle.events) events.push(ev); })(),
@@ -316,8 +351,8 @@ describe("stream content cap", () => {
     const real = globalThis.fetch;
     globalThis.fetch = mockFetchChunked([...reasoningChunks("reasoning_content"), "data: [DONE]\n\n"]) as typeof fetch;
     try {
-      const handle = await openAICompatibleTransport.stream(mkReq() as any);
-      const events: any[] = [];
+      const handle = await openAICompatibleTransport.stream(mkReq());
+      const events: StreamEvent[] = [];
       for await (const ev of handle.events) events.push(ev);
       expect(events.some((e) => e.type === "error")).toBe(false);
       expect(events.at(-1)?.type).toBe("done");
@@ -331,8 +366,8 @@ describe("stream content cap", () => {
     const real = globalThis.fetch;
     globalThis.fetch = mockFetchChunked([...reasoningChunks("content"), "data: [DONE]\n\n"]) as typeof fetch;
     try {
-      const handle = await openAICompatibleTransport.stream(mkReq() as any);
-      const events: any[] = [];
+      const handle = await openAICompatibleTransport.stream(mkReq());
+      const events: StreamEvent[] = [];
       for await (const ev of handle.events) events.push(ev);
       const err = events.find((e) => e.type === "error");
       expect(err).toBeTruthy();
@@ -350,9 +385,9 @@ describe("stream content cap", () => {
     chunks.push(`data: ${JSON.stringify({ type: "message_stop" })}\n\n`);
     globalThis.fetch = mockFetchChunked(chunks) as typeof fetch;
     try {
-      const req: any = { ...mkReq(), provider: { id: "p1", kind: "anthropic", label: "p1", enabled: true, baseUrl: "https://example.invalid" } };
+      const req: StreamRequest = { ...mkReq(), provider: { id: "p1", kind: "anthropic", label: "p1", enabled: true, baseUrl: "https://example.invalid" } };
       const handle = await anthropicTransport.stream!(req);
-      const events: any[] = [];
+      const events: StreamEvent[] = [];
       for await (const ev of handle.events) events.push(ev);
       expect(events.some((e) => e.type === "error")).toBe(false);
       expect(events.at(-1)?.type).toBe("done");
@@ -367,14 +402,133 @@ describe("stream content cap", () => {
     chunks.push(JSON.stringify({ message: { role: "assistant", content: "" }, done: true }) + "\n\n");
     globalThis.fetch = mockFetchChunked(chunks) as typeof fetch;
     try {
-      const req: any = { ...mkReq(), provider: { id: "p1", kind: "ollama", label: "p1", enabled: true, baseUrl: "http://127.0.0.1:11434" } };
+      const req: StreamRequest = { ...mkReq(), provider: { id: "p1", kind: "ollama", label: "p1", enabled: true, baseUrl: "http://127.0.0.1:11434" } };
       const handle = await ollamaTransport.stream!(req);
-      const events: any[] = [];
+      const events: StreamEvent[] = [];
       for await (const ev of handle.events) events.push(ev);
       expect(events.some((e) => e.type === "error")).toBe(false);
       expect(events.at(-1)?.type).toBe("done");
     } finally {
       globalThis.fetch = real;
     }
+  });
+});
+describe("API style selection and fallback", () => {
+  const anthropicSse = (text = "hi") => [
+    `data: ${JSON.stringify({ type: "message_start", message: { usage: { input_tokens: 5, output_tokens: 0 } } })}`,
+    "",
+    `data: ${JSON.stringify({ type: "content_block_start", index: 0, content_block: { type: "text", id: "tb1" } })}`,
+    "",
+    `data: ${JSON.stringify({ type: "content_block_delta", index: 0, delta: { type: "text_delta", text } })}`,
+    "",
+    `data: ${JSON.stringify({ type: "content_block_stop", index: 0 })}`,
+    "",
+    `data: ${JSON.stringify({ type: "message_stop" })}`,
+    "",
+  ].join("\n");
+  const responsesSse = (text = "ok") => [
+    `data: ${JSON.stringify({ type: "response.output_text.delta", delta: text })}`,
+    "",
+    `data: ${JSON.stringify({ type: "response.completed", response: { usage: { input_tokens: 5, output_tokens: 1 } } })}`,
+    "",
+    "data: [DONE]",
+    "",
+  ].join("\n");
+  function reqFor(providerId: string, kind: ProviderConfig["kind"], baseUrl: string): StreamRequest {
+    const model: ModelDescriptor = {
+      id: "test-model", label: "T", tier: "high", contextWindow: 1000, costPer1mIn: 0, costPer1mOut: 0,
+      providers: [{ id: providerId, kind, priority: 0 }],
+    };
+    const provider: ProviderConfig = { id: providerId, kind, label: "P", enabled: true, baseUrl, apiKey: "k" };
+    return { model, provider, messages: [{ id: "u1", role: "user", content: "hi", ts: 0 }] };
+  }
+  const collectText = async (req: StreamRequest): Promise<string> => {
+    const events: StreamEvent[] = [];
+    const handle = await transportFor(req.provider).stream(req);
+    for await (const ev of handle.events) events.push(ev);
+    return events.filter((e) => e.type === "text").map((e) => e.delta).join("");
+  };
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+  it("joins Anthropic messages on a base URL that already ends in /v1", async () => {
+    const fetchMock = vi.fn(() => Promise.resolve(new Response(anthropicSse("hello"), { status: 200, headers: { "content-type": "text/event-stream" } })));
+    vi.stubGlobal("fetch", fetchMock);
+    const req = reqFor(`p-anth-${Date.now()}`, "anthropic", "https://api.anthropic.com/v1");
+    expect(await collectText(req)).toBe("hello");
+    expect(String(fetchMock.mock.calls[0][0])).toBe("https://api.anthropic.com/v1/messages");
+    const headers = (fetchMock.mock.calls[0] as [unknown, { headers: Record<string, string> }])[1].headers;
+    expect(headers["x-api-key"]).toBe("k");
+  });
+  it("selects Anthropic style from an Anthropic-compatible base URL", async () => {
+    const fetchMock = vi.fn(() => Promise.resolve(new Response(anthropicSse("minimax"), { status: 200, headers: { "content-type": "text/event-stream" } })));
+    vi.stubGlobal("fetch", fetchMock);
+    const req = reqFor(`p-minimax-${Date.now()}`, "openai-compatible", "https://api.minimax.io/anthropic/v1");
+    expect(await collectText(req)).toBe("minimax");
+    expect(String(fetchMock.mock.calls[0][0])).toBe("https://api.minimax.io/anthropic/v1/messages");
+  });
+  it("falls back from Anthropic to OpenAI Responses and remembers the choice", async () => {
+    const providerId = `p-anth-fb-${Date.now()}`;
+    const urls: string[] = [];
+    const fetchMock = vi.fn((url: string | URL | RequestInfo) => {
+      const u = String(url);
+      urls.push(u);
+      if (u.includes("/messages")) return Promise.resolve(new Response("Not Found", { status: 404 }));
+      return Promise.resolve(new Response(responsesSse("ok"), { status: 200, headers: { "content-type": "text/event-stream" } }));
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const req = reqFor(providerId, "anthropic", "https://proxy.example/v1");
+    expect(await collectText(req)).toBe("ok");
+    expect(urls[0]).toContain("/v1/messages");
+    expect(urls[1]).toContain("/responses");
+    expect(await collectText(req)).toBe("ok");
+    expect(urls.filter((u) => u.includes("/messages"))).toHaveLength(1);
+    expect(urls.filter((u) => u.includes("/responses"))).toHaveLength(2);
+  });
+  it("falls back from OpenAI style to Anthropic when both OpenAI formats are missing", async () => {
+    const providerId = `p-oai-fb-${Date.now()}`;
+    const urls: string[] = [];
+    const fetchMock = vi.fn((url: string | URL | RequestInfo) => {
+      const u = String(url);
+      urls.push(u);
+      if (u.includes("/responses") || u.includes("/chat/completions")) return Promise.resolve(new Response("Not Found", { status: 404 }));
+      return Promise.resolve(new Response(anthropicSse("via-anthropic"), { status: 200, headers: { "content-type": "text/event-stream" } }));
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const req = reqFor(providerId, "openai-compatible", "https://proxy.example/v1");
+    expect(await collectText(req)).toBe("via-anthropic");
+    expect(urls[0]).toContain("/responses");
+    expect(urls[1]).toContain("/chat/completions");
+    expect(urls[2]).toContain("/v1/messages");
+    expect(await collectText(req)).toBe("via-anthropic");
+    expect(urls.filter((u) => u.includes("/responses"))).toHaveLength(1);
+    expect(urls.filter((u) => u.includes("/chat/completions"))).toHaveLength(1);
+    expect(urls.filter((u) => u.includes("/messages"))).toHaveLength(2);
+  });
+  it("keeps the configured base when falling back between styles", async () => {
+    const providerId = `p-minimax-fb-${Date.now()}`;
+    const urls: string[] = [];
+    const fetchMock = vi.fn((url: string | URL | RequestInfo) => {
+      const u = String(url);
+      urls.push(u);
+      if (u.includes("/messages")) return Promise.resolve(new Response("Not Found", { status: 404 }));
+      return Promise.resolve(new Response(responsesSse("ok"), { status: 200, headers: { "content-type": "text/event-stream" } }));
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const req = reqFor(providerId, "minimax-coding-plan", "https://api.minimax.io/anthropic/v1");
+    expect(await collectText(req)).toBe("ok");
+    expect(urls[0]).toBe("https://api.minimax.io/anthropic/v1/messages");
+    expect(urls[1]).toBe("https://api.minimax.io/anthropic/v1/responses");
+  });
+  it("rejects missing base URLs instead of falling back to public defaults", async () => {
+    const fetchMock = vi.fn(() => Promise.resolve(new Response("unexpected", { status: 200 })));
+    vi.stubGlobal("fetch", fetchMock);
+    for (const kind of ["anthropic", "openai-compatible", "ollama"] as const) {
+      const req = reqFor(`p-nobase-${kind}-${Date.now()}`, kind, "");
+      const provider = { ...req.provider };
+      delete provider.baseUrl;
+      await expect(transportFor(provider).stream({ ...req, provider })).rejects.toThrow(/base URL is empty/i);
+    }
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 });

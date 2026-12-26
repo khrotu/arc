@@ -3,9 +3,12 @@ import { Readable, Writable } from "node:stream";
 import { EventEmitter } from "node:events";
 import * as net from "node:net";
 import { assertSafeUrl, isPrivateAddress, readBodyLimited, safeFetch } from "../security/network.js";
+import { streamSSE } from "../util/stream.js";
 import { redactSecrets } from "../security/redact.js";
-import { spawnBounded, terminateProcessTree } from "../util/process.js";
+import { minimalEnvironment, spawnBounded, terminateProcessTree } from "../util/process.js";
+import { sharedInterval, jitterBackoff, clampTimeout } from "../util/sched.js";
 import type { SandboxProfile } from "../sandbox/sandbox.js";
+import { settled } from "../util/error.js";
 export type McpTransport =
   | { type: "stdio"; command: string; args?: string[]; env?: Record<string, string> }
   | { type: "http"; url: string; headers?: Record<string, string>; auth?: "oauth" }
@@ -70,10 +73,10 @@ export class McpClient extends EventEmitter {
   private httpSessionId?: string;
   private httpReady = false;
   private status: McpClientStatus = "idle";
-  private reconnectAttempts = 0;
+  private retries = 0;
   private reconnectTimer?: NodeJS.Timeout;
   private healthTimer?: NodeJS.Timeout;
-  private healthInflight: number | string | undefined;
+  private pingId: number | string | undefined;
   private shouldRun = false;
   private opts: Required<Pick<McpClientOptions, "reconnectInitialMs" | "reconnectMaxMs" | "healthIntervalMs" | "healthTimeoutMs">>;
   private requestHandler?: McpRequestHandler;
@@ -135,7 +138,7 @@ export class McpClient extends EventEmitter {
       await this.send({ method: "initialize", params: { protocolVersion: "2024-11-05", capabilities: { roots: { listChanged: false }, sampling: {} }, clientInfo: { name: "arc", version: "0.1.0" } } });
       this.sendNotification("notifications/initialized");
       this.setStatus("ready");
-      this.reconnectAttempts = 0;
+      this.retries = 0;
       this.scheduleHealth();
     } catch (e) {
       this.setStatus("error");
@@ -146,10 +149,9 @@ export class McpClient extends EventEmitter {
     this.shouldRun = false;
     this.clearReconnect();
     this.clearHealth();
-    if (this.healthInflight !== undefined) {
-      const p = this.pending.get(this.healthInflight);
-      this.pending.delete(this.healthInflight);
-      this.healthInflight = undefined;
+    if (this.pingId !== undefined) {
+      const p = this.take(this.pingId);
+      this.pingId = undefined;
       p?.reject(new Error("MCP client stopped"));
     }
     if (this.proc) terminateProcessTree(this.proc);
@@ -165,6 +167,7 @@ export class McpClient extends EventEmitter {
       p.reject(new Error(reason));
       this.pending.delete(id);
     }
+    this.removeAllListeners();
   }
   async listTools(): Promise<{ name: string; description?: string; inputSchema?: Record<string, unknown> }[]> {
     const r = await this.send({ method: "tools/list" });
@@ -191,18 +194,22 @@ export class McpClient extends EventEmitter {
     const r = await this.send({ method: "prompts/get", params: { name, ...(args ? { arguments: args } : {}) } });
     return r;
   }
+  private take(id: number | string): { resolve: (v: unknown) => void; reject: (e: Error) => void } | undefined {
+    const p = this.pending.get(id);
+    if (p) this.pending.delete(id);
+    return p;
+  }
   private async send(req: Omit<JsonRpcRequest, "jsonrpc" | "id"> & { id?: number | string }): Promise<unknown> {
     const id = req.id ?? ++this.id;
     const full: JsonRpcRequest = { jsonrpc: "2.0", id, method: req.method, params: req.params };
     let timer: ReturnType<typeof setTimeout> | undefined;
     const promise = new Promise<unknown>((resolve, reject) => {
       timer = setTimeout(() => {
-        if (this.pending.has(id)) {
-          this.pending.delete(id);
+        if (this.take(id)) {
           reject(new Error(`MCP request '${req.method}' timed out`));
         }
       }, 60_000);
-      if (typeof (timer as unknown as { unref?: () => void }).unref === "function") (timer as unknown as { unref: () => void }).unref();
+      unref(timer);
       this.pending.set(id, {
         resolve: (v) => { if (timer) clearTimeout(timer); resolve(v); },
         reject: (e) => { if (timer) clearTimeout(timer); reject(e); },
@@ -219,11 +226,7 @@ export class McpClient extends EventEmitter {
         this.proc.stdin.write(JSON.stringify(full) + "\n");
       } catch (e) {
         const err = e instanceof Error ? e : new Error(String(e));
-        const p = this.pending.get(id);
-        if (p) {
-          this.pending.delete(id);
-          p.reject(err);
-        }
+        this.take(id)?.reject(err);
         throw err;
       }
     } else {
@@ -233,11 +236,7 @@ export class McpClient extends EventEmitter {
         throw new Error("MCP HTTP transport is not connected");
       }
       this.sendHttp(full).catch((e) => {
-        const p = this.pending.get(id);
-        if (p) {
-          this.pending.delete(id);
-          p.reject(e instanceof Error ? e : new Error(String(e)));
-        }
+        this.take(id)?.reject(e instanceof Error ? e : new Error(String(e)));
       });
     }
     return promise;
@@ -260,9 +259,9 @@ export class McpClient extends EventEmitter {
   }
   private async challengeAuth(wwwAuthenticate?: string): Promise<string | undefined> {
     const t = this.config.transport;
-    if (t.type === "stdio") return undefined;
-    if (t.auth !== "oauth" && !isBearerChallenge(wwwAuthenticate)) return undefined;
-    if (!this.onAuthRequired || this.oauthPrompted) return undefined;
+    if (t.type === "stdio") return;
+    if (t.auth !== "oauth" && !isBearerChallenge(wwwAuthenticate)) return;
+    if (!this.onAuthRequired || this.oauthPrompted) return;
     if (wwwAuthenticate) this.lastAuthChallenge = wwwAuthenticate;
     this.oauthPrompted = true;
     this.traffic("out", "oauth authorization required");
@@ -270,7 +269,7 @@ export class McpClient extends EventEmitter {
       return await this.onAuthRequired(wwwAuthenticate);
     } catch (e) {
       this.traffic("in", `oauth failed: ${(e as Error).message}`);
-      return undefined;
+      return;
     }
   }
   private async sendHttp(req: JsonRpcRequest, retried = false): Promise<void> {
@@ -288,10 +287,10 @@ export class McpClient extends EventEmitter {
       signal: this.httpAbort?.signal,
     }, { allowPrivate: this.httpAllowPrivate, allowHttpLoopback: true, sameOrigin: t.url });
     if (res.status === 401) {
-      await res.body?.cancel().catch(() => undefined);
-      if (retried) throw new Error("MCP server rejected the refreshed credentials (401). Use Tools > MCP > Authenticate.");
+      await settled(res.body?.cancel());
+      if (retried) throw new Error("MCP server rejected the refreshed credentials (401). Use Tools > MCP > Authenticate");
       const token = await this.challengeAuth(res.headers.get("www-authenticate") ?? undefined);
-      if (!token) throw new Error("MCP server requires authorization and no token is available. Use Tools > MCP > Authenticate.");
+      if (!token) throw new Error("MCP server requires authorization and no token is available. Use Tools > MCP > Authenticate");
       return this.sendHttp(req, true);
     }
     if (!res.ok) {
@@ -307,50 +306,34 @@ export class McpClient extends EventEmitter {
     const json = JSON.parse(await readBodyLimited(res)) as JsonRpcResponse;
     this.traffic("in", describeJsonRpc(json));
     if (json.error) throw new Error(json.error.message);
-    const p = this.pending.get(req.id);
-    if (p) {
-      this.pending.delete(req.id);
-      p.resolve(json.result);
-    }
+    this.take(req.id)?.resolve(json.result);
   }
   private async consumeSseResponse(stream: ReadableStream<Uint8Array> | null, expectedId: number | string): Promise<void> {
     if (!stream) return;
-    const reader = stream.getReader();
-    const decoder = new TextDecoder();
-    let buffer = "";
-    while (true) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      buffer += decoder.decode(value, { stream: true });
-      if (buffer.length > 1024 * 1024) throw new Error("MCP SSE event exceeded 1 MiB.");
-      let idx;
-      while ((idx = buffer.indexOf("\n\n")) !== -1) {
-        const block = buffer.slice(0, idx);
-        buffer = buffer.slice(idx + 2);
-        const parsed = parseSseBlock(block);
-        if (!parsed) continue;
-        for (const { data } of parsed) {
-          const msg = safeJsonParse(data);
-          if (!msg) continue;
-          this.traffic("in", describeJsonRpc(msg));
-          if ("id" in msg && msg.id !== undefined && msg.id !== null) {
-            const id = msg.id as number | string;
-            if (id === expectedId) {
-              const r = msg as JsonRpcResponse;
-              const p = this.pending.get(id);
-              if (p) {
-                this.pending.delete(id);
-                if (r.error) p.reject(new Error(r.error.message));
-                else p.resolve(r.result);
-              }
-            } else {
-              this.handleMessage(msg as JsonRpcResponse);
+    try {
+      for await (const { data } of streamSSE(stream, { maxBytes: 1024 * 1024 })) {
+        const msg = safeJsonParse(data);
+        if (!msg) continue;
+        this.traffic("in", describeJsonRpc(msg));
+        if ("id" in msg && msg.id !== undefined && msg.id !== null) {
+          const id = msg.id as number | string;
+          if (id === expectedId) {
+            const r = msg as JsonRpcResponse;
+            const p = this.take(id);
+            if (p) {
+              if (r.error) p.reject(new Error(r.error.message));
+              else p.resolve(r.result);
             }
           } else {
-            this.handleMessage(msg);
+            this.handleMessage(msg as JsonRpcResponse);
           }
+        } else {
+          this.handleMessage(msg);
         }
       }
+    } catch (e) {
+      if (e instanceof Error && /SSE event exceeded/.test(e.message)) throw new Error("MCP SSE event exceeded 1 MiB");
+      throw e;
     }
   }
   private sendNotification(method: string, params?: unknown) {
@@ -414,9 +397,8 @@ export class McpClient extends EventEmitter {
     }
     const r = msg as JsonRpcResponse;
     if (r.id === undefined || r.id === null) return;
-    const p = this.pending.get(r.id);
+    const p = this.take(r.id);
     if (!p) return;
-    this.pending.delete(r.id);
     if (r.error) p.reject(new Error(r.error.message));
     else p.resolve(r.result);
   }
@@ -496,58 +478,47 @@ export class McpClient extends EventEmitter {
       res.body?.cancel();
       const token = await this.challengeAuth(res.headers.get("www-authenticate") ?? undefined);
       if (token) return this.startHttp();
-      throw new Error("MCP server requires authorization and the OAuth flow failed or was cancelled.");
+      throw new Error("MCP server requires authorization and the OAuth flow failed or was cancelled");
     }
     const sid = res.headers.get("mcp-session-id");
     if (sid) this.httpSessionId = sid;
     const ct = res.headers.get("content-type") ?? "";
     if (!res.ok || !res.body || !ct.includes("text/event-stream")) {
       res.body?.cancel();
-      if (t.type === "sse") throw new Error(`MCP SSE endpoint did not return an event stream (HTTP ${res.status}).`);
+      if (t.type === "sse") throw new Error(`MCP SSE endpoint did not return an event stream (HTTP ${res.status})`);
       this.traffic("in", `http ${res.status} (stateless post mode)`);
       this.httpEndpoint = t.url;
       this.httpReady = true;
       return;
     }
     this.traffic("in", `sse stream open ${t.url}`);
-    const reader = res.body.getReader();
-    const decoder = new TextDecoder();
-    let buffer = "";
     const consume = async (): Promise<void> => {
-      while (true) {
-        const { value, done } = await reader.read();
-        if (done) break;
-        buffer += decoder.decode(value, { stream: true });
-        if (buffer.length > 1024 * 1024) throw new Error("MCP SSE event exceeded 1 MiB.");
-        let idx;
-        while ((idx = buffer.indexOf("\n\n")) !== -1) {
-          const block = buffer.slice(0, idx);
-          buffer = buffer.slice(idx + 2);
-          const parsed = parseSseBlock(block);
-          if (!parsed) continue;
-          for (const { event, data } of parsed) {
-            const text = data;
-            if (event === "endpoint" && text.trim()) {
-              let endpoint: URL;
-              try {
-                endpoint = new URL(text.trim(), t.url);
-              } catch {
-                continue;
-              }
-              if (!/^https?:$/.test(endpoint.protocol)) continue;
-              if (t.url && endpoint.origin !== new URL(t.url).origin) continue;
-              const safe = await assertSafeUrl(endpoint.toString(), { allowPrivate: this.httpAllowPrivate, allowHttpLoopback: true, sameOrigin: t.url });
-              this.httpEndpoint = safe.toString();
-              this.httpReady = true;
-              this.traffic("in", `endpoint ${this.httpEndpoint}`);
+      try {
+        for await (const { event, data } of streamSSE(res.body, { maxBytes: 1024 * 1024 })) {
+          const text = data;
+          if (event === "endpoint" && text.trim()) {
+            let endpoint: URL;
+            try {
+              endpoint = new URL(text.trim(), t.url);
+            } catch {
               continue;
             }
-            const msg = safeJsonParse(text);
-            if (!msg) continue;
-            this.traffic("in", describeJsonRpc(msg));
-            this.handleMessage(msg);
+            if (!/^https?:$/.test(endpoint.protocol)) continue;
+            if (t.url && endpoint.origin !== new URL(t.url).origin) continue;
+            const safe = await assertSafeUrl(endpoint.toString(), { allowPrivate: this.httpAllowPrivate, allowHttpLoopback: true, sameOrigin: t.url });
+            this.httpEndpoint = safe.toString();
+            this.httpReady = true;
+            this.traffic("in", `endpoint ${this.httpEndpoint}`);
+            continue;
           }
+          const msg = safeJsonParse(text);
+          if (!msg) continue;
+          this.traffic("in", describeJsonRpc(msg));
+          this.handleMessage(msg);
         }
+      } catch (e) {
+        if (e instanceof Error && /SSE event exceeded/.test(e.message)) throw new Error("MCP SSE event exceeded 1 MiB");
+        throw e;
       }
     };
     const consumeTask = consume().catch((e) => {
@@ -568,8 +539,8 @@ export class McpClient extends EventEmitter {
       });
     } catch (e) {
       try { this.httpAbort?.abort(); } catch { }
-      try { await reader.cancel(); } catch { }
-      await consumeTask.catch(() => undefined);
+      try { await res.body?.cancel(); } catch { }
+      await settled(consumeTask);
       throw e;
     }
   }
@@ -577,8 +548,8 @@ export class McpClient extends EventEmitter {
     if (!this.shouldRun) return;
     if (this.reconnectTimer) return;
     this.setStatus("reconnecting");
-    const delay = Math.min(this.opts.reconnectMaxMs, this.opts.reconnectInitialMs * 2 ** Math.min(this.reconnectAttempts, 6));
-    this.reconnectAttempts++;
+    const delay = jitterBackoff(this.retries, this.opts.reconnectInitialMs, this.opts.reconnectMaxMs);
+    this.retries++;
     this.reconnectTimer = setTimeout(async () => {
       this.reconnectTimer = undefined;
       if (!this.shouldRun) return;
@@ -598,18 +569,28 @@ export class McpClient extends EventEmitter {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = undefined;
     }
-    this.reconnectAttempts = 0;
+    this.retries = 0;
   }
+  private releaseSharedHealth: (() => void) | undefined;
   private scheduleHealth() {
     this.clearHealth();
     if (this.opts.healthIntervalMs <= 0) return;
+    if (this.opts.healthIntervalMs === 60_000) {
+      this.releaseSharedHealth = sharedInterval(60_000, () => {
+        void this.ping();
+      });
+      return;
+    }
     this.healthTimer = setInterval(() => {
       void this.ping();
     }, this.opts.healthIntervalMs);
-    const t = this.healthTimer as unknown as { unref?: () => void };
-    if (typeof t.unref === "function") t.unref();
+    unref(this.healthTimer);
   }
   private clearHealth() {
+    if (this.releaseSharedHealth) {
+      this.releaseSharedHealth();
+      this.releaseSharedHealth = undefined;
+    }
     if (this.healthTimer) {
       clearInterval(this.healthTimer);
       this.healthTimer = undefined;
@@ -617,13 +598,16 @@ export class McpClient extends EventEmitter {
   }
   async ping(): Promise<boolean> {
     if (this.status !== "ready") return false;
-    if (this.healthInflight !== undefined) return false;
+    if (this.pingId !== undefined) return false;
     const id = ++this.id;
-    this.healthInflight = id;
+    this.pingId = id;
+    const timeoutMs = this.opts.healthIntervalMs > 0
+      ? clampTimeout(this.opts.healthTimeoutMs, this.opts.healthIntervalMs, 10_000)
+      : this.opts.healthTimeoutMs;
     let pingTimer: ReturnType<typeof setTimeout> | undefined;
     const timeout = new Promise<"timeout">((resolve) => {
-      pingTimer = setTimeout(() => resolve("timeout"), this.opts.healthTimeoutMs);
-      if (typeof (pingTimer as unknown as { unref?: () => void }).unref === "function") (pingTimer as unknown as { unref: () => void }).unref();
+      pingTimer = setTimeout(() => resolve("timeout"), timeoutMs);
+      unref(pingTimer);
     });
     try {
       const result = await Promise.race([
@@ -631,7 +615,7 @@ export class McpClient extends EventEmitter {
         timeout,
       ]);
       if (pingTimer) clearTimeout(pingTimer);
-      this.healthInflight = undefined;
+      this.pingId = undefined;
       if (result === "timeout") {
         this.emit("unhealthy", { reason: "timeout" });
         return false;
@@ -639,23 +623,23 @@ export class McpClient extends EventEmitter {
       return true;
     } catch {
       if (pingTimer) clearTimeout(pingTimer);
-      this.healthInflight = undefined;
+      this.pingId = undefined;
       this.emit("unhealthy", { reason: "error" });
       return false;
     }
   }
 }
 function mcpEnvironment(extra?: Record<string, string>): NodeJS.ProcessEnv {
-  const allowedBase = ["HOME", "USERPROFILE", "TMP", "TEMP", "SystemRoot", "ComSpec", "PATHEXT", "PSModulePath", "LOCALAPPDATA", "APPDATA", "LANG"];
-  const env: NodeJS.ProcessEnv = { PATH: process.env.PATH ?? process.env.Path };
-  for (const key of allowedBase) {
-    if (process.env[key] !== undefined) env[key] = process.env[key];
-  }
+  const env = minimalEnvironment();
   const blocked = /^(?:PATH|NODE_OPTIONS|NODE_PATH|LD_PRELOAD|LD_LIBRARY_PATH|DYLD_|PYTHONPATH|PYTHONHOME|RUBYOPT|RUBYLIB|PERL5OPT|PERL5LIB|JAVA_TOOL_OPTIONS|GIT_SSH_COMMAND|BASH_ENV|ENV|ZDOTDIR|PS1)/i;
   for (const [key, value] of Object.entries(extra ?? {})) {
     if (!blocked.test(key)) env[key] = value;
   }
   return env;
+}
+function unref(t: unknown): void {
+  const r = t as { unref?: unknown };
+  if (typeof r.unref === "function") (r.unref as () => void)();
 }
 interface JsonRpcResponse {
   jsonrpc: "2.0";
@@ -670,11 +654,12 @@ function describeJsonRpc(msg: unknown): string {
     if (m.error) return `response ${JSON.stringify(m.id)} error: ${String((m.error as { message?: unknown }).message ?? "")}`;
     if ("result" in m) {
       let size = 0;
-      try { size = JSON.stringify(m.result ?? null)?.length ?? 0; } catch { }
+      try { size = JSON.stringify(m.result ?? null).length; } catch { }
       return `response ${JSON.stringify(m.id)} ok (~${size}B)`;
     }
     return `message ${JSON.stringify(m.id ?? "")}`;
-  }  let detail = "";
+  }
+  let detail = "";
   const params = m.params as Record<string, unknown> | undefined;
   if (params && typeof params === "object") {
     if (typeof params.name === "string") detail = ` ${params.name}`;
@@ -691,35 +676,4 @@ function safeJsonParse(s: string): JsonRpcResponse | JsonRpcNotification | null 
   } catch {
     return null;
   }
-}
-function parseSseBlock(block: string): { event: string; data: string }[] | null {
-  const out: { event: string; data: string }[] = [];
-  const lines = block.split("\n");
-  let cur = "";
-  let evt = "";
-  const flush = (): void => {
-    if (cur) out.push({ event: evt, data: cur });
-    cur = "";
-    evt = "";
-  };
-  for (const line of lines) {
-    if (!line) {
-      flush();
-      continue;
-    }
-    if (line.startsWith(":")) continue;
-    const colon = line.indexOf(":");
-    if (colon === -1) continue;
-    const field = line.slice(0, colon);
-    let value = line.slice(colon + 1);
-    if (value.startsWith(" ")) value = value.slice(1);
-    if (field === "data") {
-      cur = cur ? cur + "\n" + value : value;
-    } else if (field === "event") {
-      if (cur) flush();
-      evt = value;
-    }
-  }
-  flush();
-  return out.length ? out : null;
 }

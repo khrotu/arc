@@ -1,7 +1,7 @@
 {
   "name": "arc-workspace",
   "private": true,
-  "version": "0.7.6",
+  "version": "0.8.0",
   "description": "Arc monorepo root",
   "packageManager": "pnpm@11.22.0",
   "engines": {
@@ -13,6 +13,7 @@
     "build:webview": "pnpm --filter @arc/webview build",
     "watch": "pnpm -r --parallel build --watch",
     "test": "pnpm -r test",
+    "lint": "eslint packages",
     "package": "node scripts/package-ext.mjs",
     "clean": "pnpm -r exec rm -rf dist out *.vsix",
     "prod": "npm run prod:clean",
@@ -27,6 +28,7 @@
     "@stylistic/eslint-plugin": "^5.10.0",
     "@types/node": "22.18.0",
     "@types/vscode": "1.95.0",
+    "@typescript-eslint/eslint-plugin": "8.71.2",
     "@typescript-eslint/parser": "^8.71.2",
     "@vitest/coverage-v8": "4.1.10",
     "esbuild": "0.28.1",
@@ -35,7 +37,7 @@
     "playwright": "1.62.0",
     "sharp": "^0.35.5",
     "typescript": "5.5.4",
-    "vite": "8.0.16",
+    "vite": "8.4.6",
     "vitest": "4.1.10"
   }
 }

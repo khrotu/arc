@@ -5,6 +5,8 @@ import { StringDecoder } from "node:string_decoder";
 import { wrapSandbox, type SandboxProfile } from "../sandbox/sandbox.js";
 import { scratchDirFor } from "../sandbox/win-sandbox.js";
 export const PROCESS_OUTPUT_LIMIT = 1024 * 1024;
+const CHUNK_COALESCE_MS = 50;
+const CHUNK_LIVE_CAP_BYTES = 8 * 1024;
 export interface ProcessOptions {
   cwd: string;
   env?: NodeJS.ProcessEnv;
@@ -40,7 +42,13 @@ export function findOnPath(name: string): string | undefined {
       if (fs.existsSync(p) && !/[\\/]Windows([\\/]System(32|WOW64)|Apps)[\\/]/i.test(p)) return p;
     } catch { }
   }
-  return undefined;
+  return;
+}
+function firstExisting(candidates: (string | undefined | "")[]): string | undefined {
+  for (const c of candidates) {
+    if (c && fs.existsSync(c)) return c;
+  }
+  return;
 }
 let winShellCache: ShellInvocation | undefined;
 export function resolveWindowsShell(): ShellInvocation {
@@ -55,17 +63,18 @@ export function resolveWindowsShell(): ShellInvocation {
     path.join(pf86, "Git", "bin", "bash.exe"),
     lad ? path.join(lad, "Programs", "Git", "bin", "bash.exe") : "",
     process.env.USERPROFILE ? path.join(process.env.USERPROFILE, "scoop", "apps", "git", "current", "bin", "bash.exe") : "",
-  ].filter((p): p is string => !!p && fs.existsSync(p));
-  if (bashCandidates[0]) {
-    winShellCache = { executable: bashCandidates[0], args: ["-lc"], kind: "bash" };
+  ];
+  const bash = firstExisting(bashCandidates);
+  if (bash) {
+    winShellCache = { executable: bash, args: ["-lc"], kind: "bash" };
     return winShellCache;
   }
-  const psCandidates = [
+  const ps = firstExisting([
     findOnPath("pwsh.exe"),
     path.join(winDir, "System32", "WindowsPowerShell", "v1.0", "powershell.exe"),
-  ].filter((p): p is string => !!p && fs.existsSync(p));
-  if (psCandidates[0]) {
-    winShellCache = { executable: psCandidates[0], args: ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command"], kind: "powershell" };
+  ]);
+  if (ps) {
+    winShellCache = { executable: ps, args: ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command"], kind: "powershell" };
     return winShellCache;
   }
   winShellCache = { executable: path.join(winDir, "System32", "cmd.exe"), args: ["/d", "/s", "/c"], kind: "cmd" };
@@ -84,7 +93,7 @@ export async function shellCommand(command: string): Promise<ShellInvocation> {
   return { executable: "/bin/sh", args: ["-lc", command], kind: "bash" };
 }
 export function proxyEnvironment(proxyUrl: string | undefined): NodeJS.ProcessEnv | undefined {
-  if (!proxyUrl) return undefined;
+  if (!proxyUrl) return;
   try {
     const parsed = new URL(proxyUrl);
     parsed.username = "";
@@ -92,7 +101,7 @@ export function proxyEnvironment(proxyUrl: string | undefined): NodeJS.ProcessEn
     const safe = parsed.toString();
     return { HTTP_PROXY: safe, HTTPS_PROXY: safe, http_proxy: safe, https_proxy: safe };
   } catch {
-    return undefined;
+    return;
   }
 }
 const ENV_BLOCK = new Set(["LD_PRELOAD", "LD_LIBRARY_PATH", "DYLD_INSERT_LIBRARIES", "DYLD_LIBRARY_PATH", "NODE_OPTIONS", "NODE_PATH", "PYTHONPATH", "PYTHONHOME", "RUBYLIB", "RUBYOPT", "PERL5LIB", "PERL5OPT", "JAVA_TOOL_OPTIONS", "GIT_SSH_COMMAND", "BASH_ENV", "ENV", "ZDOTDIR"]);
@@ -110,9 +119,10 @@ export function minimalEnvironment(extra?: NodeJS.ProcessEnv): NodeJS.ProcessEnv
   return env;
 }
 export function spawnBounded(executable: string, args: string[], opts: ProcessOptions): ChildProcess {
-  const sandboxed = !!opts.sandboxProfile && opts.sandboxProfile !== "off";
-  const invocation = sandboxed
-    ? wrapSandbox(opts.sandboxProfile!, opts.workspaceRoot ?? opts.cwd, executable, args)
+  const profile = opts.sandboxProfile;
+  const sandboxed = !!profile && profile !== "off";
+  const invocation = sandboxed && profile
+    ? wrapSandbox(profile, opts.workspaceRoot ?? opts.cwd, executable, args)
     : { executable, args };
   let env = opts.env ?? minimalEnvironment();
   if (sandboxed && process.platform === "win32") {
@@ -156,10 +166,58 @@ export function runProcess(executable: string, args: string[], opts: ProcessOpti
     let timer: ReturnType<typeof setTimeout> | undefined;
     const outDec = new StringDecoder("utf-8");
     const errDec = new StringDecoder("utf-8");
+    let liveTimer: ReturnType<typeof setTimeout> | undefined;
+    const livePending: Record<"stdout" | "stderr", string> = { stdout: "", stderr: "" };
+    let liveBytes = 0;
+    let liveCapped = false;
+    const flushLive = (): void => {
+      if (liveTimer) {
+        clearTimeout(liveTimer);
+        liveTimer = undefined;
+      }
+      for (const stream of ["stdout", "stderr"] as const) {
+        const chunk = livePending[stream];
+        if (!chunk) continue;
+        livePending[stream] = "";
+        try {
+          opts.onChunk?.(stream, chunk);
+        } catch { }
+      }
+    };
+    const emitLive = (stream: "stdout" | "stderr", text: string): void => {
+      if (!opts.onChunk || !text || liveCapped) return;
+      const room = CHUNK_LIVE_CAP_BYTES - liveBytes;
+      if (room <= 0) {
+        liveCapped = true;
+        flushLive();
+        try {
+          opts.onChunk?.(stream, "\n[live output capped at 8KB; see the full result for the remainder]");
+        } catch { }
+        return;
+      }
+      const slice = text.length > room ? text.slice(0, room) : text;
+      livePending[stream] += slice;
+      liveBytes += slice.length;
+      if (slice.length < text.length) {
+        liveCapped = true;
+        flushLive();
+        try {
+          opts.onChunk?.(stream, "\n[live output capped at 8KB; see the full result for the remainder]");
+        } catch { }
+        return;
+      }
+      if (!liveTimer) {
+        liveTimer = setTimeout(flushLive, CHUNK_COALESCE_MS);
+        try {
+          liveTimer.unref?.();
+        } catch { }
+      }
+    };
     const finish = (ok: boolean, exitCode?: number) => {
       if (settled) return;
       settled = true;
       if (timer) clearTimeout(timer);
+      flushLive();
       stdout += outDec.end();
       stderr += errDec.end();
       resolve({ ok, stdout, stderr, exitCode, truncated });
@@ -172,7 +230,7 @@ export function runProcess(executable: string, args: string[], opts: ProcessOpti
       const text = (stream === "stdout" ? outDec : errDec).write(accepted);
       if (stream === "stdout") stdout += text;
       else stderr += text;
-      if (text) opts.onChunk?.(stream, text);
+      if (text) emitLive(stream, text);
       if (accepted.length < chunk.length || bytes >= max) {
         truncated = true;
         terminateProcessTree(proc);
@@ -189,15 +247,16 @@ export function runProcess(executable: string, args: string[], opts: ProcessOpti
     if (opts.timeoutMs && opts.timeoutMs > 0) {
       timer = setTimeout(() => {
         try {
-          if (opts.timeoutAdopt?.(proc, stdout, stderr)) {
-            proc.stdout?.removeAllListeners("data");
-            proc.stderr?.removeAllListeners("data");
-          } else {
-            terminateProcessTree(proc);
-          }
+          proc.stdout?.removeAllListeners("data");
+          proc.stderr?.removeAllListeners("data");
+        } catch { }
+        let adopted = false;
+        try {
+          adopted = opts.timeoutAdopt?.(proc, stdout, stderr) ?? false;
         } catch {
-          try { terminateProcessTree(proc); } catch { }
+          adopted = false;
         }
+        if (!adopted) terminateProcessTree(proc);
         stderr += `${stderr ? "\n" : ""}Process timed out after ${opts.timeoutMs}ms`;
         finish(false);
       }, opts.timeoutMs);
@@ -221,17 +280,15 @@ export async function resolveGit(): Promise<string | undefined> {
 }
 async function findGit(): Promise<string | undefined> {
   if (await gitProbe("git")) return "git";
-  if (process.platform !== "win32") return undefined;
-  const candidates = [
+  if (process.platform !== "win32") return;
+  const candidate = firstExisting([
     process.env.LOCALAPPDATA ? path.join(process.env.LOCALAPPDATA, "Programs", "Git", "cmd", "git.exe") : undefined,
     process.env.ProgramFiles ? path.join(process.env.ProgramFiles, "Git", "cmd", "git.exe") : undefined,
     process.env["ProgramFiles(x86)"] ? path.join(process.env["ProgramFiles(x86)"], "Git", "cmd", "git.exe") : undefined,
     process.env.USERPROFILE ? path.join(process.env.USERPROFILE, "scoop", "apps", "git", "current", "cmd", "git.exe") : undefined,
-  ];
-  for (const candidate of candidates) {
-    if (candidate && (await gitProbe(candidate))) return candidate;
-  }
-  return undefined;
+  ]);
+  if (candidate && (await gitProbe(candidate))) return candidate;
+  return;
 }
 async function gitProbe(executable: string): Promise<boolean> {
   try {

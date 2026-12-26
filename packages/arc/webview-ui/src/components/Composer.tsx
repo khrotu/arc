@@ -1,5 +1,5 @@
 import { useState, useRef, useEffect, useCallback, useLayoutEffect, type ReactNode } from "react";
-import { ArrowUp, Paperclip, Square, X, Check, ChevronDown } from "./icons";
+import { ArrowUp, Paperclip, Square, X, Check, ChevronDown, CornerDownLeft } from "./icons";
 import ModelPicker from "./ModelPicker";
 import ModePicker from "./ModePicker";
 import EffortPicker, { type Effort } from "./EffortPicker";
@@ -85,24 +85,63 @@ function insertPlainAtCaret(el: HTMLDivElement, plain: string) {
 }
 function AttachParent({ label, children }: { label: string; children: ReactNode }) {
   const [open, setOpen] = useState(false);
-  const [flip, setFlip] = useState(false);
+  const [pos, setPos] = useState<{ left: number; top: number; inline: boolean } | null>(null);
   const parentRef = useRef<HTMLDivElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     if (!open) {
-      setFlip(false);
+      setPos(null);
       return;
     }
-    const el = parentRef.current?.querySelector<HTMLElement>(".arc-attach-submenu");
-    if (!el) return;
-    const vw = document.documentElement.clientWidth;
-    const r = el.getBoundingClientRect();
-    if (!flip && r.right > vw - 8) setFlip(true);
-    else if (flip && r.left < 8) setFlip(false);
-  }, [open, flip]);
+    const compute = () => {
+      const parent = parentRef.current;
+      const menu = menuRef.current;
+      if (!parent || !menu) return;
+      const pr = parent.getBoundingClientRect();
+      const vw = document.documentElement.clientWidth;
+      const vh = document.documentElement.clientHeight;
+      const width = menu.offsetWidth;
+      const height = menu.offsetHeight;
+      const nestedInline = !!parent.closest(".arc-attach-submenu.is-inline");
+      if (!nestedInline && pr.right + width <= vw - 8) {
+        setPos({ left: pr.right, top: Math.max(8, Math.min(pr.bottom - height, vh - 8 - height)), inline: false });
+        return;
+      }
+      if (!nestedInline && pr.left - width >= 8) {
+        setPos({ left: pr.left - width, top: Math.max(8, Math.min(pr.bottom - height, vh - 8 - height)), inline: false });
+        return;
+      }
+      setPos({ left: 0, top: 0, inline: true });
+    };
+    compute();
+    window.addEventListener("resize", compute);
+    return () => window.removeEventListener("resize", compute);
+  }, [open]);
+  const inline = pos?.inline ?? false;
   return (
-    <div className="arc-attach-parent" onMouseEnter={() => setOpen(true)} onMouseLeave={() => setOpen(false)}>
-      <button className="arc-attach-item arc-attach-has-sub" onClick={() => setOpen(false)}>{label}</button>
-      {open && <div className={`arc-attach-submenu ${flip ? "is-flipped" : ""}`}>{children}</div>}
+    <div
+      className="arc-attach-parent"
+      ref={parentRef}
+      onMouseEnter={() => setOpen(true)}
+      onMouseLeave={() => setOpen(false)}
+      onFocus={() => setOpen(true)}
+      onBlur={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setOpen(false); }}
+    >
+      <button
+        className="arc-attach-item arc-attach-has-sub"
+        aria-expanded={open}
+        onClick={() => setOpen(true)}
+        onKeyDown={(e) => { if (e.key === "Escape") setOpen(false); }}
+      >{label}</button>
+      {open && (
+        <div
+          ref={menuRef}
+          className={`arc-attach-submenu${inline ? " is-inline" : ""}`}
+          style={inline
+            ? { visibility: pos ? "visible" : "hidden" }
+            : { left: pos?.left ?? 0, top: pos?.top ?? 0, visibility: pos ? "visible" : "hidden" }}
+        >{children}</div>
+      )}
     </div>
   );
 }
@@ -184,26 +223,24 @@ function DiffReview({ diffs, open, onToggle, onResolveDiff, onResolveAllDiffs, o
   onOpenFile?: (path: string) => void;
 }) {
   const n = diffs.length;
-  const added = diffs.reduce((s, d) => s + d.added, 0);
-  const removed = diffs.reduce((s, d) => s + d.removed, 0);
   return (
     <div className={`arc-composer-diffs ${open ? "is-open" : ""}`}>
       <div className="arc-composer-diffs-head">
         <button className="arc-composer-diffs-title" onClick={onToggle} aria-expanded={open}>
-          Review {n} {n === 1 ? "edit" : "edits"}
+          Review {n} {n === 1 ? "file" : "files"}
         </button>
-        <DiffStat added={added} removed={removed} />
+        <span className="arc-spacer" />
         <button
           className="arc-btn-ghost"
           onClick={() => onResolveAllDiffs?.("reject")}
-          title={`Revert all ${n} ${n === 1 ? "edit" : "edits"}`}
+          title={`Revert all ${n} ${n === 1 ? "file" : "files"}`}
         >
           Reject
         </button>
         <button
           className="arc-btn"
           onClick={() => onResolveAllDiffs?.("accept")}
-          title={`Keep all ${n} ${n === 1 ? "edit" : "edits"}`}
+          title={`Keep all ${n} ${n === 1 ? "file" : "files"}`}
         >
           Accept
         </button>
@@ -219,7 +256,7 @@ function DiffReview({ diffs, open, onToggle, onResolveDiff, onResolveAllDiffs, o
       {open && (
         <div className="arc-composer-diffs-body">
           {diffs.map((d) => (
-            <div key={d.filePath} className="arc-composer-diffs-row">
+            <div key={d.filePath} className="arc-composer-diffs-row" tabIndex={0}>
               <button
                 className="arc-composer-diffs-path"
                 title={`Open ${d.filePath}`}
@@ -228,22 +265,24 @@ function DiffReview({ diffs, open, onToggle, onResolveDiff, onResolveAllDiffs, o
                 {d.filePath}
               </button>
               <DiffStat added={d.added} removed={d.removed} />
-              <button
-                className="arc-iconbtn is-reject"
-                title={`Revert the edit to ${d.filePath}`}
-                aria-label={`Revert the edit to ${d.filePath}`}
-                onClick={() => onResolveDiff?.(d.filePath, "reject")}
-              >
-                <X size={13} />
-              </button>
-              <button
-                className="arc-iconbtn is-accept"
-                title={`Keep the edit to ${d.filePath}`}
-                aria-label={`Keep the edit to ${d.filePath}`}
-                onClick={() => onResolveDiff?.(d.filePath, "accept")}
-              >
-                <Check size={13} />
-              </button>
+              <span className="arc-composer-diffs-actions">
+                <button
+                  className="arc-iconbtn is-reject"
+                  title={`Revert the edit to ${d.filePath}`}
+                  aria-label={`Revert the edit to ${d.filePath}`}
+                  onClick={() => onResolveDiff?.(d.filePath, "reject")}
+                >
+                  <X size={13} />
+                </button>
+                <button
+                  className="arc-iconbtn is-accept"
+                  title={`Keep the edit to ${d.filePath}`}
+                  aria-label={`Keep the edit to ${d.filePath}`}
+                  onClick={() => onResolveDiff?.(d.filePath, "accept")}
+                >
+                  <Check size={13} />
+                </button>
+              </span>
             </div>
           ))}
         </div>
@@ -403,7 +442,7 @@ export default function Composer({
   };
   const [attachOpen, setAttachOpen] = useState(false);
   const attachRef = useRef<HTMLDivElement>(null);
-  const [dropdownFlip, setDropdownFlip] = useState(false);
+  const [attachPos, setAttachPos] = useState<{ left: number; bottom: number; maxHeight: number } | null>(null);
   useEffect(() => {
     const h = (e: MouseEvent) => { if (attachRef.current && !attachRef.current.contains(e.target as Node)) setAttachOpen(false); };
     document.addEventListener("mousedown", h);
@@ -411,16 +450,30 @@ export default function Composer({
   }, []);
   useLayoutEffect(() => {
     if (!attachOpen) {
-      setDropdownFlip(false);
+      setAttachPos(null);
       return;
     }
-    const el = attachRef.current?.querySelector<HTMLElement>(".arc-attach-dropdown");
-    if (!el) return;
-    const vw = document.documentElement.clientWidth;
-    const r = el.getBoundingClientRect();
-    if (!dropdownFlip && r.right > vw - 8) setDropdownFlip(true);
-    else if (dropdownFlip && r.left < 8) setDropdownFlip(false);
-  }, [attachOpen, dropdownFlip]);
+    const compute = () => {
+      const wrap = attachRef.current;
+      const el = wrap?.querySelector<HTMLElement>(".arc-attach-dropdown");
+      if (!wrap || !el) return;
+      const trigger = wrap.getBoundingClientRect();
+      const vw = document.documentElement.clientWidth;
+      const vh = document.documentElement.clientHeight;
+      const width = el.offsetWidth;
+      let left = trigger.left;
+      if (left + width > vw - 8) left = trigger.right - width;
+      left = Math.max(8, Math.min(left, vw - 8 - width));
+      setAttachPos({
+        left,
+        bottom: Math.max(8, vh - trigger.top + 6),
+        maxHeight: Math.max(0, Math.min(vh - 16, trigger.top - 14)),
+      });
+    };
+    compute();
+    window.addEventListener("resize", compute);
+    return () => window.removeEventListener("resize", compute);
+  }, [attachOpen]);
   const todoCount = todos
     ? (() => {
       let done = 0, all = 0;
@@ -564,6 +617,7 @@ export default function Composer({
               }}
             />
             <button
+              title="Submit answer"
               aria-label="Submit answer"
               onClick={(e) => {
                 const input = (e.currentTarget.parentElement?.querySelector("input") as HTMLInputElement | null);
@@ -573,7 +627,7 @@ export default function Composer({
                   if (input) input.value = "";
                 }
               }}
-            >↩</button>
+            ><CornerDownLeft size={13} /></button>
           </div>
         </div>
       )}
@@ -700,6 +754,8 @@ export default function Composer({
               <img src={dataUrl} alt={`Pasted ${i + 1}`} onClick={() => setEnlarged(dataUrl)} />
               <button
                 className="arc-image-chip-x"
+                title="Remove image"
+                aria-label={`Remove image ${i + 1}`}
                 onClick={() => setImages((prev) => prev.filter((_, j) => j !== i))}
               ><X size={14} /></button>
             </span>
@@ -714,7 +770,7 @@ export default function Composer({
               <div key={p.id} className="arc-paste">
                 <span className="arc-attach-pill is-paste">
                   <button className="arc-paste-pill" onClick={() => setPastes((prev) => prev.map((x) => x.id === p.id ? { ...x, expanded: !x.expanded } : x))} aria-expanded={p.expanded} title={p.expanded ? "Collapse pasted content" : "Expand and edit pasted content"}>
-                    <span className="arc-attach-pill-text">{p.name} · {lines} {lines === 1 ? "line" : "lines"}</span>
+                    <span className="arc-attach-pill-text">{p.name} | {lines} {lines === 1 ? "line" : "lines"}</span>
                     <ChevronDown size={11} className={p.expanded ? "is-open" : ""} />
                   </button>
                   <button className="arc-attach-pill-x" onClick={() => removePaste(p.id, p.name)} aria-label="Remove pasted content">
@@ -798,7 +854,15 @@ export default function Composer({
             <Paperclip size={14} />
           </button>
           {attachOpen && (
-            <div className={`arc-attach-dropdown ${dropdownFlip ? "is-flipped" : ""}`}>
+            <div
+              className="arc-attach-dropdown"
+              style={{
+                left: attachPos?.left ?? 0,
+                bottom: attachPos?.bottom ?? 0,
+                maxHeight: attachPos?.maxHeight,
+                visibility: attachPos ? "visible" : "hidden",
+              }}
+            >
               <button className="arc-attach-item" onClick={() => { attach(); setAttachOpen(false); }}>Attach selection</button>
               <AttachParent label="Attach file">
                 <button className="arc-attach-item" onClick={() => { attachCurrentFile(); setAttachOpen(false); }}>Current file</button>

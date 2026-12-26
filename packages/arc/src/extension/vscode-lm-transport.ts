@@ -173,7 +173,7 @@ async function streamViaVscodeLm(req: StreamRequest, opts: { warmupMs?: number }
     sendImages: dataParts !== undefined && modelImageInput(model) !== false,
     dataParts,
   });
-  if (!apiMessages.length) throw new Error("No VS Code language model prompt to send: the message history is empty.");
+  if (!apiMessages.length) throw new Error("No VS Code language model prompt to send: the message history is empty");
   const tools = toVscodeLmTools(req.tools)?.map((t) => ({
     name: t.name,
     description: t.description,

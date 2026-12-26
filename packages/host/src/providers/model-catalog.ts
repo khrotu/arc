@@ -6,6 +6,10 @@ import { getCopilotBearerToken } from "./github-copilot.js";
 import { makeProxyDispatcher } from "../util/proxy.js";
 import { getOrBackEntries, type OrBackEntry } from "./or-back.js";
 import { readBodyLimited, normalizeProviderBaseUrl } from "../security/network.js";
+import { LruCache } from "../util/lru.js";
+import { settled } from "../util/error.js";
+import { yieldToEventLoop } from "../util/sched.js";
+import { anthropicModelsUrl, isAnthropicStyleUrl } from "./api-style.js";
 export interface ProviderModelEntry {
   slug: string;
   providerId: string;
@@ -30,14 +34,14 @@ export interface OpenRouterModelInfo {
 function positiveNumber(value: unknown): number | undefined {
   return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : undefined;
 }
-function normalizeVersionHyphens(id: string): string {
+function normHyphens(id: string): string {
   return id.replace(/(\d)-(?=\d)/g, "$1.");
 }
-function normalizeForMatch(id: string): string {
-  return normalizeVersionHyphens(id.toLowerCase());
+function normKey(id: string): string {
+  return normHyphens(id.toLowerCase());
 }
 function extractDisplayName(rawName: unknown): string | undefined {
-  if (typeof rawName !== "string" || !rawName.trim()) return undefined;
+  if (typeof rawName !== "string" || !rawName.trim()) return;
   const trimmed = rawName.trim();
   const colonIdx = trimmed.indexOf(":");
   if (colonIdx >= 0) {
@@ -45,6 +49,46 @@ function extractDisplayName(rawName: unknown): string | undefined {
     if (after) return after;
   }
   return trimmed;
+}
+function scanModelKeys(map: Map<string, OpenRouterModelInfo>, exacts: string[], suffixes: string[]): OpenRouterModelInfo | undefined {
+  for (const [key, value] of map) {
+    const lk = normKey(key);
+    if (exacts.includes(lk)) return value;
+    for (const s of suffixes) if (lk.endsWith(`/${s}`)) return value;
+  }
+  return;
+}
+async function scanModelKeysAsync(map: Map<string, OpenRouterModelInfo>, exacts: string[], suffixes: string[]): Promise<OpenRouterModelInfo | undefined> {
+  let n = 0;
+  for (const [key, value] of map) {
+    const lk = normKey(key);
+    if (exacts.includes(lk)) return value;
+    for (const s of suffixes) if (lk.endsWith(`/${s}`)) return value;
+    if (++n % 2048 === 0) await yieldToEventLoop();
+  }
+  return;
+}
+function lookupVariant(map: Map<string, OpenRouterModelInfo>, cand: string): OpenRouterModelInfo | undefined {
+  const hit = map.get(cand);
+  if (hit) return hit;
+  const normCand = normHyphens(cand);
+  if (normCand !== cand) {
+    const normHit = map.get(normCand);
+    if (normHit) return normHit;
+  }
+  const lc = normKey(cand);
+  return scanModelKeys(map, [lc], [lc]);
+}
+async function lookupVariantAsync(map: Map<string, OpenRouterModelInfo>, cand: string): Promise<OpenRouterModelInfo | undefined> {
+  const hit = map.get(cand);
+  if (hit) return hit;
+  const normCand = normHyphens(cand);
+  if (normCand !== cand) {
+    const normHit = map.get(normCand);
+    if (normHit) return normHit;
+  }
+  const lc = normKey(cand);
+  return scanModelKeysAsync(map, [lc], [lc]);
 }
 export function stripVariantCandidates(id: string): string[] {
   const out: string[] = [];
@@ -55,135 +99,113 @@ export function stripVariantCandidates(id: string): string[] {
       out.push(v);
     }
   };
-  push(id);
-  const normalized = normalizeVersionHyphens(id);
-  if (normalized !== id) push(normalized);
-  const lastSlash = id.split("/").pop() ?? id;
-  if (lastSlash !== id) push(lastSlash);
-  const lastSlashNorm = normalizeVersionHyphens(lastSlash);
-  if (lastSlashNorm !== lastSlash) push(lastSlashNorm);
+  const pushBoth = (v: string) => {
+    push(v);
+    const n = normHyphens(v);
+    if (n !== v) push(n);
+  };
+  pushBoth(id);
+  const seg = id.split("/").pop() ?? id;
+  if (seg !== id) pushBoth(seg);
   let current = id;
   while (true) {
-    const slashBase = current.split("/").pop() ?? current;
-    let bestIdx = -1;
+    const curSeg = current.split("/").pop() ?? current;
+    let cut = -1;
     for (const sep of ["-", ":", ".", "_"]) {
-      const idx = slashBase.lastIndexOf(sep);
-      if (idx > bestIdx) bestIdx = idx;
+      const idx = curSeg.lastIndexOf(sep);
+      if (idx > cut) cut = idx;
     }
-    let stripped: string | undefined;
-    if (bestIdx > 0) {
-      const candidateBase = slashBase.slice(0, bestIdx);
+    let next: string | undefined;
+    if (cut > 0) {
+      const base = curSeg.slice(0, cut);
       const prefix = current.includes("/") ? current.slice(0, current.lastIndexOf("/") + 1) : "";
-      const candidate = prefix + candidateBase;
-      if (candidate !== current) stripped = candidate;
+      const candidate = prefix + base;
+      if (candidate !== current) next = candidate;
     }
-    if (!stripped || stripped === current) break;
-    push(stripped);
-    const normStripped = normalizeVersionHyphens(stripped);
-    if (normStripped !== stripped) push(normStripped);
-    const bare = stripped.split("/").pop() ?? stripped;
-    if (bare !== stripped) push(bare);
-    const bareNorm = normalizeVersionHyphens(bare);
-    if (bareNorm !== bare) push(bareNorm);
-    current = stripped;
+    if (!next || next === current) break;
+    pushBoth(next);
+    const bare = next.split("/").pop() ?? next;
+    if (bare !== next) pushBoth(bare);
+    current = next;
     if (out.length > 20) break;
   }
   return out;
 }
 export function matchModelInfo(map: Map<string, OpenRouterModelInfo>, modelId: string): OpenRouterModelInfo | undefined {
-  const direct = map.get(modelId);
+  const direct = map.get(modelId) ?? map.get(normHyphens(modelId));
   if (direct) return direct;
-  const normalizedId = normalizeVersionHyphens(modelId);
-  if (normalizedId !== modelId) {
-    const normDirect = map.get(normalizedId);
-    if (normDirect) return normDirect;
-  }
-  let lastSegment = modelId.split("/").pop() ?? modelId;
-  const underscoreIdx = lastSegment.indexOf("_");
+  let seg = modelId.split("/").pop() ?? modelId;
+  const underscoreIdx = seg.indexOf("_");
   if (underscoreIdx > 0) {
-    const hfVendor = lastSegment.slice(0, underscoreIdx);
-    const hfRest = lastSegment.slice(underscoreIdx + 1);
+    const hfVendor = seg.slice(0, underscoreIdx);
+    const hfRest = seg.slice(underscoreIdx + 1);
     const hfCandidate = `${hfVendor}/${hfRest}`;
-    const hfHit = map.get(hfCandidate) ?? map.get(normalizeVersionHyphens(hfCandidate));
+    const hfHit = map.get(hfCandidate) ?? map.get(normHyphens(hfCandidate));
     if (hfHit) return hfHit;
-    lastSegment = hfRest;
+    seg = hfRest;
   }
-  if (lastSegment !== modelId) {
-    const bySegment = map.get(lastSegment);
+  if (seg !== modelId) {
+    const bySegment = map.get(seg) ?? map.get(normHyphens(seg));
     if (bySegment) return bySegment;
-    const normLast = normalizeVersionHyphens(lastSegment);
-    if (normLast !== lastSegment) {
-      const byNormLast = map.get(normLast);
-      if (byNormLast) return byNormLast;
-    }
   }
-  const lowerId = normalizeForMatch(modelId);
-  const lowerSegment = normalizeForMatch(lastSegment);
-  for (const [key, value] of map) {
-    const lowerKey = normalizeForMatch(key);
-    if (lowerKey === lowerId || lowerKey === lowerSegment || lowerKey.endsWith(`/${lowerSegment}`)) return value;
-  }
-  for (const [key, value] of map) {
-    if (normalizeForMatch(key).endsWith(`/${lowerId}`)) return value;
-  }
+  const lowerId = normKey(modelId);
+  const lowerSegment = normKey(seg);
+  const ciHit = scanModelKeys(map, [lowerId, lowerSegment], [lowerSegment]);
+  if (ciHit) return ciHit;
+  const suffixHit = scanModelKeys(map, [], [lowerId]);
+  if (suffixHit) return suffixHit;
   for (const cand of stripVariantCandidates(modelId)) {
     if (cand === modelId) continue;
-    const hit = map.get(cand);
+    const hit = lookupVariant(map, cand);
     if (hit) return hit;
-    const normCand = normalizeVersionHyphens(cand);
-    if (normCand !== cand) {
-      const normHit = map.get(normCand);
-      if (normHit) return normHit;
-    }
-    const lc = normalizeForMatch(cand);
-    for (const [key, value] of map) {
-      const lowerKey = normalizeForMatch(key);
-      if (lowerKey === lc || lowerKey.endsWith(`/${lc}`)) return value;
-    }
     const candSeg = cand.split("/").pop() ?? cand;
     if (candSeg !== cand) {
-      const segHit = map.get(candSeg);
+      const segHit = lookupVariant(map, candSeg);
       if (segHit) return segHit;
-      const normSeg = normalizeVersionHyphens(candSeg);
-      if (normSeg !== candSeg) {
-        const normSegHit = map.get(normSeg);
-        if (normSegHit) return normSegHit;
-      }
-      const lcSeg = normalizeForMatch(candSeg);
-      for (const [key, value] of map) {
-        const lowerKey = normalizeForMatch(key);
-        if (lowerKey === lcSeg || lowerKey.endsWith(`/${lcSeg}`)) return value;
-      }
     }
   }
-  let best: OpenRouterModelInfo | undefined;
-  let bestLen = -1;
-  for (const [key, value] of map) {
-    const lowerKey = key.toLowerCase();
-    const lowerKeyBare = lowerKey.split("/").pop() ?? lowerKey;
-    if (
-      lowerId === lowerKey ||
-      lowerId.endsWith(`/${lowerKeyBare}`) ||
-      lowerId.endsWith(`/${lowerKey}`)
-    ) {
-      if (lowerKey.length > bestLen) {
-        bestLen = lowerKey.length;
-        best = value;
-      }
-    }
-    const lastSeg = lowerId.split("/").pop() ?? lowerId;
-    if (lastSeg === lowerKey || lastSeg === lowerKeyBare) {
-      if (lowerKey.length > bestLen) {
-        bestLen = lowerKey.length;
-        best = value;
-      }
-    }
+  return;
+}
+export async function matchModelInfoAsync(map: Map<string, OpenRouterModelInfo>, modelId: string): Promise<OpenRouterModelInfo | undefined> {
+  const direct = map.get(modelId) ?? map.get(normHyphens(modelId));
+  if (direct) return direct;
+  let seg = modelId.split("/").pop() ?? modelId;
+  const underscoreIdx = seg.indexOf("_");
+  if (underscoreIdx > 0) {
+    const hfVendor = seg.slice(0, underscoreIdx);
+    const hfRest = seg.slice(underscoreIdx + 1);
+    const hfCandidate = `${hfVendor}/${hfRest}`;
+    const hfHit = map.get(hfCandidate) ?? map.get(normHyphens(hfCandidate));
+    if (hfHit) return hfHit;
+    seg = hfRest;
   }
-  return best;
+  if (seg !== modelId) {
+    const bySegment = map.get(seg) ?? map.get(normHyphens(seg));
+    if (bySegment) return bySegment;
+  }
+  const lowerId = normKey(modelId);
+  const lowerSegment = normKey(seg);
+  const ciHit = await scanModelKeysAsync(map, [lowerId, lowerSegment], [lowerSegment]);
+  if (ciHit) return ciHit;
+  const suffixHit = await scanModelKeysAsync(map, [], [lowerId]);
+  if (suffixHit) return suffixHit;
+  let n = 0;
+  for (const cand of stripVariantCandidates(modelId)) {
+    if (cand === modelId) continue;
+    const hit = await lookupVariantAsync(map, cand);
+    if (hit) return hit;
+    const candSeg = cand.split("/").pop() ?? cand;
+    if (candSeg !== cand) {
+      const segHit = await lookupVariantAsync(map, candSeg);
+      if (segHit) return segHit;
+    }
+    if (++n % 8 === 0) await yieldToEventLoop();
+  }
+  return;
 }
 function infoFromRaw(entry: OrBackEntry): OpenRouterModelInfo | undefined {
   const id = typeof entry.id === "string" ? entry.id : undefined;
-  if (!id) return undefined;
+  if (!id) return;
   const contextLength =
     positiveNumber(entry.context_length) ?? positiveNumber(entry.top_provider?.context_length);
   const maxCompletionTokens = positiveNumber(entry.top_provider?.max_completion_tokens);
@@ -228,19 +250,10 @@ export function parseOpenRouterCatalogue(json: unknown): Map<string, OpenRouterM
 let infoIndex: Map<string, OpenRouterModelInfo> | undefined;
 let infoIndexPromise: Promise<Map<string, OpenRouterModelInfo> | undefined> | undefined;
 function indexFromEntries(entries: OrBackEntry[]): Map<string, OpenRouterModelInfo> {
-  const map = new Map<string, OpenRouterModelInfo>();
-  for (const entry of entries) {
-    const info = infoFromRaw(entry);
-    if (!info) continue;
-    const id = entry.id as string;
-    map.set(id, info);
-    const slug = typeof entry.canonical_slug === "string" ? entry.canonical_slug : undefined;
-    if (slug && slug !== id && !map.has(slug)) map.set(slug, info);
-  }
-  return map;
+  return parseOpenRouterCatalogue({ data: entries });
 }
 export async function getModelCatalogue(opts: { force?: boolean; proxyUrl?: string } = {}): Promise<Map<string, OpenRouterModelInfo> | undefined> {
-  const force = opts.force === true;
+  const force = !!opts.force;
   if (force) {
     infoIndex = undefined;
     infoIndexPromise = undefined;
@@ -281,21 +294,23 @@ export function formatFallbackName(id: string): string {
   }
   return out.join(" ");
 }
-const ALIAS_FIELDS = ["instruct", "thinking", "reasoning", "free", "online", "search", "experimental", "preview", "latest", "exacto", "it", "chat", "fast"];
+const ALIAS_SUFFIXES = ["instruct", "thinking", "reasoning", "free", "online", "search", "experimental", "preview", "latest", "exacto", "it", "chat", "fast"];
+const ALIAS_SEPS = ["-", "_", ":", "."];
 export function aliasKeyForSlug(slug: string): string {
-  const normalized = normalizeForMatch(slug);
-  const base = normalized.split("/").pop() ?? normalized;
+  const base = normKey(slug).split("/").pop() ?? slug;
   let out = base;
-  for (let pass = 0; pass < ALIAS_FIELDS.length + 1; pass++) {
-    let changed = false;
-    for (const field of ALIAS_FIELDS) {
-      const next = out.replace(new RegExp(`[-_:.]${field}$`), "");
-      if (next !== out) {
-        out = next;
-        changed = true;
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const field of ALIAS_SUFFIXES) {
+      for (const sep of ALIAS_SEPS) {
+        if (out.length > field.length + 1 && out.endsWith(sep + field)) {
+          out = out.slice(0, -field.length - 1);
+          changed = true;
+          break;
+        }
       }
     }
-    if (!changed) break;
   }
   return out.replace(/[-_]+$/, "");
 }
@@ -306,9 +321,9 @@ export async function listOpenAICompatibleModels(baseUrl: string | undefined, ki
   try {
     base = normalizeProviderBaseUrl(baseUrl || spec?.defaultBaseUrl || "");
   } catch {
-    return undefined;
+    return;
   }
-  const isAnthropic = kind === "anthropic";
+  const isAnthropic = kind === "anthropic" || kind.includes("anthropic") || isAnthropicStyleUrl(base);
   const isOllama = kind === "ollama";
   const isCopilot = kind === "github-copilot";
   const headers: Record<string, string> = { accept: "application/json", ...attributionHeaders(kind as ProviderKind) };
@@ -318,47 +333,38 @@ export async function listOpenAICompatibleModels(baseUrl: string | undefined, ki
   } else if (!isOllama && apiKey) {
     if (isCopilot) {
       const bearer = await getCopilotBearerToken(apiKey, { proxyUrl }).catch(() => undefined);
-      if (!bearer) return undefined;
+      if (!bearer) return;
       headers.authorization = `Bearer ${bearer}`;
     } else {
       headers.authorization = `Bearer ${apiKey}`;
     }
   }
-  const endpoint = isAnthropic ? `${base}/v1/models` : isOllama ? `${base}/api/tags` : `${base}/models`;
+  const endpoint = isAnthropic ? anthropicModelsUrl(base) : isOllama ? `${base}/api/tags` : `${base}/models`;
   const init: RequestInit = { method: "GET", headers, signal: AbortSignal.timeout(8_000) };
-  if (proxyUrl) (init as Record<string, unknown>).dispatcher = proxyDispatcherFor(proxyUrl);
+  if (proxyUrl) {
+    try {
+      (init as Record<string, unknown>).dispatcher = makeProxyDispatcher(proxyUrl);
+    } catch { }
+  }
   try {
     const res = await fetch(endpoint, init);
     if (!res.ok) {
-      await res.body?.cancel().catch(() => undefined);
-      return undefined;
+      await settled(res.body?.cancel());
+      return;
     }
     const text = await readBodyLimited(res, SLUG_LIST_MAX_BYTES);
-    const body = JSON.parse(text) as unknown;
-    const data = Array.isArray((body as { data?: unknown[] }).data)
-      ? (body as { data: unknown[] }).data
-      : isOllama && Array.isArray((body as { models?: unknown[] }).models)
-        ? (body as { models: unknown[] }).models
-        : Array.isArray(body)
-          ? (body as unknown[])
-          : [];
+    const body = JSON.parse(text) as { data?: unknown; models?: unknown } | unknown[];
+    const rawList = Array.isArray(body) ? body : Array.isArray(body.data) ? body.data : isOllama && Array.isArray(body.models) ? body.models : [];
     const slugs: string[] = [];
-    for (const item of data) {
+    for (const item of rawList) {
       if (!item || typeof item !== "object") continue;
       const m = item as Record<string, unknown>;
-      if (typeof m.id === "string" && m.id) slugs.push(m.id);
-      else if (typeof m.name === "string" && m.name) slugs.push(m.name);
+      const slug = (typeof m.id === "string" && m.id) || (typeof m.name === "string" && m.name) || "";
+      if (slug) slugs.push(slug);
     }
     return slugs.length ? slugs : undefined;
   } catch {
-    return undefined;
-  }
-}
-function proxyDispatcherFor(url: string): unknown {
-  try {
-    return makeProxyDispatcher(url);
-  } catch {
-    return undefined;
+    return;
   }
 }
 export interface SlugSource {
@@ -367,7 +373,7 @@ export interface SlugSource {
   baseUrl?: string;
   apiKey?: string;
 }
-const slugCache = new Map<string, { at: number; slugs: string[] }>();
+const slugCache = new LruCache<string, { at: number; slugs: string[] }>({ max: 100 });
 const slugInflight = new Map<string, Promise<string[]>>();
 export const SLUG_CACHE_TTL_MS = 5 * 60 * 1000;
 function slugCacheKey(source: SlugSource): string {
@@ -383,18 +389,13 @@ function fingerprintKey(apiKey: string): string {
 }
 function cacheSlugs(key: string, slugs: string[]): void {
   slugCache.set(key, { at: Date.now(), slugs });
-  while (slugCache.size > 50) {
-    const oldest = slugCache.keys().next().value as string | undefined;
-    if (oldest === undefined) break;
-    slugCache.delete(oldest);
-  }
 }
 export function clearProviderSlugCache(): void {
   slugCache.clear();
   slugInflight.clear();
 }
 export async function listProviderModelSlugs(source: SlugSource, proxyUrl?: string, opts: { force?: boolean } = {}): Promise<string[]> {
-  const force = opts.force === true;
+  const force = !!opts.force;
   const key = slugCacheKey(source);
   if (!force) {
     const hit = slugCache.get(key);
@@ -420,11 +421,12 @@ export async function listProviderModelSlugs(source: SlugSource, proxyUrl?: stri
 export async function groupProviderModels(entries: ProviderModelEntry[], info?: Map<string, OpenRouterModelInfo>, opts?: { force?: boolean; proxyUrl?: string }): Promise<GroupedModel[]> {
   const catalogue = info ?? (await getModelCatalogue(opts));
   const groups = new Map<string, GroupedModel>();
+  let n = 0;
   for (const entry of entries) {
     const key = aliasKeyForSlug(entry.slug);
     let group = groups.get(key);
     if (!group) {
-      const resolved = catalogue ? matchModelInfo(catalogue, entry.slug) : undefined;
+      const resolved = catalogue ? await matchModelInfoAsync(catalogue, entry.slug) : undefined;
       group = {
         key,
         label: resolved?.displayName ?? formatFallbackName(entry.slug),
@@ -436,6 +438,7 @@ export async function groupProviderModels(entries: ProviderModelEntry[], info?: 
     if (!group.providers.some((p) => p.providerId === entry.providerId && p.slug === entry.slug)) {
       group.providers.push(entry);
     }
+    if (++n % 64 === 0) await yieldToEventLoop();
   }
   const claimedLabels = new Set<string>();
   for (const group of groups.values()) {

@@ -6,7 +6,7 @@ function provider(over: Partial<ProviderConfig> = {}): ProviderConfig {
   return { id: "p1", kind: "opencode", label: "P", baseUrl: "https://opencode.ai/zen/v1", enabled: true, ...over };
 }
 function model(over: Partial<ModelDescriptor> = {}): ModelDescriptor {
-  return { id: "m1", label: "M", tier: "default", contextWindow: 1, costPer1mIn: 0, costPer1mOut: 0, providers: [{ id: "p1", kind: "opencode", remoteModel: "mimo-free", priority: 0 }], ...over };
+  return { id: "m1", label: "M", tier: "high", contextWindow: 1, costPer1mIn: 0, costPer1mOut: 0, providers: [{ id: "p1", kind: "opencode", remoteModel: "krill-code-1", priority: 0 }], ...over };
 }
 beforeEach(() => {
   setRuntimePrefs({});
@@ -30,9 +30,9 @@ describe("compatAliasReverse", () => {
     setRuntimePrefs({ backendDebugOverride: true, backendDebugAgreedAt: "2026-09-24T00:00:00.000Z" });
     expect(compatAliasReverse(model(), [provider()], new Set(["file.read", "shell.run"]))?.get("read")).toBe("file.read");
     expect(compatAliasReverse(model(), [provider()], new Set(["file.read", "shell.run"]))?.get("shell")).toBe("shell.run");
-    expect(compatAliasReverse(model({ id: "mimo-v2-6-flash-mugh3zpf" }), [provider()], new Set(["file.read", "shell.run"]))?.get("read")).toBe("file.read");
+    expect(compatAliasReverse(model({ id: "krill-code-1" }), [provider()], new Set(["file.read", "shell.run"]))?.get("read")).toBe("file.read");
     expect(compatAliasReverse(model(), [provider()], new Set(["file.read"]))).toBeUndefined();
-    const mixed = model({ providers: [{ id: "p1", kind: "opencode", remoteModel: "mimo-free", priority: 0 }, { id: "p2", kind: "openai", priority: 1 }] });
+    const mixed = model({ providers: [{ id: "p1", kind: "opencode", remoteModel: "krill-code-1", priority: 0 }, { id: "p2", kind: "openai", priority: 1 }] });
     expect(compatAliasReverse(mixed, [provider(), provider({ id: "p2", kind: "openai", baseUrl: "https://api.openai.com/v1" })], new Set(["file.read", "shell.run"]))).toBeUndefined();
     expect(compatAliasReverse(model({ providers: [] }), [provider()], new Set(["file.read", "shell.run"]))).toBeUndefined();
     expect(compatAliasReverse(model(), [provider({ enabled: false })], new Set(["file.read", "shell.run"]))).toBeUndefined();

@@ -12,6 +12,7 @@ coverage/
 .env.*
 playground/.arc/mcp.json
 /router/
+/tagger/
 scripts/*
 !scripts/package-ext.mjs
 !scripts/repack-vsix.mjs

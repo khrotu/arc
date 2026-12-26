@@ -104,26 +104,26 @@ describe("selectorForVscodeLm", () => {
     expect(selectorForVscodeLm("  ")).toEqual({});
   });
   it("selects bare ids directly", () => {
-    expect(selectorForVscodeLm("gpt-4o")).toEqual({ id: "gpt-4o" });
+    expect(selectorForVscodeLm("krill-code-1")).toEqual({ id: "krill-code-1" });
   });
   it("splits vendor/family slugs while keeping the full id", () => {
-    expect(selectorForVscodeLm("copilot/gpt-4o")).toEqual({ id: "copilot/gpt-4o", vendor: "copilot", family: "gpt-4o" });
+    expect(selectorForVscodeLm("copilot/krill-code-1")).toEqual({ id: "copilot/krill-code-1", vendor: "copilot", family: "krill-code-1" });
   });
 });
 describe("findVscodeLmModel", () => {
   const models = [
-    { id: "copilot/gpt-4o", vendor: "copilot", family: "gpt-4o" },
-    { id: "copilot/claude-sonnet-4", vendor: "copilot", family: "claude-sonnet-4" },
+    { id: "copilot/krill-code-1", vendor: "copilot", family: "krill-code-1" },
+    { id: "copilot/krill-write-1", vendor: "copilot", family: "krill-write-1" },
   ];
   it("prefers exact id matches", () => {
-    expect(findVscodeLmModel(models, "copilot/claude-sonnet-4")?.family).toBe("claude-sonnet-4");
+    expect(findVscodeLmModel(models, "copilot/krill-write-1")?.family).toBe("krill-write-1");
   });
   it("falls back to family matching", () => {
-    expect(findVscodeLmModel(models, "gpt-4o")?.id).toBe("copilot/gpt-4o");
+    expect(findVscodeLmModel(models, "krill-code-1")?.id).toBe("copilot/krill-code-1");
   });
   it("returns the first model without a slug and undefined when empty", () => {
-    expect(findVscodeLmModel(models)?.id).toBe("copilot/gpt-4o");
-    expect(findVscodeLmModel([], "copilot/gpt-4o")).toBeUndefined();
+    expect(findVscodeLmModel(models)?.id).toBe("copilot/krill-code-1");
+    expect(findVscodeLmModel([], "copilot/krill-code-1")).toBeUndefined();
     expect(findVscodeLmModel(models, "nope/nothing")).toBeUndefined();
   });
 });

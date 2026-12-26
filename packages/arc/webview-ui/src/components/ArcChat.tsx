@@ -1,18 +1,19 @@
 import { lazy, Suspense, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode, MouseEvent as ReactMouseEvent } from "react";
-import { Settings, Plus, Trash2, Pencil, FoldVertical, PanelLeftClose, PanelLeft, ShieldCheck, ShieldOff, ShieldHalf, Search, ArrowLeft, Undo2, X, ListChecks, ChevronDown, Paperclip } from "./icons";
+import { Settings, Plus, Trash2, Pencil, FoldVertical, PanelLeftClose, PanelLeft, ShieldCheck, ShieldOff, ShieldHalf, Search, ArrowLeft, Undo2, X, Check, ListChecks, ChevronDown, ChevronRight, Terminal, Paperclip, Copy, ClipboardList, Diff, GitFork, Info } from "./icons";
 import { TodoList, type TodoItemUI } from "./TodoList";
-import { FadeSlideIn } from "./anim";
+import { Expand, FadeSlideIn } from "./anim";
 import ArcProcessUI, { type ProcessStep } from "./AgentProcess";
 import Composer from "./Composer";
 import { AUTO_MODEL_ID } from "./ModelPicker";
 import type { Effort } from "./EffortPicker";
+import { isEffort } from "./EffortPicker";
 import type { ModelDescriptor, TurnUsage, ChatMessage, ProviderSummary, ProviderKind } from "@arc/host/protocol";
 import { renderMarkdown } from "../util/markdown";
 import type { RpcClient } from "../rpc";
 import { useArcLogo, swapOnError } from "../hooks/useArcLogo";
 const ConversationSearch = lazy(() => import("./ConversationSearch"));
-const AUTO_APPROVE_LABELS: Record<"off" | "safe" | "allowlist" | "all", string> = { off: "Always ask", safe: "Safelist", allowlist: "Allowlist", all: "Hail mary (everything)" };
+const AUTO_APPROVE_LABELS: Record<"off" | "safe" | "allowlist" | "all", string> = { off: "Always ask", safe: "Safelist", allowlist: "Allowlist", all: "Allow everything" };
 const SettingsModal = lazy(() => import("./SettingsView"));
 const AUTO_CONFIRM_CONFIDENCE = 0.45;
 type ChatMeta = { id: string; title: string; updatedAt: number; cost: number; isActive: boolean };
@@ -57,8 +58,208 @@ function RippleSpinner() {
 }
 const DEFAULT_RENDER_WINDOW = 400;
 const RENDER_WINDOW_STEP = 500;
+function formatTurnDuration(ms: number): string {
+  const totalSecs = Math.max(1, Math.round(ms / 1000));
+  if (totalSecs < 60) return `${totalSecs}s`;
+  if (totalSecs < 3600) {
+    const m = Math.floor(totalSecs / 60);
+    const s = totalSecs % 60;
+    return s === 0 ? `${m}m` : `${m}m, ${s}s`;
+  }
+  const h = Math.floor(totalSecs / 3600);
+  const rem = totalSecs % 3600;
+  const m = Math.floor(rem / 60);
+  const s = rem % 60;
+  const parts = [`${h}h`];
+  if (m > 0) parts.push(`${m}m`);
+  if (s > 0) parts.push(`${s}s`);
+  return parts.join(", ");
+}
+function countTurnTools(steps: ProcessStep[]): number {
+  let n = 0;
+  const visit = (s: ProcessStep): void => {
+    if (s.type === "tool") n += 1;
+    for (const c of s.children ?? []) visit(c);
+  };
+  for (const s of steps) visit(s);
+  return n;
+}
+function TurnSummary({ title, children }: { title: string; children: ReactNode }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <div className="arc-proc-group arc-turn-summary">
+      <button className={`arc-proc-group-toggle${open ? " is-open" : ""}`} onClick={() => setOpen((o) => !o)} aria-expanded={open}>
+        <span className="arc-proc-group-icon-wrap">
+          <ChevronRight size={14} className="arc-proc-group-icon-chevron" style={{ transform: open ? "rotate(90deg)" : "rotate(0deg)" }} />
+          <Terminal size={13} className="arc-proc-group-icon" />
+        </span>
+        <span className="arc-proc-group-title">{title}</span>
+      </button>
+      <Expand open={open}>
+        <div className="arc-proc-children">
+          <span className="arc-proc-treeline" />
+          {children}
+        </div>
+      </Expand>
+    </div>
+  );
+}
+type TurnStat = {
+  startTs: number;
+  firstTokenTs?: number;
+  endTs?: number;
+  prompt: number;
+  completion: number;
+  thinking: number;
+  cost: number;
+  costIn?: number;
+  costOut?: number;
+};
+const emptyTurnStat = (startTs: number): TurnStat => ({ startTs, prompt: 0, completion: 0, thinking: 0, cost: 0 });
+function addTurnUsage(prev: TurnStat, u: TurnUsage): TurnStat {
+  return {
+    ...prev,
+    prompt: prev.prompt + (u.prompt ?? 0),
+    completion: prev.completion + (u.completion ?? 0),
+    thinking: prev.thinking + (u.thinking ?? 0),
+    cost: prev.cost + (u.cost ?? 0),
+    costIn: (prev.costIn ?? 0) + (u.costIn ?? 0),
+    costOut: (prev.costOut ?? 0) + (u.costOut ?? 0),
+  };
+}
+function flattenToolSteps(steps: ProcessStep[]): ProcessStep[] {
+  const out: ProcessStep[] = [];
+  const visit = (s: ProcessStep): void => {
+    out.push(s);
+    for (const c of s.children ?? []) visit(c);
+  };
+  for (const s of steps) visit(s);
+  return out;
+}
+function buildTurnTraceText(userContent: string, assistantContents: string[], steps: ProcessStep[]): string {
+  const lines: string[] = [];
+  if (userContent.trim()) {
+    lines.push("User:", userContent.trim(), "");
+  }
+  const flat = flattenToolSteps(steps);
+  const toolSteps = flat.filter((s) => s.type === "tool");
+  for (const s of toolSteps) {
+    const label = s.title || s.toolName || "tool";
+    lines.push(`Tool: ${label}${s.toolName ? ` (${s.toolName})` : ""}`);
+    if (s.command) lines.push(`Command: ${s.command}`);
+    if (s.content) lines.push(`Input: ${s.content.slice(0, 2000)}`);
+    if (s.output) lines.push(`Result: ${s.output.slice(0, 8000)}`);
+    lines.push("");
+  }
+  const nonFinal = assistantContents.slice(0, -1).filter((c) => c.trim());
+  for (const c of nonFinal) {
+    lines.push("Assistant:", c.trim(), "");
+  }
+  const final = assistantContents.length ? assistantContents[assistantContents.length - 1] : "";
+  if (final.trim()) {
+    lines.push("Final response:", final.trim());
+  }
+  return lines.join("\n").trim();
+}
+function TurnActions({ messageId, finalContent, traceText, diffs, turnStartTs, turnEndTs, hasFileActivity, stat, client }: {
+  messageId: string;
+  finalContent: string;
+  traceText: string;
+  diffs: { path: string; hunks: import("./AgentProcess").DiffHunk[]; afterHunks?: import("./AgentProcess").DiffHunk[] }[];
+  turnStartTs: number;
+  turnEndTs: number;
+  hasFileActivity: boolean;
+  stat?: TurnStat;
+  client: RpcClient;
+}) {
+  const [tipOpen, setTipOpen] = useState(false);
+  const [flash, setFlash] = useState<string | null>(null);
+  const flashTimer = useRef<number | null>(null);
+  useEffect(() => () => { if (flashTimer.current != null) window.clearTimeout(flashTimer.current); }, []);
+  const flagFlash = (kind: string, ms = 1200) => {
+    setFlash(kind);
+    if (flashTimer.current != null) window.clearTimeout(flashTimer.current);
+    flashTimer.current = window.setTimeout(() => setFlash(null), ms);
+  };
+  const copyText = (kind: string, text: string) => {
+    const done = () => flagFlash(kind, 1400);
+    try {
+      const p = navigator.clipboard?.writeText(text);
+      if (p && typeof p.then === "function") p.then(done, () => flagFlash(`${kind}-failed`));
+      else done();
+    } catch {
+      flagFlash(`${kind}-failed`);
+    }
+  };
+  const fmtTokLocal = (n: number | undefined) => {
+    const v = n ?? 0;
+    if (v >= 1_000_000) return `${(v / 1_000_000).toFixed(1)}M`;
+    if (v >= 1_000) return `${(v / 1_000).toFixed(1)}k`;
+    return String(Math.round(v));
+  };
+  const fmtMoneyLocal = (n: number | undefined) => {
+    const v = n ?? 0;
+    return `$${v.toFixed(v > 0 && v < 0.01 ? 4 : 2)}`;
+  };
+  const hasUsage = !!stat && (stat.prompt > 0 || stat.completion > 0 || stat.cost > 0);
+  const tps = (() => {
+    if (!stat || !hasUsage || !stat.firstTokenTs || !stat.endTs || stat.completion <= 0) return null;
+    const secs = (stat.endTs - stat.firstTokenTs) / 1000;
+    if (!(secs > 0)) return null;
+    return stat.completion / secs;
+  })();
+  const ttft = stat?.firstTokenTs != null && stat ? Math.max(0, stat.firstTokenTs - stat.startTs) : null;
+  const fmtTtft = (ms: number | null) => {
+    if (ms == null) return "—";
+    const s = ms / 1000;
+    if (s < 60) return `${s.toFixed(s < 10 ? 1 : 0)}s`;
+    if (s < 3600) {
+      const m = Math.floor(s / 60);
+      const r = Math.round(s % 60);
+      return r === 0 ? `${m}m` : `${m}m, ${r}s`;
+    }
+    const h = Math.floor(s / 3600);
+    const m = Math.floor((s % 3600) / 60);
+    return m === 0 ? `${h}h` : `${h}h, ${m}m`;
+  };
+  return (
+    <div className="arc-turn-actions" role="toolbar" aria-label="Turn actions">
+      <button className={`arc-iconbtn arc-turn-action${flash === "response" ? " is-done" : ""}`} style={{ width: 22, height: 22 }} title={flash === "response" ? "Copied" : "Copy response"} onClick={() => copyText("response", finalContent)}>
+        {flash === "response" ? <Check size={14} strokeWidth={2.25} /> : <Copy size={14} />}
+      </button>
+      <button className={`arc-iconbtn arc-turn-action${flash === "trace" ? " is-done" : ""}`} style={{ width: 22, height: 22 }} title={flash === "trace" ? "Copied" : "Copy turn trace"} onClick={() => copyText("trace", traceText)}>
+        {flash === "trace" ? <Check size={14} strokeWidth={2.25} /> : <ClipboardList size={14} strokeWidth={1.75} />}
+      </button>
+      <button className={`arc-iconbtn arc-turn-action${flash === "diff" ? " is-done" : ""}`} style={{ width: 22, height: 22 }} title={diffs.length || hasFileActivity ? "Open diff" : "No diffs in this turn"} disabled={!diffs.length && !hasFileActivity} onClick={() => {
+        flagFlash("diff", 800);
+        client.send({ type: "ui/openTurnDiff", startTs: turnStartTs, endTs: turnEndTs });
+      }}>
+        <Diff size={14} strokeWidth={1.75} />
+      </button>
+      <button className={`arc-iconbtn arc-turn-action${flash === "fork" ? " is-done" : ""}`} style={{ width: 22, height: 22 }} title="Fork session" onClick={() => { flagFlash("fork", 800); client.send({ type: "chat/fork", messageId }); }}>
+        <GitFork size={14} strokeWidth={1.75} />
+      </button>
+      <span className="arc-turn-actions-sep" aria-hidden="true" />
+      <span className="arc-turn-info-group" onMouseEnter={() => setTipOpen(true)} onMouseLeave={() => setTipOpen(false)}>
+        <span className="arc-turn-info-icon" role="img" aria-label="Turn stats">
+          <Info size={13} />
+        </span>
+        {tipOpen && (
+          <div className="arc-ctx-tooltip arc-turn-tooltip" role="status">
+            <div className="arc-ctx-tip-row"><span>TPS</span><span>{tps != null ? `${tps.toFixed(1)} tok/s` : "—"}</span></div>
+            <div className="arc-ctx-tip-row"><span>TTFT</span><span>{fmtTtft(ttft)}</span></div>
+            <div className="arc-ctx-tip-row"><span>Cost</span><span>{hasUsage ? fmtMoneyLocal(stat?.cost) : "—"}</span></div>
+            <div className="arc-ctx-tip-row"><span>Tokens</span><span>{hasUsage ? `${fmtTokLocal(stat?.prompt)} in / ${fmtTokLocal(stat?.completion)} out` : "—"}</span></div>
+          </div>
+        )}
+      </span>
+    </div>
+  );
+}
 export default function ArcChat({ client, monoLogo, prideLogo, monoLogoText, prideActive, toolTreeMode, variant, version, providerCatalog, toolCatalog }: Props) {
-  const logoUri = useArcLogo(monoLogo, prideLogo, prideActive);
+  const [prideModeLive, setPrideModeLive] = useState<"always" | "june" | "never" | null>(null);
+  const effectivePride = prideModeLive === "always" ? true : prideModeLive === "never" ? false : prideModeLive === "june" ? new Date().getUTCMonth() === 5 : prideActive;
+  const logoUri = useArcLogo(monoLogo, prideLogo, effectivePride);
   const [chats, setChats] = useState<ChatMeta[]>([]);
   const [activeId, setActiveId] = useState<string>("");
   const [steps, setSteps] = useState<ProcessStep[]>([]);
@@ -97,6 +298,13 @@ export default function ArcChat({ client, monoLogo, prideLogo, monoLogoText, pri
   const [, setUsage] = useState<TurnUsage | null>(null);
   const [ctxStats, setCtxStats] = useState<{ usedPct: number; tokens: number; window: number; cost: number; inputTokens?: number; cacheRead?: number; cacheWrite?: number; cacheReadCost?: number; completionTokens?: number; costIn?: number; costOut?: number } | null>(null);
   const [groupSummaryMode, setGroupSummaryMode] = useState<"count" | "tools" | "ai">("count");
+  const [turnSummaryEnabled, setTurnSummaryEnabled] = useState(false);
+  const [turnStats, setTurnStats] = useState<Record<string, TurnStat>>({});
+  const activeTurnUserIdRef = useRef<string | null>(null);
+  const turnStartedUidsRef = useRef<Set<string>>(new Set());
+  const [logoVisible, setLogoVisible] = useState(true);
+  const [toolTreeLive, setToolTreeLive] = useState<"auto" | "collapsed">(toolTreeMode);
+  useEffect(() => { setToolTreeLive(toolTreeMode); }, [toolTreeMode]);
   const pendingToolSummaries = useRef(new Map<string, (text: string) => void>());
   const pendingLocal = useRef<string[]>([]);
   const [models, setModels] = useState<ModelDescriptor[]>([]);
@@ -190,7 +398,7 @@ export default function ArcChat({ client, monoLogo, prideLogo, monoLogoText, pri
       setPolishLevel(promptPolish === "basic" || promptPolish === "polish" ? promptPolish : "off");
       autoRouteRef.current = autoRoute === true;
     });
-    const off = client.on((e: any) => {
+    const off = client.onType(["session/init", "mode/list", "chat/list", "chat/current", "session/assistantText", "session/message", "session/steps", "session/stepUpdate", "session/replaceState", "session/turnStart", "session/turnEnd", "session/clarification", "suggestions/list", "session/guidance", "session/handoff", "session/attachment", "session/usage", "context/stats", "session/turnStats", "chat/toolsSummary", "model/list", "provider/list", "provider/serverState", "ui/showSettings", "ui/showUpdate", "ui/showSearch", "autoApproveState", "approval/request", "chat/polishResult", "chat/polishFailed", "chat/routeResult", "chat/routeFailed", "config/changed", "error"], (e) => {
       switch (e.type) {
         case "session/init":
           pendingLocal.current = [];
@@ -203,7 +411,7 @@ export default function ArcChat({ client, monoLogo, prideLogo, monoLogoText, pri
               setCurrentMode(e.currentMode);
             }
           }
-          if (e.reasoningEffort) setReasoningEffort(e.reasoningEffort);
+          if (e.reasoningEffort && isEffort(e.reasoningEffort)) setReasoningEffort(e.reasoningEffort);
           break;
         case "mode/list":
           if (Array.isArray(e.modes) && e.modes.length) {
@@ -216,6 +424,9 @@ export default function ArcChat({ client, monoLogo, prideLogo, monoLogoText, pri
           cancelStreamFlush();
           pendingLocal.current = [];
           sessionIdRef.current = e.chatId;
+          activeTurnUserIdRef.current = null;
+          turnStartedUidsRef.current.clear();
+          setTurnStats({});
           setActiveId(e.chatId);
           setShowOnboarding(true);
           setHasEverSent(false);
@@ -240,6 +451,16 @@ export default function ArcChat({ client, monoLogo, prideLogo, monoLogoText, pri
           break;
         case "session/assistantText":
           if (e.sessionId && sessionIdRef.current && e.sessionId !== sessionIdRef.current) break;
+          {
+            const uid = activeTurnUserIdRef.current;
+            if (uid && turnStartedUidsRef.current.has(uid)) {
+              setTurnStats((prev) => {
+                const cur = prev[uid] ?? emptyTurnStat(Date.now());
+                if (cur.firstTokenTs != null) return prev;
+                return { ...prev, [uid]: { ...cur, firstTokenTs: Date.now() } };
+              });
+            }
+          }
           pendingTextRef.current = { id: e.id, text: e.text };
           if (rafRef.current == null) {
             rafRef.current = requestAnimationFrame(() => {
@@ -251,6 +472,13 @@ export default function ArcChat({ client, monoLogo, prideLogo, monoLogoText, pri
           break;
         case "session/message":
           if (e.sessionId && sessionIdRef.current && e.sessionId !== sessionIdRef.current) break;
+          if (e.message.role === "user") {
+            activeTurnUserIdRef.current = e.message.id;
+            setTurnStats((prev) => {
+              if (prev[e.message.id]) return prev;
+              return { ...prev, [e.message.id]: emptyTurnStat(e.message.ts ?? Date.now()) };
+            });
+          }
           if (e.message.role === "assistant") {
             cancelStreamFlush();
             setStreaming((s) => (s && (s.id === e.message.id || s.id === "pending") ? null : s));
@@ -279,9 +507,19 @@ export default function ArcChat({ client, monoLogo, prideLogo, monoLogoText, pri
             return [...prev, e.message];
           });
           break;
-        case "session/steps":
+        case "session/steps": {
           setSteps(e.steps);
+          const uid = activeTurnUserIdRef.current;
+          if (uid && turnStartedUidsRef.current.has(uid)) {
+            setTurnStats((prev) => {
+              const cur = prev[uid];
+              if (!cur || cur.firstTokenTs != null) return prev;
+              if (!e.steps.some((s) => (s.ts ?? 0) >= cur.startTs)) return prev;
+              return { ...prev, [uid]: { ...cur, firstTokenTs: Date.now() } };
+            });
+          }
           break;
+        }
         case "session/stepUpdate":
           setSteps((prev) => {
             const idx = prev.findIndex((s) => s.id === e.step.id);
@@ -294,12 +532,21 @@ export default function ArcChat({ client, monoLogo, prideLogo, monoLogoText, pri
         case "session/replaceState":
           setMessages(e.messages);
           setSteps(e.steps);
+          if (e.turnStats) setTurnStats({ ...e.turnStats });
+          else setTurnStats({});
+          {
+            let lastUser: string | null = null;
+            for (const m of (e.messages ?? []) as ChatMessage[]) {
+              if ((m as ChatMessage).role === "user") lastUser = (m as ChatMessage).id;
+            }
+            activeTurnUserIdRef.current = lastUser;
+          }
           setResolvedDiffs((cur) => {
             if (!Object.keys(cur).length) return cur;
             const alive = new Set<string>();
-            const collect = (s: any): void => {
-              if (s && typeof s.id === "string") alive.add(s.id);
-              (s?.children ?? []).forEach(collect);
+            const collect = (s: ProcessStep): void => {
+              if (typeof s.id === "string") alive.add(s.id);
+              (s.children ?? []).forEach(collect);
             };
             (e.steps ?? []).forEach(collect);
             let changed = false;
@@ -317,6 +564,19 @@ export default function ArcChat({ client, monoLogo, prideLogo, monoLogoText, pri
           stopSeqRef.current++;
           if (e.sessionId && sessionIdRef.current !== e.sessionId) sessionIdRef.current = e.sessionId;
           stopRequestedRef.current = false;
+          {
+            const uid = activeTurnUserIdRef.current;
+            if (uid) {
+              turnStartedUidsRef.current.add(uid);
+              setTurnStats((prev) => {
+                const cur = prev[uid];
+                if (!cur || cur.endTs == null) return prev;
+                const next = { ...cur };
+                delete next.endTs;
+                return { ...prev, [uid]: next };
+              });
+            }
+          }
           setStreaming({ id: "pending", text: "" }); setShowOnboarding(false); setLastTurnError(null); setTurnStopped(false); setErrorExpanded(false); break;
         case "session/turnEnd": {
           stopSeqRef.current++;
@@ -324,6 +584,17 @@ export default function ArcChat({ client, monoLogo, prideLogo, monoLogoText, pri
           if (attentionRef.current.completion) playAttention("done");
           cancelStreamFlush();
           setStreaming(null);
+          {
+            const uid = activeTurnUserIdRef.current;
+            if (uid) {
+              const now = Date.now();
+              setTurnStats((prev) => {
+                const cur = prev[uid] ?? emptyTurnStat(now);
+                if (cur.endTs != null) return prev;
+                return { ...prev, [uid]: { ...cur, endTs: now } };
+              });
+            }
+          }
           const wasStopRequested = stopRequestedRef.current;
           stopRequestedRef.current = false;
           const turnErr = (e as { ok?: boolean; error?: string }).error;
@@ -345,8 +616,19 @@ export default function ArcChat({ client, monoLogo, prideLogo, monoLogoText, pri
           setTimeout(() => setHandoff(null), 2400);
           break;
         case "session/attachment": setPendingAttachment(e.preview); break;
-        case "session/usage": setUsage(e.usage); break;
+        case "session/usage": setUsage(e.usage);
+          {
+            const uid = activeTurnUserIdRef.current;
+            if (uid && e.usage) {
+              const u = e.usage as TurnUsage;
+              setTurnStats((prev) => ({ ...prev, [uid]: addTurnUsage(prev[uid] ?? emptyTurnStat(Date.now()), u) }));
+            }
+          }
+          break;
         case "context/stats": setCtxStats(e); break;
+        case "session/turnStats":
+          if (e.userMsgId && e.stats) setTurnStats((prev) => ({ ...prev, [e.userMsgId]: e.stats }));
+          break;
         case "chat/toolsSummary":
           pendingToolSummaries.current.get(e.id)?.(e.text ?? "");
           pendingToolSummaries.current.delete(e.id);
@@ -402,6 +684,10 @@ export default function ArcChat({ client, monoLogo, prideLogo, monoLogoText, pri
           if (e.key === "arc.diffView.autoOpen") setAutoOpenDiff(e.value !== false);
           if (e.key === "arc.router.autoRoute") autoRouteRef.current = e.value === true;
           if (e.key === "arc.appearance.toolGroupSummary") setGroupSummaryMode(e.value === "tools" ? "tools" : e.value === "ai" ? "ai" : "count");
+          if (e.key === "arc.appearance.turnSummary") setTurnSummaryEnabled(e.value === true);
+          if (e.key === "arc.appearance.logo") setLogoVisible(e.value !== false);
+          if (e.key === "arc.appearance.prideLogo") setPrideModeLive(e.value === "always" || e.value === "never" ? e.value : "june");
+          if (e.key === "arc.appearance.toolTree") setToolTreeLive(e.value === "collapsed" ? "collapsed" : "auto");
           if (typeof e.key === "string" && e.key.startsWith("arc.attention.")) {
             const k = e.key.slice("arc.attention.".length);
             const a = attentionRef.current;
@@ -568,6 +854,13 @@ export default function ArcChat({ client, monoLogo, prideLogo, monoLogoText, pri
   };
   const onTranscriptClick = (e: ReactMouseEvent) => {
     const target = e.target as HTMLElement;
+    const anchor = target.closest?.("a[href]") as HTMLAnchorElement | null;
+    if (anchor) {
+      e.preventDefault();
+      const url = anchor.getAttribute("href");
+      if (url && /^https?:\/\//i.test(url)) client.send({ type: "ui/openExternal", url });
+      return;
+    }
     const copyBtn = target.closest?.(".arc-md-copy") as HTMLElement | null;
     if (copyBtn) {
       const block = copyBtn.closest?.(".arc-md-codeblock") as HTMLElement | null;
@@ -587,6 +880,18 @@ export default function ArcChat({ client, monoLogo, prideLogo, monoLogoText, pri
     }
     const ref = target.closest?.(".arc-ref, .arc-ref-code") as HTMLElement | null;
     if (!ref) return;
+    const path = ref.getAttribute("data-path");
+    if (!path) return;
+    const line = Number(ref.getAttribute("data-line") || 0) || undefined;
+    const endLine = Number(ref.getAttribute("data-end-line") || 0) || undefined;
+    openFile(path, line, endLine);
+  };
+  const onTranscriptKeyDown = (e: React.KeyboardEvent) => {
+    if (e.key !== "Enter" && e.key !== " ") return;
+    const target = e.target as HTMLElement;
+    const ref = target.closest?.(".arc-ref, .arc-ref-code") as HTMLElement | null;
+    if (!ref) return;
+    e.preventDefault();
     const path = ref.getAttribute("data-path");
     if (!path) return;
     const line = Number(ref.getAttribute("data-line") || 0) || undefined;
@@ -638,10 +943,10 @@ export default function ArcChat({ client, monoLogo, prideLogo, monoLogoText, pri
   };
   const getApprovalPrefix = (desc: string): string | undefined => {
     const cmd = approval?.command ?? getApprovalCommand(desc);
-    if (!cmd) return undefined;
+    if (!cmd) return;
     const stripped = unwrapPrefix(cmd);
     const first = stripped.split(/\s+/)[0] || undefined;
-    if (!first) return undefined;
+    if (!first) return;
     const unquoted = first.replace(/^["']|["']$/g, "");
     return unquoted.split(/[\\/]/).pop() || undefined;
   };
@@ -650,7 +955,7 @@ export default function ArcChat({ client, monoLogo, prideLogo, monoLogoText, pri
     if (!el || typeof (el as HTMLElement).tagName !== "string") return false;
     const tag = (el as HTMLElement).tagName.toLowerCase();
     if (tag === "input" || tag === "textarea" || tag === "select") return true;
-    return (el as HTMLElement).isContentEditable === true;
+    return (el as HTMLElement).isContentEditable;
   };
   useEffect(() => {
     if (!approval) return;
@@ -680,17 +985,27 @@ export default function ArcChat({ client, monoLogo, prideLogo, monoLogoText, pri
     return () => window.removeEventListener("keydown", onKey, true);
   }, [clarification]);
   useEffect(() => {
+    if (!showUpdate) return;
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") setShowUpdate(null); };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [showUpdate]);
+  useEffect(() => {
     const onFocus = () => {
       if (document.querySelector(".arc-modal-overlay, [role='dialog']")) return;
+      const focusComposer = () => {
+        const el = document.querySelector<HTMLElement>(".arc-composer-editable[contenteditable='true']");
+        el?.focus();
+      };
       const active = document.activeElement;
       if (!active || active === document.body || active === document.getElementById("root")) {
-        (document.querySelector(".arc-composer textarea") as HTMLTextAreaElement)?.focus();
+        focusComposer();
         return;
       }
       const tag = active.tagName.toLowerCase();
       const isEditable = active.getAttribute("contenteditable") === "true";
       if (tag !== "input" && tag !== "textarea" && tag !== "select" && !isEditable) {
-        (document.querySelector(".arc-composer textarea") as HTMLTextAreaElement)?.focus();
+        focusComposer();
       }
     };
     window.addEventListener("focus", onFocus);
@@ -822,25 +1137,24 @@ export default function ArcChat({ client, monoLogo, prideLogo, monoLogoText, pri
   }, [steps, resolvedDiffs]);
   const timelineNodes = useMemo<ReactNode[]>(() => {
     const out: ReactNode[] = [];
-    let run: ProcessStep[] = [];
-    const flush = () => {
-      if (run.length) {
-        out.push(
+    const flushInto = (target: ReactNode[], runRef: { steps: ProcessStep[] }, keyPrefix: string) => {
+      if (runRef.steps.length) {
+        target.push(
           <ArcProcessUI
-            key={`steps-${run[0].id}`}
-            steps={run}
+            key={`${keyPrefix}-steps-${runRef.steps[0].id}`}
+            steps={runRef.steps.slice()}
             onOpenFile={openFile}
             onOpenFullscreenDiff={(payload) => {
               if (!payload.filePath) return;
               client.send({ type: "ui/openFileDiff", path: payload.filePath, hunks: payload.hunks });
             }}
-            toolTreeMode={toolTreeMode}
+            toolTreeMode={toolTreeLive}
             groupSummaryMode={groupSummaryMode}
             requestAISummary={requestAISummary}
             saveGroupTitle={saveGroupTitle}
           />,
         );
-        run = [];
+        runRef.steps = [];
       }
     };
     const visible = timeline.length > renderWindow ? timeline.slice(timeline.length - renderWindow) : timeline;
@@ -856,47 +1170,199 @@ export default function ArcChat({ client, monoLogo, prideLogo, monoLogoText, pri
         </button>,
       );
     }
-    for (const item of visible) {
+    const renderStandaloneInto = (target: ReactNode[], item: TimelineItem, keyPrefix: string, runRef: { steps: ProcessStep[] }) => {
       if (item.kind === "step") {
-        run.push(item.step);
-        continue;
+        runRef.steps.push(item.step);
+        return;
       }
       if (item.kind === "stream") {
-        flush();
+        flushInto(target, runRef, keyPrefix);
         const full = streaming?.text ?? "";
-        const shown = full.length > 12000 ? `${full.slice(0, 4000)}\n\n… (${full.length - 8000} chars elided while streaming) …\n\n${full.slice(-4000)}` : full;
-        out.push(
-          <div key="stream" className="arc-streaming" aria-live="polite">
+        const shown = full.length > 12000 ? `${full.slice(0, 4000)}\n\n... (${full.length - 8000} chars elided while streaming) ...\n\n${full.slice(-4000)}` : full;
+        target.push(
+          <div key={`${keyPrefix}-stream`} className="arc-streaming" aria-live="polite">
             <span className="arc-streaming-text arc-md" dangerouslySetInnerHTML={{ __html: renderMarkdown(shown) }} />
           </div>,
         );
-        continue;
+        return;
       }
       if (item.kind === "compaction") {
-        flush();
-        out.push(
+        flushInto(target, runRef, keyPrefix);
+        target.push(
           <ArcProcessUI
-            key={`compaction-${item.msg.id}`}
+            key={`${keyPrefix}-compaction-${item.msg.id}`}
             steps={[compactionStepFor(item.msg)]}
             onOpenFile={openFile}
             onOpenFullscreenDiff={(payload) => {
               if (!payload.filePath) return;
               client.send({ type: "ui/openFileDiff", path: payload.filePath, hunks: payload.hunks });
             }}
-            toolTreeMode={toolTreeMode}
+            toolTreeMode={toolTreeLive}
           />,
         );
-        continue;
+        return;
       }
       const m = item.msg;
-      if (m.role === "assistant" && m.toolCalls?.length && !m.content) continue;
-      if (m.role === "tool") continue;
-      flush();
-      out.push(<MessageBubble key={m.id} message={m} client={client} />);
+      if (m.role === "assistant" && m.toolCalls?.length && !m.content) return;
+      if (m.role === "tool") return;
+      flushInto(target, runRef, keyPrefix);
+      target.push(<MessageBubble key={`${keyPrefix}-${m.id}`} message={m} client={client} />);
+    };
+    type Turn = { userMsg?: ChatMessage; userTs: number; body: TimelineItem[]; startTs: number; endTs: number };
+    const turns: Turn[] = [];
+    let cur: Turn | null = null;
+    for (const item of visible) {
+      if (item.kind === "msg" && item.msg.role === "user") {
+        if (cur) turns.push(cur);
+        cur = { userMsg: item.msg, userTs: item.ts, body: [], startTs: item.ts, endTs: item.ts };
+        continue;
+      }
+      if (!cur) {
+        cur = { body: [], startTs: item.ts, endTs: item.ts, userTs: item.ts };
+      }
+      cur.body.push(item);
+      if (item.ts > cur.endTs) cur.endTs = item.ts;
+      if (item.ts < cur.startTs && !cur.userMsg) cur.startTs = item.ts;
     }
-    flush();
+    if (cur) turns.push(cur);
+    const findFinalIdx = (body: TimelineItem[]): number => {
+      for (let i = body.length - 1; i >= 0; i--) {
+        const it = body[i];
+        if (it.kind === "msg" && it.msg.role === "assistant" && (it.msg.content ?? "").trim() !== "") {
+          if (it.msg.toolCalls?.length && !it.msg.content) continue;
+          return i;
+        }
+      }
+      return -1;
+    };
+    const collectTurnContext = (turn: Turn) => {
+      const steps: ProcessStep[] = [];
+      const assistantContents: string[] = [];
+      for (const it of turn.body) {
+        if (it.kind === "step") steps.push(it.step);
+        else if (it.kind === "msg" && it.msg.role === "assistant" && (it.msg.content ?? "").trim() !== "") {
+          if (it.msg.toolCalls?.length && !it.msg.content) continue;
+          assistantContents.push(it.msg.content ?? "");
+        }
+      }
+      const diffsByFile = new Map<string, { path: string; first: import("./AgentProcess").DiffHunk[]; last: import("./AgentProcess").DiffHunk[] }>();
+      for (const s of flattenToolSteps(steps)) {
+        if (s.filePath && s.diffHunks?.length) {
+          const key = normDiffPath(s.filePath);
+          const e = diffsByFile.get(key);
+          if (e) e.last = s.diffHunks;
+          else diffsByFile.set(key, { path: s.filePath, first: s.diffHunks, last: s.diffHunks });
+        }
+      }
+      const diffs = [...diffsByFile.values()].map((e) => ({ path: e.path, hunks: e.first, afterHunks: e.last }));
+      const hasFileActivity = steps.some((s) => {
+        const t = s.toolName ?? "";
+        return t === "file.edit" || t === "file.write"
+          || t.startsWith("shell.") || t.startsWith("notebook.")
+          || t === "browser.runCode" || t === "browser.screenshot"
+          || t === "mcp.call" || t.startsWith("mcp.");
+      });
+      const traceText = buildTurnTraceText(turn.userMsg?.content ?? "", assistantContents, steps);
+      return { steps, assistantContents, diffs, hasFileActivity, traceText };
+    };
+    const pushFinalWithActions = (target: ReactNode[], turn: Turn, finalItem: TimelineItem, prefix: string, runRef: { steps: ProcessStep[] }, isComplete: boolean) => {
+      if (finalItem.kind !== "msg" || finalItem.msg.role !== "assistant") {
+        renderStandaloneInto(target, finalItem, `${prefix}-f`, runRef);
+        return;
+      }
+      flushInto(target, runRef, prefix);
+      const finalMsg = finalItem.msg;
+      if (!isComplete) {
+        target.push(<MessageBubble key={`${prefix}-${finalMsg.id}`} message={finalMsg} client={client} />);
+        return;
+      }
+      const { diffs, hasFileActivity, traceText } = collectTurnContext(turn);
+      const stat = turn.userMsg ? turnStats[turn.userMsg.id] : undefined;
+      target.push(
+        <div key={`${prefix}-finalwrap`} className="arc-assistant-wrap">
+          <MessageBubble key={`${prefix}-${finalMsg.id}`} message={finalMsg} client={client} />
+          <TurnActions messageId={finalMsg.id} finalContent={finalMsg.content ?? ""} traceText={traceText} diffs={diffs} turnStartTs={turn.startTs} turnEndTs={turn.endTs} hasFileActivity={hasFileActivity} stat={stat} client={client} />
+        </div>,
+      );
+    };
+    const renderTurnPlain = (target: ReactNode[], turn: Turn, prefix: string, isComplete: boolean) => {
+      const finalIdx = findFinalIdx(turn.body);
+      const runRef = { steps: [] as ProcessStep[] };
+      if (finalIdx < 0) {
+        for (const item of turn.body) renderStandaloneInto(target, item, prefix, runRef);
+        flushInto(target, runRef, prefix);
+        return;
+      }
+      turn.body.forEach((item, i) => {
+        if (i === finalIdx) pushFinalWithActions(target, turn, item, `${prefix}-f`, runRef, isComplete);
+        else renderStandaloneInto(target, item, `${prefix}-b${i}`, runRef);
+      });
+      flushInto(target, runRef, prefix);
+    };
+    const isTurnComplete = (turn: Turn, isLastTurn: boolean): boolean => {
+      if (!isLastTurn) return true;
+      if (!turn.userMsg) return streaming == null;
+      return !!turnStats[turn.userMsg.id]?.endTs;
+    };
+    turns.forEach((turn, ti) => {
+      const prefix = `t${ti}`;
+      const isLastTurn = ti === turns.length - 1;
+      const isComplete = isTurnComplete(turn, isLastTurn);
+      if (!turn.userMsg) {
+        renderTurnPlain(out, turn, `${prefix}-pre`, isComplete);
+        return;
+      }
+      out.push(<MessageBubble key={`${prefix}-${turn.userMsg.id}`} message={turn.userMsg} client={client} />);
+      if (!turn.body.length) return;
+      if (!turnSummaryEnabled) {
+        renderTurnPlain(out, turn, prefix, isComplete);
+        return;
+      }
+      const hasCompaction = turn.body.some((i) => i.kind === "compaction");
+      if (hasCompaction) {
+        renderTurnPlain(out, turn, prefix, isComplete);
+        return;
+      }
+      const finalIdx = findFinalIdx(turn.body);
+      if (finalIdx < 0) {
+        renderTurnPlain(out, turn, prefix, isComplete);
+        return;
+      }
+      const hiddenItems = turn.body.slice(0, finalIdx);
+      const finalItem = turn.body[finalIdx];
+      const trailingItems = turn.body.slice(finalIdx + 1);
+      const hiddenSteps: ProcessStep[] = [];
+      for (const h of hiddenItems) if (h.kind === "step") hiddenSteps.push(h.step);
+      const toolCount = countTurnTools(hiddenSteps);
+      if (toolCount === 0) {
+        renderTurnPlain(out, turn, prefix, isComplete);
+        return;
+      }
+      const hasPending = hiddenItems.some((h) => h.kind === "step" && h.step.pending) || trailingItems.some((h) => h.kind === "step" && (h.step as ProcessStep).pending);
+      const hasStream = hiddenItems.some((h) => h.kind === "stream") || trailingItems.some((h) => h.kind === "stream");
+      if (isLastTurn && (streaming != null || hasPending || hasStream)) {
+        renderTurnPlain(out, turn, prefix, isComplete);
+        return;
+      }
+      const finalTs = finalItem.kind === "msg" ? (finalItem.msg.ts ?? turn.endTs) : turn.endTs;
+      const durationMs = Math.max(0, (finalTs ?? turn.endTs) - turn.startTs);
+      const title = `Worked for ${formatTurnDuration(durationMs)}, called ${toolCount} ${toolCount === 1 ? "tool" : "tools"}`;
+      const hiddenNodes: ReactNode[] = [];
+      const hiddenRunRef = { steps: [] as ProcessStep[] };
+      hiddenItems.forEach((h, hi) => renderStandaloneInto(hiddenNodes, h, `${prefix}-h${hi}`, hiddenRunRef));
+      flushInto(hiddenNodes, hiddenRunRef, `${prefix}-h`);
+      out.push(<TurnSummary key={`${prefix}-turn`} title={title}>{hiddenNodes}</TurnSummary>);
+      const finalRunRef = { steps: [] as ProcessStep[] };
+      pushFinalWithActions(out, turn, finalItem, `${prefix}-f`, finalRunRef, isComplete);
+      flushInto(out, finalRunRef, `${prefix}-f`);
+      if (trailingItems.length) {
+        const runRef = { steps: [] as ProcessStep[] };
+        for (const item of trailingItems) renderStandaloneInto(out, item, `${prefix}-post`, runRef);
+        flushInto(out, runRef, `${prefix}-post`);
+      }
+    });
     return out;
-  }, [timeline, toolTreeMode, variant, client, groupSummaryMode, requestAISummary, saveGroupTitle, renderWindow]);
+  }, [timeline, toolTreeLive, turnSummaryEnabled, turnStats, streaming, variant, client, groupSummaryMode, requestAISummary, saveGroupTitle, renderWindow]);
   useLayoutEffect(() => {
     const el = transcriptRef.current;
     if (!el || !loadMoreScrollRef.current) return;
@@ -943,6 +1409,10 @@ export default function ArcChat({ client, monoLogo, prideLogo, monoLogoText, pri
   useEffect(() => {
     void client.request<boolean>("arc.diffView.autoOpen").then((v) => setAutoOpenDiff(v !== false));
     void client.request<string>("arc.appearance.toolGroupSummary").then((v) => setGroupSummaryMode(v === "tools" ? "tools" : v === "ai" ? "ai" : "count"));
+    void client.request<boolean>("arc.appearance.turnSummary").then((v) => setTurnSummaryEnabled(v === true));
+    void client.request<boolean>("arc.appearance.logo").then((v) => setLogoVisible(v !== false));
+    void client.request<string>("arc.appearance.toolTree").then((v) => setToolTreeLive(v === "collapsed" ? "collapsed" : "auto"));
+    void client.request<string>("arc.appearance.prideLogo").then((v) => setPrideModeLive(v === "always" || v === "never" ? v : "june"));
   }, [client]);
   const latestStreamingDiff = useMemo(() => {
     for (let i = steps.length - 1; i >= 0; i--) {
@@ -974,7 +1444,7 @@ export default function ArcChat({ client, monoLogo, prideLogo, monoLogoText, pri
             </button>
             <span className="arc-sidebar-nav-label">Chats</span>
             <span className="arc-topbar-spacer" />
-            <button className="arc-iconbtn" title="Search conversations" onClick={() => client.send({ type: "ui/openFullscreen", show: "search" } as any)}>
+            <button className="arc-iconbtn" title="Search conversations" onClick={() => client.send({ type: "ui/openFullscreen", show: "search" })}>
               <Search size={14} />
             </button>
             <button className="arc-iconbtn" title="New chat" onClick={newChat}>
@@ -987,7 +1457,7 @@ export default function ArcChat({ client, monoLogo, prideLogo, monoLogoText, pri
               activeId={activeId}
               onSelect={(id) => { switchChat(id); setShowSidebarList(false); }}
               onNew={newChat}
-              onSearch={() => client.send({ type: "ui/openFullscreen", show: "search" } as any)}
+              onSearch={() => client.send({ type: "ui/openFullscreen", show: "search" })}
               onRename={(id) => setRenaming({ id, value: chats.find((x) => x.id === id)?.title ?? "" })}
               onDelete={deleteChat}
               renaming={renaming}
@@ -1048,7 +1518,7 @@ export default function ArcChat({ client, monoLogo, prideLogo, monoLogoText, pri
                     <button role="menuitem" className={autoApproveMode === "off" ? "is-current" : ""} onClick={() => { setAutoApprove("off"); setAutoApproveMenuOpen(false); }}>Always ask</button>
                     <button role="menuitem" className={autoApproveMode === "safe" ? "is-current" : ""} onClick={() => { setAutoApprove("safe"); setAutoApproveMenuOpen(false); }}>Safelist</button>
                     <button role="menuitem" className={autoApproveMode === "allowlist" ? "is-current" : ""} onClick={() => { setAutoApprove("allowlist"); setAutoApproveMenuOpen(false); }}>Allowlist</button>
-                    <button role="menuitem" className={autoApproveMode === "all" ? "is-current" : ""} onClick={() => { setAutoApprove("all"); setAutoApproveMenuOpen(false); }}>Hail mary (everything)</button>
+                    <button role="menuitem" className={autoApproveMode === "all" ? "is-current" : ""} onClick={() => { setAutoApprove("all"); setAutoApproveMenuOpen(false); }}>Allow everything</button>
                   </div>
                 </>
               )}
@@ -1072,7 +1542,7 @@ export default function ArcChat({ client, monoLogo, prideLogo, monoLogoText, pri
                 renaming={renaming}
                 setRenaming={setRenaming}
                 onCommitRename={(id, value) => { renameChat(id, value); setRenaming(null); }}
-                todos={latestTodos as any}
+                todos={latestTodos}
               />
             )}
             <main className="arc-main">
@@ -1081,14 +1551,14 @@ export default function ArcChat({ client, monoLogo, prideLogo, monoLogoText, pri
                   <span className="arc-handoff-sep-label">{handoff.to}</span>
                 </FadeSlideIn>
               )}
-              <div className="arc-transcript" ref={transcriptRef} onScroll={onTranscriptScroll} onClick={onTranscriptClick}>
+              <div className="arc-transcript" ref={transcriptRef} onScroll={onTranscriptScroll} onClick={onTranscriptClick} onKeyDown={onTranscriptKeyDown}>
                 {chatLoading && (
                   <div className="arc-streaming" aria-live="polite" role="status">
                     <span className="arc-working"><RippleSpinner /> Loading messages...</span>
                   </div>
                 )}
                 {showOnboarding && isEmpty && !chatLoading && (
-                  <Onboarding logoUri={logoUri} monoLogo={monoLogo} hasModels={models.length > 0} onOpenSettings={openSettings} />
+                  <Onboarding logoUri={logoUri} monoLogo={monoLogo} hasModels={models.length > 0} onOpenSettings={openSettings} showLogo={logoVisible} />
                 )}
                 {timelineNodes}
                 {lastTurnError && !streaming && (
@@ -1114,7 +1584,7 @@ export default function ArcChat({ client, monoLogo, prideLogo, monoLogoText, pri
                 {!lastTurnError && turnStopped && !streaming && (
                   <div className="arc-stopped-hint" role="status">
                     <span className="arc-stopped-hint-dot" />
-                    <span className="arc-stopped-hint-text">Stopped</span>
+                    <span className="arc-stopped-hint-text">You stopped this response.</span>
                     <button
                       className="arc-transcript-error-toggle"
                       onClick={continueTurn}
@@ -1215,19 +1685,17 @@ export default function ArcChat({ client, monoLogo, prideLogo, monoLogoText, pri
       )}
       {showUpdate && (
         <div className="arc-modal-overlay" onClick={() => setShowUpdate(null)}>
-          <div className="arc-modal" onClick={(e) => e.stopPropagation()}>
+          <div className="arc-modal arc-modal-sm" role="dialog" aria-modal="true" aria-label="Arc has been updated" onClick={(e) => e.stopPropagation()}>
             <header className="arc-modal-head">
               <h2>Arc has been updated</h2>
-              <button className="arc-iconbtn" onClick={() => setShowUpdate(null)} title="Close"><X size={16} /></button>
+              <button className="arc-iconbtn" onClick={() => setShowUpdate(null)} title="Close" aria-label="Close"><X size={16} /></button>
             </header>
             <main className="arc-modal-body">
-              <div className="arc-settings-inner">
-                <div className="arc-update">
-                  <p>Arc {showUpdate.version} is here. See what's new in this release.</p>
-                  <button className="arc-update-cta" onClick={() => client.send({ type: "ui/openExternal", url: showUpdate.url })}>
-                    Release notes
-                  </button>
-                </div>
+              <div className="arc-update">
+                <p>See what changed in version {showUpdate.version}.</p>
+                <button className="arc-update-cta" onClick={() => client.send({ type: "ui/openExternal", url: showUpdate.url })}>
+                  View release notes
+                </button>
               </div>
             </main>
           </div>
@@ -1303,7 +1771,7 @@ const MessageBubble = memo(function MessageBubble({ message, client }: { message
       </div>
     );
   }
-  const userImages = (message as any).images as { image_url: { url: string } }[] | undefined;
+  const userImages = (message as ChatMessage & { images?: { image_url: { url: string } }[] }).images;
   const userAttachments = (message as { attachments?: { uri: string; preview?: string }[] }).attachments;
   const attachPills = isUser && userAttachments?.length ? (
     <div className="arc-bubble-attachments">
@@ -1379,12 +1847,12 @@ const MessageBubble = memo(function MessageBubble({ message, client }: { message
     </>
   );
 });
-function Onboarding({ logoUri, monoLogo, hasModels, onOpenSettings }: { logoUri: string; monoLogo: string; hasModels: boolean; onOpenSettings: () => void }) {
+function Onboarding({ logoUri, monoLogo, hasModels, onOpenSettings, showLogo }: { logoUri: string; monoLogo: string; hasModels: boolean; onOpenSettings: () => void; showLogo?: boolean }) {
   return (
     <div className="arc-onboarding">
-      <img className="arc-onboarding-mark" src={logoUri} alt="Arc" onError={swapOnError(monoLogo)} />
+      {showLogo !== false && <img className="arc-onboarding-mark" src={logoUri} alt="Arc" onError={swapOnError(monoLogo)} />}
       {!hasModels && (
-        <p className="arc-onboarding-hint">No configured model. <button className="arc-link" onClick={onOpenSettings}>Open settings →</button></p>
+        <p className="arc-onboarding-hint">No configured model. <button className="arc-link" onClick={onOpenSettings}>Open settings</button></p>
       )}
     </div>
   );
@@ -1402,9 +1870,10 @@ function ChatList({
   renaming: { id: string; value: string } | null;
   setRenaming: (r: { id: string; value: string } | null) => void;
   onCommitRename: (id: string, value: string) => void;
-  todos?: { id: string; text: string; state: "pending" | "in_progress" | "done" | "skipped" }[] | null;
+  todos?: { id: string; text: string; state: "pending" | "in_progress" | "done" | "skipped" | "blocked" | "failed" }[] | null;
   hideHeader?: boolean;
 }) {
+  const [confirmId, setConfirmId] = useState<string | null>(null);
   return (
     <aside className="arc-chatlist">
       {!hideHeader && (
@@ -1421,7 +1890,18 @@ function ChatList({
       <ul className="arc-chatlist-list">
         {chats.length === 0 && <li className="arc-chatlist-empty">No chats yet.</li>}
         {chats.map((c) => (
-          <li key={c.id} className={`arc-chatlist-item ${c.id === activeId ? "is-active" : ""}`} onClick={() => onSelect(c.id)}>
+          <li
+            key={c.id}
+            className={`arc-chatlist-item ${c.id === activeId ? "is-active" : ""}`}
+            role="button"
+            tabIndex={0}
+            onClick={() => onSelect(c.id)}
+            onKeyDown={(e) => {
+              if (e.target !== e.currentTarget) return;
+              if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onSelect(c.id); }
+            }}
+            onMouseLeave={() => { if (confirmId === c.id) setConfirmId(null); }}
+          >
             {renaming?.id === c.id ? (
               <input
                 className="arc-chatlist-rename"
@@ -1440,8 +1920,17 @@ function ChatList({
             )}
             <span className="arc-chatlist-cost">${c.cost.toFixed(3)}</span>
             <span className="arc-chatlist-actions">
-              <button className="arc-chatlist-action" title="Rename" onClick={(e) => { e.stopPropagation(); onRename(c.id); }}><Pencil size={12} /></button>
-              <button className="arc-chatlist-action" title="Delete" onClick={(e) => { e.stopPropagation(); onDelete(c.id); }}><Trash2 size={12} /></button>
+              <button className="arc-chatlist-action" title="Rename" aria-label={`Rename ${c.title}`} onClick={(e) => { e.stopPropagation(); onRename(c.id); }}><Pencil size={12} /></button>
+              <button
+                className={`arc-chatlist-action${confirmId === c.id ? " is-confirm" : ""}`}
+                title={confirmId === c.id ? "Click again to delete" : "Delete"}
+                aria-label={confirmId === c.id ? `Confirm delete ${c.title}` : `Delete ${c.title}`}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  if (confirmId === c.id) { setConfirmId(null); onDelete(c.id); }
+                  else setConfirmId(c.id);
+                }}
+              ><Trash2 size={12} /></button>
             </span>
           </li>
         ))}

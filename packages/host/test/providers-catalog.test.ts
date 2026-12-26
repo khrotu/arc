@@ -27,7 +27,7 @@ describe("providers catalog", () => {
     const dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), "arc-prov-"));
     const cachePath = path.join(dir, "providers.json");
     const providers = [
-      { kind: "openai", label: "OpenAI", defaultBaseUrl: "https://api.openai.com/v1", tags: ["gpt"] },
+      { kind: "openai", label: "OpenAI", defaultBaseUrl: "https://api.openai.com/v1", tags: ["krill-lm"] },
       { kind: "zzz-test", label: "Zzz", tags: [] },
     ];
     await fs.promises.writeFile(cachePath, JSON.stringify({ fetched: Date.now(), v: PROVIDERS_VERSION, providers }), "utf-8");

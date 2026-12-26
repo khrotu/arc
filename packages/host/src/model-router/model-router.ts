@@ -1,3 +1,4 @@
+import type { ModelTier } from "../protocol/protocol.js";
 import type { DifficultyModel } from "./tfidf.js";
 import { estimateDifficulty } from "./tfidf.js";
 import type { CalibrationModel, CapabilityModel } from "./calibration.js";
@@ -69,8 +70,9 @@ export function routePrompt(
   ctxOrOpts: RouteContext | RouteOptions = {},
   opts: RouteOptions = {},
 ): RouteDecision {
-  const ctx: RouteContext = isRouteContext(ctxOrOpts) ? ctxOrOpts : {};
-  const options: RouteOptions = isRouteContext(ctxOrOpts) ? opts : (ctxOrOpts as RouteOptions);
+  const isCtx = isRouteContext(ctxOrOpts);
+  const ctx: RouteContext = isCtx ? ctxOrOpts : {};
+  const options: RouteOptions = isCtx ? opts : (ctxOrOpts as RouteOptions);
   const d = options.difficulty ?? estimateDifficulty(text, model);
   const domain = ctx.domainModel ? classifyDomain(text, ctx.domainModel) : "general";
   const tau = options.tau ?? 0;
@@ -99,7 +101,7 @@ export function routePrompt(
       best = m;
     }
   }
-  const chosen = best ?? usable.reduce((a, b) => (b.score > a.score ? b : a));
+  const chosen = best!;
   const marginConf = Math.min(1, (chosen.score - bar) / 15);
   const clarity = Math.min(1, Math.abs(d - 0.5) * 2);
   const conf = Math.max(0, Math.min(1, 0.35 + 0.35 * marginConf + 0.3 * clarity));
@@ -113,11 +115,12 @@ export function routePrompt(
     tau,
   };
 }
-export function tierFallbackScore(tier: "free" | "light" | "default" | "heavy"): number {
-  switch (tier) {
-    case "heavy": return 60;
-    case "default": return 45;
-    case "light": return 30;
-    default: return 20;
-  }
+const TIER_FALLBACK_SCORES: Record<ModelTier, number> = {
+  max: 60,
+  high: 45,
+  medium: 30,
+  low: 20,
+};
+export function tierFallbackScore(tier: ModelTier): number {
+  return TIER_FALLBACK_SCORES[tier] ?? 20;
 }

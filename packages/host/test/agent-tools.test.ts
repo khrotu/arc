@@ -5,6 +5,7 @@ import { CheckpointStore } from "../src/checkpoint/store";
 import { ModeRegistry } from "../src/modes/index";
 import type { ChatMessage } from "../src/protocol/protocol";
 import type { ProcessStep } from "../src/protocol/process";
+import { caps } from "../src/providers/capability-tracker";
 import * as os from "node:os";
 import * as path from "node:path";
 import * as fs from "node:fs/promises";
@@ -47,20 +48,21 @@ const toolCallSse = (name: string, argFragments: string[]): string => {
 describe("Agent tool calling", () => {
   it("invokes a registered tool and feeds the result back to the model", async () => {
     const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "arc-agent-tools-"));
+    caps.markUnsupported("p1:krill-code-1", "responses");
     const registry = new ModelRegistry();
     registry.load({
       models: [{
-        id: "m1", label: "Test", tier: "default", contextWindow: 8000,
+        id: "m1", label: "Test", tier: "high", contextWindow: 8000,
         costPer1mIn: 0, costPer1mOut: 0,
-        providers: [{ id: "p1", kind: "openai-compatible", priority: 0, remoteModel: "deepseek-v4-pro" }],
+        providers: [{ id: "p1", kind: "openai-compatible", priority: 0, remoteModel: "krill-code-1" }],
       }],
-      providers: [{ id: "p1", kind: "openai-compatible", label: "ds", enabled: true, baseUrl: "https://api.deepseek.com/v1" }],
+      providers: [{ id: "p1", kind: "openai-compatible", label: "Krill LM", enabled: true, baseUrl: "https://api.deepseek.com/v1" }],
     });
     const store = new CheckpointStore({ dir: tmp });
     const { sink, messages, events, getSteps } = makeSink();
     const real = globalThis.fetch;
     let reqNum = 0;
-    globalThis.fetch = (async (_url: string | URL | Request, init: any) => {
+    globalThis.fetch = (async (_url: string | URL | Request, init?: { body?: unknown }) => {
       reqNum++;
       const body = init?.body ? String(init.body) : "";
       if (reqNum === 1) {

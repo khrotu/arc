@@ -6,8 +6,8 @@ import type { StreamEvent, StreamRequest } from "../src/providers/transport";
 import type { ChatMessage, ModelDescriptor, ProviderConfig } from "../src/protocol/protocol";
 const msg = (id: string, role: ChatMessage["role"], content: string, extra: Partial<ChatMessage> = {}): ChatMessage => ({ id, role, content, ts: 0, ...extra });
 function makeReq(providerId: string, messages: ChatMessage[]): StreamRequest {
-  const model: ModelDescriptor = { id: "test-model", label: "T", tier: "default", contextWindow: 1000, costPer1mIn: 0, costPer1mOut: 0, providers: [{ id: providerId, kind: "openai-compatible", priority: 0 }] };
-  const provider: ProviderConfig = { id: providerId, kind: "openai-compatible", label: "P", enabled: true };
+  const model: ModelDescriptor = { id: "test-model", label: "T", tier: "high", contextWindow: 1000, costPer1mIn: 0, costPer1mOut: 0, providers: [{ id: providerId, kind: "openai-compatible", priority: 0 }] };
+  const provider: ProviderConfig = { id: providerId, kind: "openai-compatible", label: "P", enabled: true, baseUrl: "https://api.example.com/v1" };
   return { model, provider, messages };
 }
 function streamOf(text: string): ReadableStream<Uint8Array> {
@@ -16,6 +16,12 @@ function streamOf(text: string): ReadableStream<Uint8Array> {
 function sseResponse(events: unknown[]): Response {
   const text = events.map((e) => `data: ${JSON.stringify(e)}\n\n`).join("") + "data: [DONE]\n\n";
   return new Response(streamOf(text), { status: 200, headers: { "content-type": "text/event-stream" } });
+}
+function chatSse(text: string): Response {
+  return sseResponse([
+    { id: "x", choices: [{ index: 0, delta: { role: "assistant", content: text } }] },
+    { id: "x", choices: [{ index: 0, delta: {}, finish_reason: "stop" }] },
+  ]);
 }
 async function collect(handle: { events: AsyncIterable<StreamEvent> }): Promise<StreamEvent[]> {
   const out: StreamEvent[] = [];
@@ -63,7 +69,7 @@ describe("toResponsesInput", () => {
 describe("isFormatMismatch", () => {
   it("detects endpoint-level failures per format", () => {
     expect(isFormatMismatch("Provider openai returned 404: Not Found", "chat")).toBe(true);
-    expect(isFormatMismatch("Provider openai returned 400: Model gpt-5-codex does not support Chat Completions", "chat")).toBe(true);
+    expect(isFormatMismatch("Provider openai returned 400: Model krill-code-1 does not support Chat Completions", "chat")).toBe(true);
     expect(isFormatMismatch("Provider openai returned 429: rate limited", "chat")).toBe(false);
     expect(isFormatMismatch("Provider openai returned 400: invalid model id", "chat")).toBe(false);
     expect(isFormatMismatch("Provider openai returned 404: /responses not found", "responses")).toBe(true);
@@ -98,7 +104,6 @@ describe("responses streaming", () => {
       { type: "response.completed", response: { usage: { input_tokens: 100, input_tokens_details: { cached_tokens: 80 }, output_tokens: 20 } } },
     ])));
     vi.stubGlobal("fetch", fetchMock);
-    caps.markUnsupported(`${providerId}:test-model`, "chat");
     const req = makeReq(providerId, [msg("1", "user", "do it")]);
     const events = await collect(await openAICompatibleTransport.stream(req));
     expect(fetchMock.mock.calls[0][0]).toContain("/responses");
@@ -121,92 +126,85 @@ describe("responses streaming", () => {
       { type: "response.failed", response: { error: { message: "boom" } } },
     ])));
     vi.stubGlobal("fetch", fetchMock);
-    caps.markUnsupported(`${providerId}:test-model`, "chat");
     const req = makeReq(providerId, [msg("1", "user", "hi")]);
     const events = await collect(await openAICompatibleTransport.stream(req));
     expect(events.some((e) => e.type === "error" && (e as { message: string }).message === "boom")).toBe(true);
   });
-  it("falls back from Chat Completions to Responses on endpoint mismatch and remembers the format", async () => {
+  it("falls back from Responses to Chat Completions on endpoint mismatch and remembers the format", async () => {
     const providerId = `p-fallback-${Date.now()}`;
     const urls: string[] = [];
     const fetchMock = vi.fn((url: string | URL | RequestInfo) => {
       const u = String(url);
       urls.push(u);
-      if (u.includes("/chat/completions")) {
-        return Promise.resolve(new Response(JSON.stringify({ error: { message: "Model test-model does not support Chat Completions" } }), { status: 404 }));
+      if (u.includes("/responses")) {
+        return Promise.resolve(new Response(JSON.stringify({ error: { message: "Model test-model does not support the Responses API" } }), { status: 404 }));
       }
-      return Promise.resolve(sseResponse([
-        { type: "response.output_text.delta", delta: "ok" },
-        { type: "response.completed", response: { usage: { input_tokens: 5, output_tokens: 1 } } },
-      ]));
+      return Promise.resolve(chatSse("ok"));
     });
     vi.stubGlobal("fetch", fetchMock);
     const req = makeReq(providerId, [msg("1", "user", "hi")]);
     const first = await collect(await openAICompatibleTransport.stream(req));
     expect(first.some((e) => e.type === "text")).toBe(true);
+    expect(urls[0]).toContain("/responses");
+    expect(urls.filter((u) => u.includes("/responses")).length).toBe(1);
     expect(urls.filter((u) => u.includes("/chat/completions")).length).toBe(1);
-    expect(urls.some((u) => u.includes("/responses"))).toBe(true);
     const second = await collect(await openAICompatibleTransport.stream(req));
     expect(second.some((e) => e.type === "text")).toBe(true);
-    expect(urls.filter((u) => u.includes("/chat/completions")).length).toBe(1);
-    expect(urls.filter((u) => u.includes("/responses")).length).toBe(2);
+    expect(urls.filter((u) => u.includes("/responses")).length).toBe(1);
+    expect(urls.filter((u) => u.includes("/chat/completions")).length).toBe(2);
   });
-  it("falls back to Responses on ModelProtocolUnsupported without burning param retries", async () => {
+  it("falls back to Chat Completions on ModelProtocolUnsupported without burning param retries", async () => {
     const providerId = `p-proto-${Date.now()}`;
     const urls: string[] = [];
     const fetchMock = vi.fn((url: string | URL | RequestInfo) => {
       const u = String(url);
       urls.push(u);
-      if (u.includes("/chat/completions")) {
+      if (u.includes("/responses")) {
         return Promise.resolve(new Response(
           JSON.stringify({ type: "error", error: { type: "ModelProtocolUnsupported", message: "Model does not support this protocol." } }),
           { status: 400 },
         ));
       }
-      return Promise.resolve(sseResponse([
-        { type: "response.output_text.delta", delta: "ok" },
-        { type: "response.completed", response: { usage: { input_tokens: 5, output_tokens: 1 } } },
-      ]));
+      return Promise.resolve(chatSse("ok"));
     });
     vi.stubGlobal("fetch", fetchMock);
     const req = makeReq(providerId, [msg("1", "user", "hi")]);
     const first = await collect(await openAICompatibleTransport.stream(req));
     expect(first.some((e) => e.type === "text")).toBe(true);
+    expect(urls[0]).toContain("/responses");
+    expect(urls.filter((u) => u.includes("/responses")).length).toBe(1);
     expect(urls.filter((u) => u.includes("/chat/completions")).length).toBe(1);
-    expect(urls.some((u) => u.includes("/responses"))).toBe(true);
     expect(caps.isSupported(`${providerId}:test-model`, "thinking")).toBe(true);
     const second = await collect(await openAICompatibleTransport.stream(req));
     expect(second.some((e) => e.type === "text")).toBe(true);
-    expect(urls.filter((u) => u.includes("/chat/completions")).length).toBe(1);
-    expect(urls.filter((u) => u.includes("/responses")).length).toBe(2);
+    expect(urls.filter((u) => u.includes("/responses")).length).toBe(1);
+    expect(urls.filter((u) => u.includes("/chat/completions")).length).toBe(2);
   });
-  it("falls back from Chat Completions to Responses on persistent 500 and remembers the format", async () => {    const providerId = `p-500-fallback-${Date.now()}`;
+  it("falls back from Responses to Chat Completions on persistent 500 and remembers the format", async () => {
+    const providerId = `p-500-fallback-${Date.now()}`;
     const urls: string[] = [];
     const fetchMock = vi.fn((url: string | URL | RequestInfo) => {
       const u = String(url);
       urls.push(u);
-      if (u.includes("/chat/completions")) {
+      if (u.includes("/responses")) {
         return Promise.resolve(new Response(
           JSON.stringify({ type: "error", error: { type: "error", message: "Internal server error" } }),
           { status: 500, headers: { "retry-after": "0" } },
         ));
       }
-      return Promise.resolve(sseResponse([
-        { type: "response.output_text.delta", delta: "ok" },
-        { type: "response.completed", response: { usage: { input_tokens: 5, output_tokens: 1 } } },
-      ]));
+      return Promise.resolve(chatSse("ok"));
     });
     vi.stubGlobal("fetch", fetchMock);
     const req = makeReq(providerId, [msg("1", "user", "hi")]);
     const first = await collect(await openAICompatibleTransport.stream(req));
     expect(first.some((e) => e.type === "text")).toBe(true);
-    const chatCallsAfterFirst = urls.filter((u) => u.includes("/chat/completions")).length;
-    expect(chatCallsAfterFirst).toBeGreaterThanOrEqual(1);
-    expect(urls.some((u) => u.includes("/responses"))).toBe(true);
+    const responseCallsAfterFirst = urls.filter((u) => u.includes("/responses")).length;
+    expect(responseCallsAfterFirst).toBeGreaterThanOrEqual(1);
+    expect(urls.some((u) => u.includes("/chat/completions"))).toBe(true);
     const second = await collect(await openAICompatibleTransport.stream(req));
     expect(second.some((e) => e.type === "text")).toBe(true);
-    expect(urls.filter((u) => u.includes("/chat/completions")).length).toBe(chatCallsAfterFirst);
-    expect(urls.filter((u) => u.includes("/responses"))).toHaveLength(2);
+    expect(urls.filter((u) => u.includes("/responses")).length).toBe(responseCallsAfterFirst);
+    expect(urls.filter((u) => u.includes("/chat/completions"))).toHaveLength(2);
   });
   it("rejects when both formats persistently fail with 500", async () => {
     const providerId = `p-500-both-${Date.now()}`;
@@ -219,7 +217,7 @@ describe("responses streaming", () => {
     const req = makeReq(providerId, [msg("1", "user", "hi")]);
     await expect(openAICompatibleTransport.stream(req)).rejects.toThrow(/returned 500/);
   });
-  it("surfaces a non-mismatch chat failure without probing responses", async () => {
+  it("surfaces a non-mismatch responses failure without probing chat completions", async () => {
     const providerId = `p-hard-${Date.now()}`;
     const urls: string[] = [];
     const fetchMock = vi.fn((url: string | URL | RequestInfo) => {
@@ -229,18 +227,13 @@ describe("responses streaming", () => {
     vi.stubGlobal("fetch", fetchMock);
     const req = makeReq(providerId, [msg("1", "user", "hi")]);
     await expect(openAICompatibleTransport.stream(req)).rejects.toThrow();
-    expect(urls.some((u) => u.includes("/responses"))).toBe(false);
+    expect(urls[0]).toContain("/responses");
+    expect(urls.some((u) => u.includes("/chat/completions"))).toBe(false);
   });
 });
 describe("x-opencode-session header", () => {
-  function chatSse(text: string): Response {
-    return sseResponse([
-      { id: "x", choices: [{ index: 0, delta: { role: "assistant", content: text } }] },
-      { id: "x", choices: [{ index: 0, delta: {}, finish_reason: "stop" }] },
-    ]);
-  }
   function reqWith(providerId: string, kind: string, baseUrl: string | undefined, conversationId: string | undefined): StreamRequest {
-    const model: ModelDescriptor = { id: "test-model", label: "T", tier: "default", contextWindow: 1000, costPer1mIn: 0, costPer1mOut: 0, providers: [{ id: providerId, kind: kind as ModelDescriptor["providers"][number]["kind"], priority: 0 }] };
+    const model: ModelDescriptor = { id: "test-model", label: "T", tier: "high", contextWindow: 1000, costPer1mIn: 0, costPer1mOut: 0, providers: [{ id: providerId, kind: kind as ModelDescriptor["providers"][number]["kind"], priority: 0 }] };
     const provider: ProviderConfig = { id: providerId, kind: kind as ProviderConfig["kind"], label: "P", enabled: true, ...(baseUrl ? { baseUrl } : {}) };
     return { model, provider, messages: [msg("1", "user", "hi")], ...(conversationId ? { conversationId } : {}) };
   }
@@ -254,7 +247,9 @@ describe("x-opencode-session header", () => {
     setRuntimePrefs({ backendDebugOverride: true, backendDebugAgreedAt: "2026-01-01T00:00:00.000Z" });
     const fetchMock = vi.fn(() => Promise.resolve(chatSse("hi")));
     vi.stubGlobal("fetch", fetchMock);
-    const req = reqWith(`p-oc-${Date.now()}`, "opencode", "https://opencode.ai/zen/v1", "conv-1");
+    const providerId = `p-oc-${Date.now()}`;
+    caps.markUnsupported(`${providerId}:test-model`, "responses");
+    const req = reqWith(providerId, "opencode", "https://opencode.ai/zen/v1", "conv-1");
     const events = await collect(await openAICompatibleTransport.stream(req));
     expect(events.some((e) => e.type === "text")).toBe(true);
     expect(fetchMock.mock.calls[0][0]).toContain("/chat/completions");
@@ -266,7 +261,9 @@ describe("x-opencode-session header", () => {
     setRuntimePrefs({});
     const fetchMock = vi.fn(() => Promise.resolve(chatSse("hi")));
     vi.stubGlobal("fetch", fetchMock);
-    const req = reqWith(`p-oca-${Date.now()}`, "opencode", "https://opencode.ai/zen/v1", "conv-2");
+    const providerId = `p-oca-${Date.now()}`;
+    caps.markUnsupported(`${providerId}:test-model`, "responses");
+    const req = reqWith(providerId, "opencode", "https://opencode.ai/zen/v1", "conv-2");
     const events = await collect(await openAICompatibleTransport.stream(req));
     expect(events.some((e) => e.type === "text")).toBe(true);
     const h = headersOf(fetchMock.mock.calls[0]);
@@ -283,7 +280,6 @@ describe("x-opencode-session header", () => {
     ])));
     vi.stubGlobal("fetch", fetchMock);
     const providerId = `p-occ-${Date.now()}`;
-    caps.markUnsupported(`${providerId}:test-model`, "chat");
     const req = reqWith(providerId, "openai-compatible", "https://opencode.ai/zen/v1", "conv-9");
     const events = await collect(await openAICompatibleTransport.stream(req));
     expect(events.some((e) => e.type === "text")).toBe(true);
@@ -292,7 +288,7 @@ describe("x-opencode-session header", () => {
   });
   it("maps FreeTierError to actionable guidance", async () => {
     const providerId = `p-ft-${Date.now()}`;
-    const model: ModelDescriptor = { id: "m", label: "M", tier: "default", contextWindow: 1, costPer1mIn: 0, costPer1mOut: 0, providers: [{ id: providerId, kind: "opencode", priority: 0 }] };
+    const model: ModelDescriptor = { id: "m", label: "M", tier: "high", contextWindow: 1, costPer1mIn: 0, costPer1mOut: 0, providers: [{ id: providerId, kind: "opencode", priority: 0 }] };
     const provider: ProviderConfig = { id: providerId, kind: "opencode", label: "P", enabled: true };
     const req: StreamRequest = { model, provider, messages: [msg("1", "user", "hi")] };
     const err = providerFailure(req, "https://opencode.ai/zen/v1", 403, `{"type":"error","error":{"type":"FreeTierError"}}`);
@@ -301,7 +297,10 @@ describe("x-opencode-session header", () => {
     expect(plain.message).toContain("returned 500");
   });
   it("omits the header without a conversation id and for other hosts", async () => {
-    const fetchMock = vi.fn(() => Promise.resolve(chatSse("hi")));
+    const fetchMock = vi.fn(() => Promise.resolve(sseResponse([
+      { type: "response.output_text.delta", delta: "ok" },
+      { type: "response.completed", response: { usage: { input_tokens: 5, output_tokens: 1 } } },
+    ])));
     vi.stubGlobal("fetch", fetchMock);
     const noId = reqWith(`p-nid-${Date.now()}`, "opencode", "https://opencode.ai/zen/v1", undefined);
     await collect(await openAICompatibleTransport.stream(noId));

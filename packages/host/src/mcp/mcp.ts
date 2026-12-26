@@ -88,7 +88,7 @@ export class McpAggregator {
     if (t.auth === "oauth") return true;
     entry.config.transport = { ...t, auth: "oauth" };
     this.notify();
-    await this.persistNow();
+    await this.save();
     return true;
   }
   setRoots(roots: McpRoot[]): void {
@@ -105,24 +105,18 @@ export class McpAggregator {
       return { roots: this.roots.map((r) => ({ uri: r.uri, ...(r.name ? { name: r.name } : {}) })) };
     }
     if (method === "sampling/createMessage") {
-      if (!this.samplingHandler) throw new Error("Sampling is not supported by this client.");
+      if (!this.samplingHandler) throw new Error("Sampling is not supported by this client");
       return this.samplingHandler(entry.config.name, params);
     }
     throw new Error(`Method not supported: ${method}`);
   }
   private resolveServer(name: string): ServerEntry | undefined {
-    const direct = this.servers.get(name);
-    if (direct) return direct;
-    const lower = name.toLowerCase();
-    for (const [key, entry] of this.servers) {
-      if (key.toLowerCase() === lower) return entry;
-    }
-    return undefined;
+    return this.servers.get(name) ?? [...this.servers.values()].find((e) => e.config.name.toLowerCase() === name.toLowerCase());
   }
   setPersistence(fn: McpPersistence) {
     this.persist = fn;
   }
-  private async persistNow() {
+  private async save() {
     try {
       await this.persist?.();
     } catch { }
@@ -143,7 +137,7 @@ export class McpAggregator {
       }
     }
     this.notify();
-    await this.persistNow();
+    await this.save();
   }
   async removeServer(name: string) {
     const s = this.servers.get(name);
@@ -152,7 +146,7 @@ export class McpAggregator {
     this.servers.delete(name);
     await this.removeHandler?.(name);
     this.notify();
-    await this.persistNow();
+    await this.save();
   }
   async enableServer(name: string, enabled: boolean) {
     const s = this.servers.get(name);
@@ -171,7 +165,7 @@ export class McpAggregator {
       s.config.enabled = enabled;
     }
     this.notify();
-    await this.persistNow();
+    await this.save();
   }
   listServers(): McpServerInfo[] {
     return [...this.servers.values()].map((s) => ({
@@ -185,79 +179,55 @@ export class McpAggregator {
       status: s.client?.getStatus() ?? "idle",
     }));
   }
-  private trafficSinkFor(name: string) {
+  private sinkFor(name: string) {
     return (entry: McpTrafficEntry) => {
       for (const l of this.trafficListeners) {
         try { l({ ...entry, server: name }); } catch { }
       }
     };
   }
+  private active(): ServerEntry[] {
+    return [...this.servers.values()].filter((s) => s.config.enabled);
+  }
   listTools(): McpTool[] {
-    const out: McpTool[] = [];
-    for (const s of this.servers.values()) {
-      if (s.config.enabled) out.push(...s.tools);
-    }
-    return out;
+    return this.active().flatMap((s) => s.tools);
   }
   listResources(): McpResource[] {
-    const out: McpResource[] = [];
-    for (const s of this.servers.values()) {
-      if (s.config.enabled) out.push(...s.resources);
-    }
-    return out;
+    return this.active().flatMap((s) => s.resources);
   }
   listPrompts(): McpPrompt[] {
-    const out: McpPrompt[] = [];
-    for (const s of this.servers.values()) {
-      if (s.config.enabled) out.push(...s.prompts);
+    return this.active().flatMap((s) => s.prompts);
+  }
+  private async invoke(server: string, op: (client: McpClient) => Promise<unknown>, requireEnabled = false): Promise<{ ok: boolean; output: unknown }> {
+    const s = this.resolveServer(server);
+    if (!s) return { ok: false, output: `Unknown MCP server '${server}'` };
+    if (requireEnabled && !s.config.enabled) return { ok: false, output: `MCP server '${server}' is disabled.` };
+    if (!s.client) return { ok: false, output: `MCP server '${server}' is not started.` };
+    try {
+      return { ok: true, output: await op(s.client) };
+    } catch (e) {
+      return { ok: false, output: (e as Error).message };
     }
-    return out;
   }
   async call(server: string, tool: string, args: Record<string, unknown>): Promise<{ ok: boolean; output: unknown }> {
-    const s = this.resolveServer(server);
-    if (!s) return { ok: false, output: `Unknown MCP server '${server}'` };
-    if (!s.config.enabled) return { ok: false, output: `MCP server '${server}' is disabled.` };
-    if (!s.client) return { ok: false, output: `MCP server '${server}' is not started.` };
-    try {
-      const out = await s.client.callTool(tool, args);
-      return { ok: true, output: out };
-    } catch (e) {
-      return { ok: false, output: (e as Error).message };
-    }
+    return this.invoke(server, (c) => c.callTool(tool, args), true);
   }
   async readResource(server: string, uri: string): Promise<{ ok: boolean; output: unknown }> {
-    const s = this.resolveServer(server);
-    if (!s) return { ok: false, output: `Unknown MCP server '${server}'` };
-    if (!s.client) return { ok: false, output: `MCP server '${server}' is not started.` };
-    try {
-      const out = await s.client.readResource(uri);
-      return { ok: true, output: out };
-    } catch (e) {
-      return { ok: false, output: (e as Error).message };
-    }
+    return this.invoke(server, (c) => c.readResource(uri));
   }
   async getPrompt(server: string, name: string, args?: Record<string, unknown>): Promise<{ ok: boolean; output: unknown }> {
-    const s = this.resolveServer(server);
-    if (!s) return { ok: false, output: `Unknown MCP server '${server}'` };
-    if (!s.client) return { ok: false, output: `MCP server '${server}' is not started.` };
-    try {
-      const out = await s.client.getPrompt(name, args);
-      return { ok: true, output: out };
-    } catch (e) {
-      return { ok: false, output: (e as Error).message };
-    }
+    return this.invoke(server, (c) => c.getPrompt(name, args));
   }
   onChange(fn: McpListener) {
     this.listeners.add(fn);
     return () => this.listeners.delete(fn);
   }
   onNotification(fn: (n: McpServerNotification) => void): () => void {
-    const wrap = (n: McpServerNotification) => fn(n);
-    this.notificationSubs.add(wrap);
-    for (const s of this.servers.values()) s.client?.on("notification", wrap);
+    this.notificationSubs.add(fn);
+    for (const s of this.servers.values()) s.client?.on("notification", fn);
     return () => {
-      this.notificationSubs.delete(wrap);
-      for (const s of this.servers.values()) s.client?.off("notification", wrap);
+      this.notificationSubs.delete(fn);
+      for (const s of this.servers.values()) s.client?.off("notification", fn);
     };
   }
   private notify() {
@@ -267,11 +237,11 @@ export class McpAggregator {
     const delegate = this.authDelegate?.(entry.config.name);
     const client = new McpClient(entry.config, {
       ...this.clientOptions,
-      trafficSink: this.trafficSinkFor(entry.config.name),
+      trafficSink: this.sinkFor(entry.config.name),
       tokenProvider: delegate?.tokenProvider,
       onAuthRequired: delegate ? async (challenge) => {
         const tokens = await delegate.onAuthRequired(challenge);
-        if (!tokens) return undefined;
+        if (!tokens) return;
         delegate.onTokenRefreshed?.(tokens);
         return tokens.accessToken;
       } : undefined,
@@ -301,34 +271,23 @@ export class McpAggregator {
   private async refreshEntry(entry: ServerEntry): Promise<boolean> {
     if (!entry.client) return false;
     let ok = true;
-    try {
-      entry.tools = (await entry.client.listTools()).map((t) => ({ ...t, server: entry.config.name }));
-    } catch {
-      entry.tools = [];
-      ok = false;
-    }
-    try {
-      entry.resources = (await entry.client.listResources()).map((r) => ({ ...r, server: entry.config.name }));
-    } catch {
-      entry.resources = [];
-      ok = false;
-    }
-    try {
-      entry.prompts = (await entry.client.listPrompts()).map((p) => ({ ...p, server: entry.config.name }));
-    } catch {
-      entry.prompts = [];
-      ok = false;
-    }
+    const soft = async <T>(load: () => Promise<T[]>, set: (v: T[]) => void): Promise<void> => {
+      try {
+        set(await load());
+      } catch {
+        set([]);
+        ok = false;
+      }
+    };
+    const client = entry.client;
+    const name = entry.config.name;
+    await soft(() => client.listTools(), (v) => { entry.tools = v.map((t) => ({ ...t, server: name })); });
+    await soft(() => client.listResources(), (v) => { entry.resources = v.map((r) => ({ ...r, server: name })); });
+    await soft(() => client.listPrompts(), (v) => { entry.prompts = v.map((p) => ({ ...p, server: name })); });
     return ok;
   }
   private async handleNotification(entry: ServerEntry, n: McpServerNotification): Promise<void> {
-    if (n.method === "notifications/tools/list_changed") {
-      await this.refreshEntry(entry);
-      this.notify();
-    } else if (n.method === "notifications/resources/list_changed") {
-      await this.refreshEntry(entry);
-      this.notify();
-    } else if (n.method === "notifications/prompts/list_changed") {
+    if (n.method === "notifications/tools/list_changed" || n.method === "notifications/resources/list_changed" || n.method === "notifications/prompts/list_changed") {
       await this.refreshEntry(entry);
       this.notify();
     }

@@ -1,12 +1,12 @@
 export function safeParseJson<T>(s: string | null | undefined): T | undefined {
-  if (!s) return undefined;
+  if (!s) return;
   try {
     return JSON.parse(s) as T;
   } catch {
     try {
       return JSON.parse(repairJsonControls(s)) as T;
     } catch {
-      return undefined;
+      return;
     }
   }
 }

@@ -1,7 +1,7 @@
 import { Agent, type AgentEventSink, type AgentOptions } from "./agent.js";
 import { ModelRegistry } from "../routing/registry.js";
 import { CheckpointStore } from "../checkpoint/store.js";
-import { pickForTier } from "../routing/router.js";
+import { pickModel } from "../routing/router.js";
 import { subagentTierFor } from "../routing/handoff.js";
 import { ModeRegistry } from "../modes/index.js";
 import { DEFAULT_APPROVALS } from "../approvals/index.js";
@@ -16,6 +16,8 @@ export interface SubagentSpec {
   name: string;
   instructions: string;
   tier?: ModelTier;
+  maxCostPer1mIn?: number;
+  maxCostPer1mOut?: number;
   modelId?: string;
   rules?: SubagentRules;
 }
@@ -24,7 +26,15 @@ export interface SubagentResult {
   output: string;
   steps: ProcessStep[];
   todo: TodoItem[];
-  model?: { id: string; label: string };
+  model?: { id: string; label: string; remoteModel?: string };
+}
+function primaryRemoteModel(model: ModelDescriptor): string | undefined {
+  let best: { priority: number; remoteModel: string } | undefined;
+  for (const ref of model.providers) {
+    if (!ref.remoteModel) continue;
+    if (!best || ref.priority < best.priority) best = { priority: ref.priority, remoteModel: ref.remoteModel };
+  }
+  return best?.remoteModel;
 }
 const WRAPPER_COMMANDS = new Set(["sudo", "doas", "su", "runas", "env", "nice", "timeout", "stdbuf", "unshare", "chroot", "npx", "sh", "bash", "zsh", "fish", "pwsh", "powershell", "cmd"]);
 function splitFirst(s: string): { first: string; rest: string } {
@@ -93,6 +103,15 @@ export function commandChain(cmd: string): string[] {
   }
   return chain;
 }
+type SubagentCtx = AgentOptions["toolContext"] & {
+  root: string;
+  shell?: { policy: "always" | "allowlist" | "off"; allowlist: string[] };
+  requestApproval?: (description: string, meta?: import("../approvals/index.js").ApproveShellMeta) => Promise<boolean>;
+} & {
+  approvalsConfig?: import("../approvals/index.js").ApprovalsConfig;
+  sessionApprovals?: import("../approvals/index.js").SessionApprovals;
+  conversationId?: string;
+};
 export class SubagentRunner {
   constructor(
     private registry: ModelRegistry,
@@ -102,7 +121,7 @@ export class SubagentRunner {
   async run(
     spec: SubagentSpec,
     parent: ModelDescriptor,
-    ctx: AgentOptions["toolContext"] & { root: string; shell?: { policy: "always" | "allowlist" | "off"; allowlist: string[] }; requestApproval?: (description: string, meta?: import("../approvals/index.js").ApproveShellMeta) => Promise<boolean> } & { approvalsConfig?: import("../approvals/index.js").ApprovalsConfig; sessionApprovals?: import("../approvals/index.js").SessionApprovals; conversationId?: string },
+    ctx: SubagentCtx,
     askParent?: (question: string, options: string[]) => Promise<string>,
     onStep?: (steps: ProcessStep[]) => void,
     onApprovalRequest?: (description: string) => void,
@@ -112,9 +131,19 @@ export class SubagentRunner {
       ? ({ askFromSubagent: (q: string, o: string[]) => askParent(q, o) } as unknown as Agent)
       : undefined;
     const tier = spec.tier ?? subagentTierFor(parent);
-    const model = spec.modelId ? this.registry.get(spec.modelId) : pickForTier(this.registry, tier);
+    const model = spec.modelId
+      ? this.registry.get(spec.modelId)
+      : pickModel(this.registry, {
+        tier,
+        maxCostPer1mIn: spec.maxCostPer1mIn,
+        maxCostPer1mOut: spec.maxCostPer1mOut,
+      });
     if (!model) {
-      return { ok: false, output: `No model available for tier ${tier}.`, steps: [], todo: [] };
+      const caps = [
+        spec.maxCostPer1mIn !== undefined ? `max $${spec.maxCostPer1mIn}/1M input` : "",
+        spec.maxCostPer1mOut !== undefined ? `max $${spec.maxCostPer1mOut}/1M output` : "",
+      ].filter(Boolean).join(", ");
+      return { ok: false, output: `No model available for tier ${tier}${caps ? ` (${caps})` : ""}.`, steps: [], todo: [] };
     }
     if (!this.registry.providersFor(model.id).length) {
       return { ok: false, output: `Model ${model.label} has no enabled providers.`, steps: [], todo: [] };
@@ -214,18 +243,19 @@ export class SubagentRunner {
       const last = toolOuts.length ? toolOuts[toolOuts.length - 1] : "";
       finalText = last ? `(no summary; last tool output)\n${last.slice(0, 2000)}` : "(subagent produced no output)";
     }
-    return { ok: true, output: finalText, steps: collected, todo: todos, model: { id: model.id, label: model.label } };
+    const remoteModel = primaryRemoteModel(model);
+    return { ok: true, output: finalText, steps: collected, todo: todos, model: { id: model.id, label: model.label, ...(remoteModel ? { remoteModel } : {}) } };
   }
   async runBatch(
     specs: SubagentSpec[],
     parent: ModelDescriptor,
-    ctx: AgentOptions["toolContext"] & { root: string; shell?: { policy: "always" | "allowlist" | "off"; allowlist: string[] }; requestApproval?: (description: string, meta?: import("../approvals/index.js").ApproveShellMeta) => Promise<boolean> } & { approvalsConfig?: import("../approvals/index.js").ApprovalsConfig; sessionApprovals?: import("../approvals/index.js").SessionApprovals; conversationId?: string },
+    ctx: SubagentCtx,
     askParent?: (question: string, options: string[]) => Promise<string>,
     onStep?: (steps: ProcessStep[]) => void,
     onApprovalRequest?: (description: string) => void,
     onUsage?: (usage: { prompt: number; completion: number; cost: number }) => void,
   ): Promise<SubagentResult[]> {
-    if (specs.length > 5) throw new Error(`runBatch supports at most 5 subagents (got ${specs.length}).`);
+    if (specs.length > 5) throw new Error(`runBatch supports at most 5 subagents (got ${specs.length})`);
     return Promise.all(specs.map((spec) => this.run(spec, parent, ctx, askParent, onStep, onApprovalRequest, onUsage)));
   }
 }

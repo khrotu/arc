@@ -1,13 +1,16 @@
-import { createElement } from "react";
+import { createElement } from "preact";
+import type { ReactElement } from "react";
 import { iconForModel, ICON_SVGS, DEFAULT_ICON } from "./model-icons";
 type Props = {
   modelId?: string;
+  label?: string;
+  remoteModel?: string;
   size?: number;
   className?: string;
   title?: string;
 };
-export default function ModelIcon({ modelId, size = 14, className, title }: Props) {
-  const name = modelId ? iconForModel(modelId) : DEFAULT_ICON;
+export default function ModelIcon({ modelId, label, remoteModel, size = 14, className, title }: Props): ReactElement {
+  const name = iconForModel(remoteModel || modelId || "", label);
   const svg = ICON_SVGS[name] ?? ICON_SVGS[DEFAULT_ICON];
   const stroke = svg[0] === 1;
   const paths = svg[2].map((p, i) =>
@@ -33,5 +36,5 @@ export default function ModelIcon({ modelId, size = 14, className, title }: Prop
       "aria-hidden": true,
     },
     content,
-  );
+  ) as unknown as ReactElement;
 }

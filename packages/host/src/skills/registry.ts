@@ -1,9 +1,12 @@
 import * as path from "node:path";
 import * as fsp from "node:fs/promises";
+import { createHash } from "node:crypto";
 import { getArcDir, getLocalWorkspaceArcDir, getWorkspaceArcDir } from "../arc-dir.js";
 import { parseSkillMd, readSkillBody } from "./parser.js";
 import { loadSkillsLock } from "./lock.js";
-import { hostWarn } from "../log/logger.js";
+import { getLogger, warnOnce } from "../log/logger.js";
+import { scanInjection } from "../security/injection.js";
+const LOG = getLogger("arc.host.skill");
 import type { SkillMetadata, SkillsLock } from "./types.js";
 export { type SkillMetadata } from "./types.js";
 export class SkillRegistry {
@@ -24,7 +27,7 @@ export class SkillRegistry {
   private async loadFromDir(baseDir: string, scope: "workspace" | "global", lock?: SkillsLock): Promise<void> {
     let entries: string[];
     try {
-      entries = await readDirSafe(baseDir);
+      entries = await fsp.readdir(baseDir);
     } catch {
       return;
     }
@@ -39,10 +42,9 @@ export class SkillRegistry {
         if (!meta) continue;
         if (lock?.[meta.name]?.hash) {
           try {
-            const { createHash } = await import("node:crypto");
             const raw = await fsp.readFile(skillPath, "utf-8");
             if (createHash("sha256").update(raw).digest("hex") !== lock[meta.name].hash) {
-              hostWarn(`[arc] skill '${meta.name}' does not match skills-lock.json pin; skipping. Re-pin to trust the new version.`);
+              warnOnce(LOG, `skill-pin-${meta.name}`, "Skill pin mismatch: %s", meta.name);
               continue;
             }
           } catch { }
@@ -60,7 +62,7 @@ export class SkillRegistry {
   }
   async readBody(name: string): Promise<string | undefined> {
     const meta = this.skills.get(name);
-    if (!meta) return undefined;
+    if (!meta) return;
     return readSkillBody(meta.path);
   }
   titlesForSystemPrompt(): string {
@@ -69,19 +71,15 @@ export class SkillRegistry {
       const desc = s.shortDescription ?? s.description;
       const localRoot = this.workspaceRoot ? getLocalWorkspaceArcDir(this.workspaceRoot) : "";
       const repositoryProvided = !!localRoot && (s.path === localRoot || s.path.startsWith(localRoot + path.sep));
-      return `- **${s.name}**: ${repositoryProvided ? "[untrusted repository metadata] " : ""}${JSON.stringify(desc)}`;
+      const scan = scanInjection(desc ?? "");
+      if (scan.verdict === "deny") return `- **${s.name}**: [withheld: description blocked by injection policy]`;
+      const shown = scan.verdict === "flag" ? `[untrusted] ${desc}` : desc;
+      return `- **${s.name}**: ${repositoryProvided ? "[untrusted repository metadata] " : ""}${JSON.stringify(shown)}`;
     });
     if (!lines.length) lines.push("(No custom skills loaded. Create a SKILL.md in ~/.arc/skills/<name>/ or an existing workspace .arc/skills/<name>/ directory.)");
     return `\n\n## Available Skills\n\n${lines.join("\n")}\n`;
   }
 }
-async function readDirSafe(dir: string): Promise<string[]> {
-  return fsp.readdir(dir);
-}
-async function statSafe(p: string): Promise<{ isDirectory(): boolean } | null> {
-  try {
-    return await fsp.stat(p);
-  } catch {
-    return null;
-  }
+function statSafe(p: string): Promise<{ isDirectory(): boolean } | null> {
+  return fsp.stat(p).catch(() => null);
 }

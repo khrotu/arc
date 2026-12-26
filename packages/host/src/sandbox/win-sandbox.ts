@@ -255,7 +255,7 @@ function resolveWindowsExe(executable: string, root: string): string {
   return executable;
 }
 export function wrapWindowsSandbox(profile: SandboxProfile, root: string, executable: string, args: string[]): { executable: string; args: string[] } {
-  if (!windowsSandboxAvailable()) throw new Error(`Sandbox profile '${profile}' requires Windows PowerShell, which was not found.`);
+  if (!windowsSandboxAvailable()) throw new Error(`Sandbox profile '${profile}' requires Windows PowerShell, which was not found`);
   let exe = executable;
   let childArgs = args;
   if (WIN32) {
@@ -272,12 +272,10 @@ export function wrapWindowsSandbox(profile: SandboxProfile, root: string, execut
   const { script } = ensureLauncherFiles();
   const lowIl = profile !== "system";
   const scratch = scratchDirFor(root);
-  if (profile !== "system") {
-    fs.mkdirSync(scratch, { recursive: true });
+  fs.mkdirSync(scratch, { recursive: true });
+  if (lowIl) {
     setIntegrityLabel(scratch);
     if (profile === "workspace") setIntegrityLabel(root);
-  } else {
-    fs.mkdirSync(scratch, { recursive: true });
   }
   const argsB64 = Buffer.from(JSON.stringify(childArgs), "utf-8").toString("base64");
   return {

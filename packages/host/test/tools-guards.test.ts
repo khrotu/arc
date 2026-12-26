@@ -1,10 +1,10 @@
 import { describe, it, expect } from "vitest";
-import { tools } from "../src/agent/tools";
+import { tools, type ToolContext } from "../src/agent/tools";
 const ctx = {
   root: process.cwd(),
   workspacePath: process.cwd(),
   sandboxProfile: undefined,
-} as any;
+} as unknown as ToolContext;
 describe("file tool argument guards", () => {
   it("file.write rejects a missing content instead of writing 'undefined'", async () => {
     const r = await tools["file.write"].fn({ path: "x.txt" }, ctx);

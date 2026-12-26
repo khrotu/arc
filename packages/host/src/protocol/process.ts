@@ -1,3 +1,5 @@
+import type { TodoState } from "../todo/state.js";
+export type { TodoState } from "../todo/state.js";
 export type StepType =
   | "tool_group"
   | "tool"
@@ -11,7 +13,7 @@ export type StepType =
 export interface TodoItem {
   id: string;
   text: string;
-  state: "pending" | "in_progress" | "done";
+  state: TodoState;
 }
 export interface DiffHunk {
   added: boolean;
@@ -41,6 +43,7 @@ export interface ProcessStep {
   reason?: string;
   modelId?: string;
   modelLabel?: string;
+  modelSlug?: string;
   todos?: TodoItem[];
   options?: string[];
   children?: ProcessStep[];

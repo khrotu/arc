@@ -3,7 +3,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { loadDifficultyModel, estimateDifficulty } from "../src/model-router/tfidf.js";
-import { routePrompt, tierFallbackScore, qualityForPreset, ROUTER_QUALITY_PRESETS } from "../src/model-router/model-router.js";
+import { routePrompt, tierFallbackScore, qualityForPreset } from "../src/model-router/model-router.js";
 import { loadCalibrationModel, loadCapabilityModel, requiredScore } from "../src/model-router/calibration.js";
 import { loadDomainModel, classifyDomain, domainScores } from "../src/model-router/domain.js";
 import { lookupIntelligence, matchIntelligence, setAAList, getAAList, consolidateOpenRouterModels, ensureAAList, type AAModel } from "../src/model-router/aa.js";
@@ -95,19 +95,21 @@ describe("router policy", () => {
     ];
     expect(routePrompt("what is 2+2", model, weak, { qualityBias: "off" }).modelId).toBe("y");
   });
+  it("handles empty and unscored fleets without throwing", () => {
+    const model = loadModel();
+    const empty = routePrompt("", model, [], { qualityBias: "off" });
+    expect(empty.modelId).toBe("");
+    expect(empty.confidence).toBe(0);
+    const unscored = [{ modelId: "w", score: 0, cost: 0 }];
+    expect(routePrompt("what is 2+2", model, unscored, { qualityBias: "off" }).modelId).toBe("w");
+  });
   it("falls back by tier for unknown models", () => {
-    expect(tierFallbackScore("heavy")).toBeGreaterThan(tierFallbackScore("default"));
-    expect(tierFallbackScore("default")).toBeGreaterThan(tierFallbackScore("light"));
-    expect(tierFallbackScore("light")).toBeGreaterThan(tierFallbackScore("free"));
+    expect(tierFallbackScore("max")).toBeGreaterThan(tierFallbackScore("high"));
+    expect(tierFallbackScore("high")).toBeGreaterThan(tierFallbackScore("medium"));
+    expect(tierFallbackScore("medium")).toBeGreaterThan(tierFallbackScore("low"));
   });
 });
 describe("router quality preset", () => {
-  it("merges bias + quality into one understandable preset", () => {
-    expect(ROUTER_QUALITY_PRESETS.balanced.bias).toBe("off");
-    expect(ROUTER_QUALITY_PRESETS.balanced.qualityDelta).toBe(0);
-    expect(ROUTER_QUALITY_PRESETS.economy.bias).toBe("prefer-cheap");
-    expect(ROUTER_QUALITY_PRESETS.power.bias).toBe("prefer-powerful");
-  });
   it("qualityForPreset is monotone in power and clamped to [0.6, 0.95]", () => {
     const qEco = qualityForPreset("economy", "high");
     const qBal = qualityForPreset("balanced", "high");
@@ -197,29 +199,26 @@ describe("router v2 calibration", () => {
 });
 describe("router aa list", () => {
   const SEED: AAModel[] = [
-    { name: "Claude Opus 5", slug: "claude-opus-5", provider: "anthropic", score: 63 },
-    { name: "Claude Sonnet 5", slug: "claude-sonnet-5", provider: "anthropic", score: 55 },
-    { name: "GLM 5.2", slug: "glm-5-2", provider: "z-ai", score: 53 },
-    { name: "DeepSeek V4 Flash", slug: "deepseek-v4-flash", provider: "deepseek", score: 52 },
-    { name: "Gemma 4 31B", slug: "gemma-4-31b", provider: "google", score: 30 },
-    { name: "Nemotron 3 Nano", slug: "nemotron-3-nano", provider: "nvidia", score: 15 },
+    { name: "Krill Code 1", slug: "krill-code-1", provider: "krill-lm", score: 63 },
+    { name: "Krill Write 1", slug: "krill-write-1", provider: "krill-lm", score: 55 },
+    { name: "Krill Decision 1", slug: "krill-decision-1", provider: "krill-lm", score: 53 },
   ];
   beforeAll(() => {
     setAAList(SEED);
   });
   it("matches configured model ids and labels", () => {
-    expect(lookupIntelligence("glm-5-2")?.score).toBe(53);
-    expect(lookupIntelligence("deepseek-v4-flash")?.score).toBe(52);
-    expect(lookupIntelligence("whatever", "Claude Opus 5")?.score).toBe(63);
+    expect(lookupIntelligence("krill-decision-1")?.score).toBe(53);
+    expect(lookupIntelligence("krill-write-1")?.score).toBe(55);
+    expect(lookupIntelligence("whatever", "Krill Code 1")?.score).toBe(63);
     expect(lookupIntelligence("unknown-model")).toBeUndefined();
   });
   it("fuzzy-matches suffixed ids and approximate labels", () => {
-    expect(matchIntelligence("gemma-4-31b-mr204qvj", "Gemma 4 31B")?.confidence).toBe(1);
-    const nemotron = matchIntelligence("nemotron-3-nano-mqwcj2ru", "Nemotron 3 Nano");
-    expect(nemotron?.entry.name).toBe("Nemotron 3 Nano");
-    expect(nemotron!.confidence).toBeGreaterThan(0.5);
-    const sonnet = matchIntelligence("claude-sonnet-4-5", "Claude Sonnet 4.5");
-    expect(sonnet?.confidence).toBeGreaterThan(0.5);
+    expect(matchIntelligence("krill-code-1-mr204qvj", "Krill Code 1")?.confidence).toBe(1);
+    const decision = matchIntelligence("krill-decision-1-mqwcj2ru", "Krill Decision 1");
+    expect(decision?.entry.name).toBe("Krill Decision 1");
+    expect(decision!.confidence).toBeGreaterThan(0.5);
+    const write = matchIntelligence("krill-write-1-2", "Krill Write 1.2");
+    expect(write?.confidence).toBeGreaterThan(0.5);
   });
 });
 describe("openrouter consolidation", () => {
@@ -229,14 +228,14 @@ describe("openrouter consolidation", () => {
   const FULL = { intelligence_index: 60, coding_index: 50, agentic_index: 40 };
   it("strips vendor prefixes, composes the weighted score, and sorts by score", () => {
     const rows = consolidateOpenRouterModels(payload([
-      model("anthropic/claude-fable-5.1", "Anthropic: Claude Fable 5.1", FULL),
-      model("z-ai/glm-5.3", "Z.ai: GLM 5.3", { intelligence_index: 59.5, coding_index: 55, agentic_index: 45 }),
-      model("qwen/qwen3.8-27b", "Qwen: Qwen3.8 27B", { intelligence_index: 52 }),
+      model("krill-lm/krill-code-1", "Krill LM: Krill Code 1", FULL),
+      model("krill-lm/krill-write-1", "Krill LM: Krill Write 1", { intelligence_index: 59.5, coding_index: 55, agentic_index: 45 }),
+      model("krill-lm/krill-decision-1", "Krill LM: Krill Decision 1", { intelligence_index: 52 }),
     ]));
     expect(rows.map((r) => ({ name: r.name, slug: r.slug, provider: r.provider, score: r.score }))).toEqual([
-      { name: "GLM 5.3", slug: "glm-5.3", provider: "z-ai", score: 54.3 },
-      { name: "Claude Fable 5.1", slug: "claude-fable-5.1", provider: "anthropic", score: 52 },
-      { name: "Qwen3.8 27B", slug: "qwen3.8-27b", provider: "qwen", score: 52 },
+      { name: "Krill Write 1", slug: "krill-write-1", provider: "krill-lm", score: 54.3 },
+      { name: "Krill Code 1", slug: "krill-code-1", provider: "krill-lm", score: 52 },
+      { name: "Krill Decision 1", slug: "krill-decision-1", provider: "krill-lm", score: 52 },
     ]);
     expect(rows[0].aa).toEqual({ intelligence: 59.5, coding: 55, agentic: 45 });
   });
@@ -259,15 +258,15 @@ describe("openrouter consolidation", () => {
   });
   it("keeps paid and free variants as separate rows, skips unscored and malformed rows", () => {
     const rows = consolidateOpenRouterModels(payload([
-      model("z-ai/glm-5.3:batch", "Z.ai: GLM 5.3 (batch)", FULL),
-      model("z-ai/glm-5.3:free", "Z.ai: GLM 5.3 (free)", FULL),
-      model("z-ai/glm-5.3", "Z.ai: GLM 5.3", FULL),
+      model("krill-lm/krill-code-1:batch", "Krill LM: Krill Code 1 (batch)", FULL),
+      model("krill-lm/krill-code-1:free", "Krill LM: Krill Code 1 (free)", FULL),
+      model("krill-lm/krill-code-1", "Krill LM: Krill Code 1", FULL),
       model("x/unscored", "X: Unscored", null),
       model("x/noindexes", "X: No Indexes", { design_arena: 1 }),
       model("nopercent", "No Slash", FULL),
       { id: "x/no-name", benchmarks: { artificial_analysis: { intelligence_index: 50 } } },
     ]));
-    expect(rows.map((r) => r.slug)).toEqual(["glm-5.3", "glm-5.3:batch", "glm-5.3:free", "no-name"]);
+    expect(rows.map((r) => r.slug)).toEqual(["krill-code-1", "krill-code-1:batch", "krill-code-1:free", "no-name"]);
   });
   it("keeps the highest score when names collide", () => {
     const rows = consolidateOpenRouterModels(payload([
@@ -284,9 +283,9 @@ describe("openrouter consolidation", () => {
 });
 describe("aa live loader", () => {
   const dir = () => fs.mkdtempSync(path.join(os.tmpdir(), "arc-aa-"));
-  const SEED_MODELS: AAModel[] = [{ name: "Claude Opus 5", slug: "claude-opus-5", provider: "anthropic", score: 63 }];
+  const SEED_MODELS: AAModel[] = [{ name: "Krill Code 1", slug: "krill-code-1", provider: "krill-lm", score: 63 }];
   const FILLER = Array.from({ length: 60 }, (_, i) => ({ id: `v${i}/m${i}`, name: `V: M${i}`, created: 1788000000, benchmarks: { artificial_analysis: { intelligence_index: 10 + i / 10 } } }));
-  const FIXTURE = JSON.stringify({ data: [...FILLER, { id: "anthropic/claude-opus-5", name: "Anthropic: Claude Opus 5", created: 1788000000, benchmarks: { artificial_analysis: { intelligence_index: 63 } } }] });
+  const FIXTURE = JSON.stringify({ data: [...FILLER, { id: "krill-lm/krill-code-1", name: "Krill LM: Krill Code 1", created: 1788000000, benchmarks: { artificial_analysis: { intelligence_index: 63 } } }] });
   const fetchOk = (body: string): typeof fetch =>
     (async () => new Response(body, { status: 200 })) as unknown as typeof fetch;
   it("fetches and caches the model list", async () => {
@@ -295,7 +294,7 @@ describe("aa live loader", () => {
     const impl = (async () => { calls++; return new Response(FIXTURE, { status: 200 }); }) as unknown as typeof fetch;
     expect(await ensureAAList({ fetchImpl: impl, dir: d })).toBe(true);
     expect(calls).toBe(1);
-    expect(lookupIntelligence("claude-opus-5")?.score).toBe(63);
+    expect(lookupIntelligence("krill-code-1")?.score).toBe(63);
     const cache = JSON.parse(fs.readFileSync(path.join(d, "aa-scores.json"), "utf8")) as { models: AAModel[]; fetched: number };
     expect(cache.models.length).toBeGreaterThan(50);
   });
@@ -303,23 +302,23 @@ describe("aa live loader", () => {
     const d = dir();
     fs.writeFileSync(path.join(d, "aa-scores.json"), JSON.stringify({ fetched: Date.now(), models: SEED_MODELS }));
     expect(await ensureAAList({ fetchImpl: fetchOk(FIXTURE), dir: d })).toBe(false);
-    expect(lookupIntelligence("claude-opus-5")?.score).toBe(63);
+    expect(lookupIntelligence("krill-code-1")?.score).toBe(63);
   });
   it("refreshes a stale cache and keeps data on fetch failure", async () => {
     const d = dir();
     fs.writeFileSync(path.join(d, "aa-scores.json"), JSON.stringify({ fetched: Date.now() - 8 * 24 * 60 * 60 * 1000, models: SEED_MODELS }));
     const fail = (async () => new Response("", { status: 500 })) as unknown as typeof fetch;
     expect(await ensureAAList({ fetchImpl: fail, dir: d })).toBe(false);
-    expect(lookupIntelligence("claude-opus-5")?.score).toBe(63);
+    expect(lookupIntelligence("krill-code-1")?.score).toBe(63);
     expect(await ensureAAList({ fetchImpl: fetchOk(FIXTURE), dir: d })).toBe(true);
-    expect(lookupIntelligence("claude-opus-5")?.score).toBe(63);
+    expect(lookupIntelligence("krill-code-1")?.score).toBe(63);
   });
   it("starts empty and stays empty when nothing ever loads", async () => {
     setAAList([]);
     const d = dir();
     expect(await ensureAAList({ fetchImpl: fetchOk("{}"), dir: d })).toBe(false);
     expect(getAAList()).toEqual([]);
-    expect(lookupIntelligence("claude-opus-5")).toBeUndefined();
+    expect(lookupIntelligence("krill-code-1")).toBeUndefined();
   });
   it("dedupes concurrent refreshes", async () => {
     const d = dir();

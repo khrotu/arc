@@ -10,21 +10,20 @@ if (!root) {
       document.body.querySelector("pre[data-arc-err]")?.remove();
     }
   };
-  window.addEventListener("error", (ev) => {
+  const errCss = "color:#f88;padding:12px;white-space:pre-wrap;font:12px monospace;background:#2a1010;border:1px solid #f44;margin:8px;border-radius:4px;";
+  const showErr = (text: string) => {
     capErrors();
     const el = document.createElement("pre");
     el.setAttribute("data-arc-err", "1");
-    el.style.cssText = "color:#f88;padding:12px;white-space:pre-wrap;font:12px monospace;background:#2a1010;border:1px solid #f44;margin:8px;border-radius:4px;";
-    el.textContent = `[arc webview error]\n${(ev as ErrorEvent).error?.stack ?? ev.message}`;
+    el.style.cssText = errCss;
+    el.textContent = text;
     document.body.appendChild(el);
+  };
+  window.addEventListener("error", (ev) => {
+    showErr(`[arc webview error]\n${(ev as ErrorEvent).error?.stack ?? ev.message}`);
   });
   window.addEventListener("unhandledrejection", (ev) => {
-    capErrors();
-    const el = document.createElement("pre");
-    el.setAttribute("data-arc-err", "1");
-    el.style.cssText = "color:#f88;padding:12px;white-space:pre-wrap;font:12px monospace;background:#2a1010;border:1px solid #f44;margin:8px;border-radius:4px;";
-    el.textContent = `[arc webview unhandled rejection]\n${(ev.reason as Error)?.stack ?? String(ev.reason)}`;
-    document.body.appendChild(el);
+    showErr(`[arc webview unhandled rejection]\n${(ev.reason as Error)?.stack ?? String(ev.reason)}`);
   });
   try {
     const mode = (root.getAttribute("data-mode") as "sidebar" | "fullscreen") || "sidebar";

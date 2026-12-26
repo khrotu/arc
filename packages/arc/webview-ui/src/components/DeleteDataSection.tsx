@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
-import type { RpcClient, HostEvent } from "../rpc";
+import { Section } from "./primitives";
+import type { RpcClient } from "../rpc";
 type DeleteTarget = { id: "chats" | "keys" | "checkpoints" | "agentState"; label: string; meta: string };
 const TARGETS: DeleteTarget[] = [
   { id: "chats", label: "Chat history", meta: "all saved chats" },
@@ -12,13 +13,11 @@ function DeleteDataSection({ client }: { client: RpcClient }) {
   const [confirming, setConfirming] = useState(false);
   const [status, setStatus] = useState<{ kind: "idle" | "working" | "done" | "error"; text?: string }>({ kind: "idle" });
   useEffect(() => {
-    const off = client.on((e: HostEvent) => {
-      if (e.type === "data/deleteResult") {
-        if (e.error) setStatus({ kind: "error", text: e.error });
-        else if (!e.deleted.length) setStatus({ kind: "idle" });
-        else setStatus({ kind: "done", text: `Deleted: ${e.deleted.join(", ")}` });
-        setConfirming(false);
-      }
+    const off = client.onType("data/deleteResult", (e) => {
+      if (e.error) setStatus({ kind: "error", text: e.error });
+      else if (!e.deleted.length) setStatus({ kind: "idle" });
+      else setStatus({ kind: "done", text: `Deleted: ${e.deleted.join(", ")}` });
+      setConfirming(false);
     });
     return off;
   }, [client]);
@@ -50,9 +49,9 @@ function DeleteDataSection({ client }: { client: RpcClient }) {
     });
   };
   return (
-    <section className="arc-section" data-section-slug="delete-user-data">
+    <Section title="Delete user data" description="Permanently remove local Arc data.">
       <div className="arc-row-main" style={{ marginBottom: 8 }}>
-        <span className="arc-row-label">Delete user data</span>
+        <span className="arc-row-meta">Choose what to remove.</span>
         <span className="arc-spacer" />
         <button className="arc-btn" style={{ fontSize: 11, padding: "2px 10px" }} onClick={toggleAll}>{checked.size === TARGETS.length ? "Deselect all" : "Select all"}</button>
       </div>
@@ -72,9 +71,9 @@ function DeleteDataSection({ client }: { client: RpcClient }) {
       {status.kind === "done" && <p className="arc-section-desc" style={{ color: "var(--vscode-charts-green, var(--vscode-descriptionForeground))" }}>{status.text}</p>}
       {status.kind === "working" && <p className="arc-section-desc">{status.text}</p>}
       <div style={{ display: "flex", justifyContent: "flex-end", marginTop: 8 }}>
-        <button className="arc-btn" style={confirming ? { borderColor: "var(--vscode-errorForeground)", color: "var(--vscode-errorForeground)" } : undefined} disabled={status.kind === "working" || checked.size === 0} onClick={startDelete}>{confirming ? "Confirm delete" : "Delete selected"}</button>
+        <button className={`arc-btn${confirming ? " is-danger" : ""}`} disabled={status.kind === "working" || checked.size === 0} onClick={startDelete}>{confirming ? "Confirm delete" : "Delete selected"}</button>
       </div>
-    </section>
+    </Section>
   );
 }
 export { DeleteDataSection };

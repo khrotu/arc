@@ -1,4 +1,5 @@
 import type { ProviderKind } from "../protocol/protocol.js";
+import { settled } from "../util/error.js";
 export interface RetryPolicy {
   maxRetries: number;
   baseDelayMs: number;
@@ -17,14 +18,14 @@ export function isRetryableStatus(status: number): boolean {
   return status === 429 || status === 408 || (status >= 500 && status < 600);
 }
 export function parseRetryAfterMs(value: string | null | undefined): number | undefined {
-  if (!value) return undefined;
+  if (!value) return;
   const trimmed = value.trim();
-  if (!trimmed) return undefined;
+  if (!trimmed) return;
   const seconds = Number(trimmed);
   if (Number.isFinite(seconds)) return Math.min(Math.max(0, seconds * 1000), 300_000);
   const dateMs = Date.parse(trimmed);
   if (Number.isFinite(dateMs)) return Math.min(Math.max(0, dateMs - Date.now()), 300_000);
-  return undefined;
+  return;
 }
 export function computeBackoffDelay(attempt: number, policy: RetryPolicy = DEFAULT_RETRY_POLICY, retryAfterMs?: number): number {
   if (retryAfterMs !== undefined && Number.isFinite(retryAfterMs)) return Math.min(retryAfterMs, 300_000);
@@ -77,7 +78,7 @@ export async function withRetry(
     const retryable = isRetryableStatus(res.status);
     if (!retryable || attempt >= policy.maxRetries) return res;
     if (opts?.budget && !opts.budget.tryConsume()) return res;
-    await res.body?.cancel().catch(() => undefined);
+    await settled(res.body?.cancel());
     const retryAfterMs = parseRetryAfterMs(res.headers?.get?.("retry-after"));
     const delayMs = computeBackoffDelay(attempt, policy, retryAfterMs);
     opts?.onRetry?.({ attempt, status: res.status, retryAfterMs, delayMs });

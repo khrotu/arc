@@ -10,9 +10,9 @@ function cacheKey(kind: ProviderKind, apiKey: string): string {
   return `${kind}:${apiKey.length}:${apiKey.slice(0, 4)}${apiKey.slice(-4)}`;
 }
 function extractOrgId(payload: unknown, kind: ProviderKind): string | undefined {
-  if (!payload || typeof payload !== "object" || Array.isArray(payload)) return undefined;
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) return;
   const providers = (payload as { providers?: unknown }).providers;
-  if (!providers || typeof providers !== "object" || Array.isArray(providers)) return undefined;
+  if (!providers || typeof providers !== "object" || Array.isArray(providers)) return;
   const rec = providers as Record<string, unknown>;
   const order = kind === "opencode-go" ? ["opencode-go", "opencode"] : ["opencode", "opencode-go"];
   for (const name of order) {
@@ -23,16 +23,16 @@ function extractOrgId(payload: unknown, kind: ProviderKind): string | undefined 
     const orgId = (headers as Record<string, unknown>)["x-opencode-org-id"];
     if (typeof orgId === "string" && orgId.length > 0) return orgId;
   }
-  return undefined;
+  return;
 }
 export async function resolveOpencodeOrgId(
   kind: ProviderKind,
   apiKey: string | undefined,
   fetchFn: typeof fetch = fetch,
 ): Promise<string | undefined> {
-  if (!debugOverrideActive()) return undefined;
-  if (!apiKey) return undefined;
-  if (kind !== "opencode" && kind !== "opencode-go") return undefined;
+  if (!debugOverrideActive()) return;
+  if (!apiKey) return;
+  if (kind !== "opencode" && kind !== "opencode-go") return;
   const key = cacheKey(kind, apiKey);
   const hit = cache.get(key);
   if (hit) {
@@ -52,8 +52,8 @@ export async function resolveOpencodeOrgId(
   } catch { }
   cache.set(key, { at: Date.now(), orgId });
   if (cache.size > 50) {
-    const oldest = cache.keys().next().value as string | undefined;
-    if (oldest !== undefined) cache.delete(oldest);
+    const next = cache.keys().next();
+    if (!next.done) cache.delete(next.value);
   }
   return orgId;
 }

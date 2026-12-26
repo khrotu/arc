@@ -20,13 +20,12 @@ export async function appendNote(workspaceRoot: string, text: string): Promise<{
     lines = raw.split(/\r?\n/).filter(Boolean);
   } catch { }
   const line = `- [${formatStamp(new Date())}] ${clean}`;
+  const tail = lines.length ? lines[lines.length - 1] : "";
   const textOf = (l: string): string => {
     const i = l.indexOf("] ");
     return i === -1 ? l : l.slice(i + 2);
   };
-  if (lines.length > 0 && textOf(lines[lines.length - 1]) === textOf(line)) {
-    return { index: lines.length - 1, total: lines.length };
-  }
+  if (tail && textOf(tail) === clean) return { index: lines.length - 1, total: lines.length };
   lines.push(line);
   if (lines.length > MAX_NOTES) lines = lines.slice(-MAX_NOTES);
   await fs.mkdir(path.dirname(p), { recursive: true });

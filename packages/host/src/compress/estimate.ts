@@ -33,7 +33,7 @@ export function estimateTokenCount(text: string): number {
   let charsPerToken = CHARS_PER_TOKEN_PROSE;
   if (looksJson(text)) charsPerToken = CHARS_PER_TOKEN_JSON;
   else if (looksCode(text)) charsPerToken = CHARS_PER_TOKEN_CODE;
-  let tokens = nonCjk / charsPerToken + cjk; 
+  let tokens = nonCjk / charsPerToken + cjk;
   tokens += ((text.match(URL_RE) ?? []).length * 8) / charsPerToken;
   tokens += (text.match(UUID_RE) ?? []).length * 2;
   tokens += 4;

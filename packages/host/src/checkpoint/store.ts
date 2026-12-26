@@ -3,18 +3,24 @@ import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { resolveAuthorizedPath } from "../security/path-policy.js";
 import { loadArcIgnore } from "../util/arcignore.js";
+import { LruCache } from "../util/lru.js";
+import type { TodoState } from "../todo/state.js";
+import { settled } from "../util/error.js";
 export interface TurnSnapshot {
   turnId: string;
   ts: number;
   files: Record<string, string>;
   root: string;
-  todoItems?: { id: string; text: string; state: "pending" | "in_progress" | "done" | "skipped" | "blocked" | "failed" }[];
+  todoItems?: { id: string; text: string; state: TodoState }[];
   label?: string;
+  sessionId?: string;
+  changed?: string[];
 }
 export interface RestoreResult {
   restored: string[];
   conflicts: string[];
   errors?: string[];
+  skipped?: string[];
 }
 export interface CheckpointStoreOptions {
   dir: string;
@@ -22,8 +28,35 @@ export interface CheckpointStoreOptions {
   decrypt?: (content: Buffer) => Promise<Buffer>;
 }
 export class CheckpointStore {
-  private metaCache = new Map<string, Map<string, TurnSnapshot>>();
+  private metaCache = new LruCache<string, Map<string, TurnSnapshot>>({ max: 50 });
+  private hashCache = new LruCache<string, { mtimeMs: number; size: number; hash: string }>({ max: 5000 });
   constructor(private opts: CheckpointStoreOptions) {}
+  private async writeMetaFile(metaPath: string, snap: TurnSnapshot): Promise<void> {
+    const plain = Buffer.from(JSON.stringify(snap), "utf-8");
+    const payload = this.opts.encrypt ? await this.opts.encrypt(plain) : plain;
+    const tmpMeta = `${metaPath}.tmp.${process.pid}.${Math.floor(Math.random() * 0xffffffff).toString(16)}`;
+    try {
+      await fs.writeFile(tmpMeta, payload, { mode: 0o600 });
+      await fs.rename(tmpMeta, metaPath);
+    } finally {
+      await settled(fs.unlink(tmpMeta));
+    }
+  }
+  private async readMetaFile(metaPath: string): Promise<TurnSnapshot> {
+    const raw = await fs.readFile(metaPath);
+    if (!this.opts.decrypt) return JSON.parse(raw.toString("utf-8")) as TurnSnapshot;
+    try {
+      const plain = await this.opts.decrypt(raw);
+      return JSON.parse(plain.toString("utf-8")) as TurnSnapshot;
+    } catch {
+      const snap = JSON.parse(raw.toString("utf-8")) as TurnSnapshot;
+      if (!snap || typeof snap !== "object" || !snap.files) throw new Error("Unable to decrypt checkpoint meta");
+      try {
+        await this.writeMetaFile(metaPath, snap);
+      } catch { }
+      return snap;
+    }
+  }
   static hash(content: string | Buffer): string {
     return crypto.createHash("sha256").update(content).digest("hex").slice(0, 32);
   }
@@ -42,7 +75,7 @@ export class CheckpointStore {
     await Promise.all(workers);
     return out;
   }
-  async snapshot(turnId: string, root: string, files: string[], todoItems?: TurnSnapshot["todoItems"], label?: string): Promise<TurnSnapshot> {
+  async snapshot(turnId: string, root: string, files: string[], todoItems?: TurnSnapshot["todoItems"], label?: string, sessionId?: string): Promise<TurnSnapshot> {
     const prev = await this.load(root, turnId);
     const map: Record<string, string> = { ...(prev?.files ?? {}) };
     let effectiveFiles = files;
@@ -53,18 +86,41 @@ export class CheckpointStore {
       }
     } catch { }
     await this.eachLimit(effectiveFiles, 32, async (rel) => {
-      const abs = resolveAuthorizedPath(root, rel);
+      let abs: string;
+      try {
+        abs = resolveAuthorizedPath(root, rel);
+      } catch {
+        return;
+      }
+      try {
+        const lst = await fs.lstat(abs).catch(() => undefined);
+        if (lst?.isSymbolicLink()) return;
+      } catch { }
       let content: Buffer;
       try {
+        const st = await fs.stat(abs);
+        if (!st.isFile()) {
+          if (!(rel in map)) map[rel] = "__none__";
+          return;
+        }
+        const cached = this.hashCache.get(abs);
+        if (cached && cached.mtimeMs === st.mtimeMs && cached.size === st.size) {
+          try {
+            await settled(fs.stat(this.blobPath(cached.hash)));
+            map[rel] = cached.hash;
+            return;
+          } catch { }
+        }
         content = await fs.readFile(abs);
+        const h = CheckpointStore.hash(content);
+        this.hashCache.set(abs, { mtimeMs: st.mtimeMs, size: st.size, hash: h });
+        map[rel] = h;
+        await fs.mkdir(path.dirname(this.blobPath(h)), { recursive: true, mode: 0o700 });
+        await this.writeBlob(h, content);
       } catch {
         map[rel] = "__none__";
         return;
       }
-      const h = CheckpointStore.hash(content);
-      map[rel] = h;
-      await fs.mkdir(path.dirname(this.blobPath(h)), { recursive: true, mode: 0o700 });
-      await this.writeBlob(h, content);
     });
     const snap: TurnSnapshot = { turnId, ts: Date.now(), files: map, root };
     const fresh = new Set(effectiveFiles);
@@ -80,15 +136,12 @@ export class CheckpointStore {
     if (todoItems !== undefined) snap.todoItems = todoItems;
     else if (prev?.todoItems) snap.todoItems = prev.todoItems;
     if (label || prev?.label) snap.label = label ?? prev?.label;
+    if (sessionId !== undefined) snap.sessionId = sessionId;
+    else if (prev?.sessionId) snap.sessionId = prev.sessionId;
+    if (prev?.changed?.length) snap.changed = [...prev.changed];
     const metaPath = this.metaPath(root, turnId);
     await fs.mkdir(path.dirname(metaPath), { recursive: true, mode: 0o700 });
-    const tmpMeta = `${metaPath}.tmp.${process.pid}.${Math.floor(Math.random() * 0xffffffff).toString(16)}`;
-    try {
-      await fs.writeFile(tmpMeta, JSON.stringify(snap), { encoding: "utf-8", mode: 0o600 });
-      await fs.rename(tmpMeta, metaPath);
-    } finally {
-      await fs.unlink(tmpMeta).catch(() => undefined);
-    }
+    await this.writeMetaFile(metaPath, snap);
     this.cacheFor(root).set(turnId, snap);
     return snap;
   }
@@ -102,8 +155,9 @@ export class CheckpointStore {
       return [];
     }
     const cache = this.cacheFor(root);
+    const seen = new Set(ids);
     for (const id of [...cache.keys()]) {
-      if (!ids.includes(id)) cache.delete(id);
+      if (!seen.has(id)) cache.delete(id);
     }
     const loaded = await Promise.all(ids.map(async (id) => ({ id, snap: await this.load(root, id).catch(() => undefined) })));
     loaded.sort((a, b) => (b.snap?.ts ?? 0) - (a.snap?.ts ?? 0) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
@@ -113,9 +167,8 @@ export class CheckpointStore {
     const cached = this.cacheFor(root).get(turnId);
     if (cached) return structuredClone(cached);
     try {
-      const raw = await fs.readFile(this.metaPath(root, turnId), "utf-8");
-      const snap = JSON.parse(raw) as TurnSnapshot;
-      if (!snap || typeof snap !== "object" || !snap.files || typeof snap.files !== "object") return undefined;
+      const snap = await this.readMetaFile(this.metaPath(root, turnId));
+      if (!snap || typeof snap !== "object" || !snap.files || typeof snap.files !== "object") return;
       for (const [rel, hash] of Object.entries(snap.files)) {
         if (typeof rel !== "string" || typeof hash !== "string" || !CheckpointStore.isBlobHash(hash)) {
           delete snap.files[rel];
@@ -124,7 +177,7 @@ export class CheckpointStore {
       this.cacheFor(root).set(turnId, snap);
       return structuredClone(snap);
     } catch {
-      return undefined;
+      return;
     }
   }
   async restoreSingleFile(root: string, rel: string, hash: string): Promise<RestoreResult> {
@@ -137,11 +190,22 @@ export class CheckpointStore {
   async restore(root: string, turnId: string): Promise<RestoreResult> {
     const snap = await this.load(root, turnId);
     if (!snap) throw new Error(`No snapshot for turn ${turnId}`);
-    const result = await this.restoreFiles(root, [snap]);
+    const toRestore = this.filterToChanged(snap);
+    const result = await this.restoreFiles(root, [{ ...snap, files: toRestore }]);
     if (!result.errors?.length) {
       await this.deleteNewerThan(root, turnId);
     }
     return result;
+  }
+  private filterToChanged(snap: TurnSnapshot): Record<string, string> {
+    if (!snap.changed?.length) return snap.files;
+    const set = new Set(snap.changed.map((c) => c.replace(/\\/g, "/")));
+    const out: Record<string, string> = {};
+    for (const [rel, h] of Object.entries(snap.files)) {
+      const norm = rel.replace(/\\/g, "/");
+      if (set.has(rel) || set.has(norm)) out[rel] = h;
+    }
+    return out;
   }
   async restoreRange(root: string, afterTs: number, beforeTs: number): Promise<RestoreResult> {
     const all = await this.listTurns(root);
@@ -155,35 +219,160 @@ export class CheckpointStore {
     const chosen = new Map<string, string>();
     for (const s of targets) {
       for (const [rel, h] of Object.entries(s.files)) {
-        chosen.set(rel, h);
+        if (!chosen.has(rel)) chosen.set(rel, h);
       }
     }
-    const ordered: TurnSnapshot[] = [{ turnId: "(range)", ts: targets[0].ts, root, files: Object.fromEntries(chosen) }];
+    const changedUnion = new Set<string>();
+    let hasChangedInfo = false;
+    let hasLegacy = false;
+    for (const s of targets) {
+      if (Array.isArray(s.changed)) {
+        hasChangedInfo = true;
+        for (const c of s.changed) changedUnion.add(c.replace(/\\/g, "/"));
+      } else {
+        hasLegacy = true;
+      }
+    }
+    let files = Object.fromEntries(chosen);
+    if (hasChangedInfo && !hasLegacy) {
+      const filtered: Record<string, string> = {};
+      for (const [rel, h] of Object.entries(files)) {
+        const norm = rel.replace(/\\/g, "/");
+        if (changedUnion.has(rel) || changedUnion.has(norm)) filtered[rel] = h;
+      }
+      files = filtered;
+    } else if (hasChangedInfo && hasLegacy) {
+      const legacyFiles = new Set<string>();
+      for (const s of targets) {
+        if (!Array.isArray(s.changed)) {
+          for (const rel of Object.keys(s.files)) legacyFiles.add(rel.replace(/\\/g, "/"));
+        }
+      }
+      const filtered: Record<string, string> = {};
+      for (const [rel, h] of Object.entries(files)) {
+        const norm = rel.replace(/\\/g, "/");
+        if (changedUnion.has(rel) || changedUnion.has(norm) || legacyFiles.has(rel) || legacyFiles.has(norm)) filtered[rel] = h;
+      }
+      files = filtered;
+    }
+    const ordered: TurnSnapshot[] = [{ turnId: "(range)", ts: targets[0].ts, root, files }];
     const result = await this.restoreFiles(root, ordered);
     if (!result.errors?.length) {
       await Promise.all(targets.map(async (t) => {
-        await fs.unlink(this.metaPath(root, t.turnId)).catch(() => undefined);
+        await settled(fs.unlink(this.metaPath(root, t.turnId)));
         this.cacheFor(root).delete(t.turnId);
       }));
       await this.gcBlobs(root);
     }
     return result;
   }
+  async snapshotWorkspace(turnId: string, root: string, opts: { sessionId?: string; todoItems?: TurnSnapshot["todoItems"]; label?: string } = {}): Promise<TurnSnapshot> {
+    const prev = await this.load(root, turnId);
+    const already = new Set(Object.keys(prev?.files ?? {}));
+    let discovered: string[] = [];
+    try {
+      const { listCheckpointFiles } = await import("./workspace.js");
+      discovered = await listCheckpointFiles(root);
+    } catch {
+      discovered = [];
+    }
+    const fresh = discovered.filter((rel) => !already.has(rel) && !already.has(rel.replace(/\\/g, "/")));
+    if (!fresh.length) {
+      if (!prev) {
+        return this.snapshot(turnId, root, [], opts.todoItems, opts.label, opts.sessionId);
+      }
+      return structuredClone(prev);
+    }
+    return this.snapshot(turnId, root, fresh, opts.todoItems ?? prev?.todoItems, opts.label ?? prev?.label, opts.sessionId ?? prev?.sessionId);
+  }
+  async recordAbsent(turnId: string, root: string, rels: string[], sessionId?: string): Promise<TurnSnapshot | undefined> {
+    const prev = await this.load(root, turnId);
+    if (!prev) return;
+    let changed = false;
+    for (const raw of rels) {
+      const rel = raw.replace(/\\/g, "/");
+      if (!(rel in prev.files)) {
+        prev.files[rel] = "__none__";
+        changed = true;
+      }
+    }
+    if (!changed) return structuredClone(prev);
+    if (sessionId !== undefined) prev.sessionId = sessionId;
+    prev.ts = Date.now();
+    const metaPath = this.metaPath(root, turnId);
+    await fs.mkdir(path.dirname(metaPath), { recursive: true, mode: 0o700 });
+    await this.writeMetaFile(metaPath, prev);
+    this.cacheFor(root).set(turnId, prev);
+    return structuredClone(prev);
+  }
+  async addChanged(turnId: string, root: string, rels: string[]): Promise<void> {
+    const prev = await this.load(root, turnId);
+    if (!prev) return;
+    if (!Array.isArray(prev.changed)) {
+      prev.changed = [];
+      const metaPathInit = this.metaPath(root, turnId);
+      await fs.mkdir(path.dirname(metaPathInit), { recursive: true, mode: 0o700 });
+      await this.writeMetaFile(metaPathInit, prev);
+      this.cacheFor(root).set(turnId, prev);
+      if (!rels.length) return;
+    }
+    if (!rels.length) return;
+    const set = new Set(prev.changed ?? []);
+    let dirty = false;
+    for (const raw of rels) {
+      const rel = raw.replace(/\\/g, "/");
+      if (!set.has(rel)) {
+        set.add(rel);
+        dirty = true;
+      }
+    }
+    if (!dirty) return;
+    prev.changed = [...set];
+    const metaPath = this.metaPath(root, turnId);
+    await fs.mkdir(path.dirname(metaPath), { recursive: true, mode: 0o700 });
+    await this.writeMetaFile(metaPath, prev);
+    this.cacheFor(root).set(turnId, prev);
+  }
+  async restoreFileMap(root: string, files: Record<string, string>): Promise<RestoreResult> {
+    const snap: TurnSnapshot = { turnId: "(filtered)", ts: Date.now(), root, files };
+    return this.restoreFiles(root, [snap]);
+  }
   private async restoreFiles(root: string, snaps: TurnSnapshot[]): Promise<RestoreResult> {
     const restored: string[] = [];
     const conflicts: string[] = [];
     const errors: string[] = [];
+    const skipped: string[] = [];
     for (const snap of snaps) {
       const entries = Object.entries(snap.files);
       const outcomes = await this.eachLimit(entries, 32, async ([rel, hash]) => {
         if (!CheckpointStore.isBlobHash(hash)) {
-          return { rel, ok: false, conflict: false, error: "invalid blob hash" };
+          return { rel, ok: false, conflict: false, skipped: false, noop: false, error: "invalid blob hash" };
         }
-        const abs = resolveAuthorizedPath(root, rel);
+        let abs: string;
         try {
+          abs = resolveAuthorizedPath(root, rel);
+        } catch (e) {
+          return { rel, ok: false, conflict: false, skipped: false, noop: false, error: (e as Error)?.message ?? String(e) };
+        }
+        try {
+          try {
+            const lst = await fs.lstat(abs).catch(() => undefined);
+            if (lst?.isSymbolicLink()) {
+              return { rel, ok: false, conflict: false, skipped: true, noop: false };
+            }
+          } catch { }
           if (hash === "__none__") {
-            await fs.unlink(abs).catch(() => undefined);
-            return { rel, ok: true, conflict: false };
+            try {
+              const lst = await fs.lstat(abs).catch(() => undefined);
+              if (lst?.isSymbolicLink()) {
+                return { rel, ok: false, conflict: false, skipped: true, noop: false };
+              }
+              if (!lst) {
+                return { rel, ok: true, conflict: false, skipped: false, noop: true };
+              }
+            } catch { }
+            await settled(fs.unlink(abs));
+            return { rel, ok: true, conflict: false, skipped: false, noop: false };
           }
           let current: Buffer | undefined;
           try {
@@ -193,43 +382,56 @@ export class CheckpointStore {
           const stored = await fs.readFile(this.blobPath(hash));
           const raw = this.opts.decrypt ? await this.opts.decrypt(stored) : stored;
           if (CheckpointStore.hash(raw) !== hash) {
-            return { rel, ok: false, conflict: false, error: "blob content hash mismatch (corrupt)" };
+            return { rel, ok: false, conflict: false, skipped: false, noop: false, error: "blob content hash mismatch (corrupt)" };
           }
           await fs.mkdir(path.dirname(abs), { recursive: true });
           let existingMode: number | undefined;
           try {
             existingMode = (await fs.stat(abs)).mode;
           } catch { }
+          await fs.writeFile(abs, raw);
           if (existingMode !== undefined) {
-            await fs.writeFile(abs, raw);
             try {
               await fs.chmod(abs, existingMode);
             } catch { }
-          } else {
-            await fs.writeFile(abs, raw);
           }
-          return { rel, ok: true, conflict };
+          return { rel, ok: true, conflict, skipped: false, noop: false };
         } catch (e) {
-          return { rel, ok: false, conflict: false, error: (e as Error)?.message ?? String(e) };
+          return { rel, ok: false, conflict: false, skipped: false, noop: false, error: (e as Error)?.message ?? String(e) };
         }
       });
       for (const o of outcomes) {
+        if (o.skipped) {
+          if (!skipped.includes(o.rel)) skipped.push(o.rel);
+          continue;
+        }
         if (!o.ok && o.error) errors.push(`${o.rel}: ${o.error}`);
-        else {
+        else if (!o.noop) {
           if (!restored.includes(o.rel)) restored.push(o.rel);
           if (o.conflict && !conflicts.includes(o.rel)) conflicts.push(o.rel);
         }
       }
     }
-    return errors.length ? { restored, conflicts, errors } : { restored, conflicts };
+    const out: RestoreResult = { restored, conflicts };
+    if (errors.length) out.errors = errors;
+    if (skipped.length) out.skipped = skipped;
+    return out;
   }
-  private async deleteNewerThan(root: string, keepTurnId: string): Promise<void> {
+  async deleteNewerThan(root: string, keepTurnId: string): Promise<void> {
     const all = await this.listTurns(root);
     const idx = all.indexOf(keepTurnId);
     if (idx <= 0) return;
     const newer = all.slice(0, idx);
     await Promise.all(newer.map(async (id) => {
-      await fs.unlink(this.metaPath(root, id)).catch(() => undefined);
+      await settled(fs.unlink(this.metaPath(root, id)));
+      this.cacheFor(root).delete(id);
+    }));
+    await this.gcBlobs(root);
+  }
+  async deleteTurns(root: string, turnIds: string[]): Promise<void> {
+    if (!turnIds.length) return;
+    await Promise.all(turnIds.map(async (id) => {
+      await settled(fs.unlink(this.metaPath(root, id)));
       this.cacheFor(root).delete(id);
     }));
     await this.gcBlobs(root);
@@ -251,7 +453,17 @@ export class CheckpointStore {
         } catch { return; }
         await Promise.all(entries.map(async (e) => {
           try {
-            const snap = JSON.parse(await fs.readFile(path.join(dir, e), "utf-8")) as TurnSnapshot;
+            const raw = await fs.readFile(path.join(dir, e));
+            let plain: Buffer;
+            if (!this.opts.decrypt) plain = raw;
+            else {
+              try {
+                plain = await this.opts.decrypt(raw);
+              } catch {
+                plain = raw;
+              }
+            }
+            const snap = JSON.parse(plain.toString("utf-8")) as TurnSnapshot;
             if (snap && snap.files && typeof snap.files === "object") {
               for (const hash of Object.values(snap.files)) {
                 if (typeof hash === "string" && CheckpointStore.isBlobHash(hash) && hash !== "__none__") referenced.add(hash);
@@ -274,6 +486,17 @@ export class CheckpointStore {
       }));
     } catch { }
   }
+  async blobContent(hash: string): Promise<Buffer | undefined> {
+    if (!CheckpointStore.isBlobHash(hash) || hash === "__none__") return;
+    try {
+      const stored = await fs.readFile(this.blobPath(hash));
+      const raw = this.opts.decrypt ? await this.opts.decrypt(stored) : stored;
+      if (CheckpointStore.hash(raw) !== hash) return;
+      return raw;
+    } catch {
+      return;
+    }
+  }
   async clear(root: string) {
     const dir = this.turnsDir(root);
     try {
@@ -285,7 +508,7 @@ export class CheckpointStore {
   async compare(root: string, turnA: string, turnB: string): Promise<{ added: string[]; removed: string[]; modified: string[] }> {
     const snapA = await this.load(root, turnA);
     const snapB = await this.load(root, turnB);
-    if (!snapA || !snapB) throw new Error("One or both snapshots not found.");
+    if (!snapA || !snapB) throw new Error("One or both snapshots not found");
     const added: string[] = [];
     const removed: string[] = [];
     const modified: string[] = [];
@@ -312,8 +535,7 @@ export class CheckpointStore {
       m.delete(oldest);
     }
     return m;
-  }
-  private blobPath(hash: string): string {
+  }  private blobPath(hash: string): string {
     return path.join(this.opts.dir, "objects", hash.slice(0, 2), `${hash}.bin`);
   }
   private async writeBlob(hash: string, content: string | Buffer): Promise<void> {
@@ -331,12 +553,12 @@ export class CheckpointStore {
       await fs.writeFile(tmp, payload, { mode: 0o600 });
       await fs.rename(tmp, blobPath);
     } finally {
-      await fs.unlink(tmp).catch(() => undefined);
+      await settled(fs.unlink(tmp));
     }
     const check = await fs.readFile(blobPath);
     const checkRaw = this.opts.decrypt ? await this.opts.decrypt(check) : check;
     if (CheckpointStore.hash(checkRaw) !== hash) {
-      await fs.unlink(blobPath).catch(() => undefined);
+      await settled(fs.unlink(blobPath));
       throw new Error(`blob verification failed for ${hash}`);
     }
   }
@@ -345,7 +567,7 @@ export class CheckpointStore {
     return path.join(this.opts.dir, "turns", id);
   }
   private metaPath(root: string, turnId: string): string {
-    if (!/^[a-zA-Z0-9][a-zA-Z0-9-]{0,127}$/.test(turnId)) throw new Error("Invalid checkpoint turn id.");
+    if (!/^[a-zA-Z0-9][a-zA-Z0-9-]{0,127}$/.test(turnId)) throw new Error("Invalid checkpoint turn id");
     return path.join(this.turnsDir(root), `${turnId}.json`);
   }
 }

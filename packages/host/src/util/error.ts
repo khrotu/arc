@@ -8,3 +8,9 @@ export function errMsg(e: unknown): string {
     return String(e);
   }
 }
+export function settled(promise: PromiseLike<unknown> | undefined): Promise<void> {
+  return Promise.resolve(promise).then(
+    () => {},
+    () => {},
+  );
+}

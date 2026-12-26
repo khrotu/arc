@@ -1,8 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { ModelRegistry } from "../routing/registry.js";
-import { pickProvider } from "../routing/router.js";
-import { streamTextOnce } from "./oneshot.js";
-import type { ChatMessage, ModelDescriptor } from "../protocol/protocol.js";
+import { collectTierModels, streamTextOnce } from "./oneshot.js";
+import type { ChatMessage } from "../protocol/protocol.js";
 export type GroupSummaryMode = "count" | "tools" | "ai";
 export const GROUP_SUMMARY_MAX_CHARS = 50;
 export async function llmGroupSummary(
@@ -10,18 +9,8 @@ export async function llmGroupSummary(
   titles: string[],
   proxyUrl?: string,
 ): Promise<string | undefined> {
-  const candidates: ModelDescriptor[] = [];
-  const seen = new Set<string>();
-  for (const tier of ["free", "light"] as const) {
-    for (const m of registry.list()) {
-      if (m.tier !== tier || seen.has(m.id)) continue;
-      if (pickProvider(registry, m)) {
-        seen.add(m.id);
-        candidates.push(m);
-      }
-    }
-  }
-  if (!candidates.length || !titles.length) return undefined;
+  const candidates = collectTierModels(registry, ["low", "medium"] as const);
+  if (!candidates.length || !titles.length) return;
   const bulletList = titles.slice(0, 60).map((t) => `- ${t}`).join("\n");
   const prompt: ChatMessage[] = [
     {
@@ -38,5 +27,5 @@ export async function llmGroupSummary(
     if (!cleaned) continue;
     return cleaned.length > GROUP_SUMMARY_MAX_CHARS ? `${cleaned.slice(0, GROUP_SUMMARY_MAX_CHARS - 1)}...` : cleaned;
   }
-  return undefined;
+  return;
 }

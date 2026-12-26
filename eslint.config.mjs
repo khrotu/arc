@@ -1,4 +1,5 @@
 import tsParser from "@typescript-eslint/parser";
+import tseslint from "@typescript-eslint/eslint-plugin";
 import stylistic from "@stylistic/eslint-plugin";
 export default [
   {
@@ -12,7 +13,12 @@ export default [
   {
     files: ["packages/**/*.ts", "packages/**/*.tsx"],
     languageOptions: { parser: tsParser },
-    plugins: { "@stylistic": stylistic },
-    rules: { indent: "off", "@stylistic/indent": ["error", 2] },
+    plugins: { "@stylistic": stylistic, "@typescript-eslint": tseslint },
+    rules: {
+      indent: "off",
+      "@stylistic/indent": ["error", 2],
+      "@typescript-eslint/no-explicit-any": "error",
+      "@typescript-eslint/ban-ts-comment": "error",
+    },
   },
 ];

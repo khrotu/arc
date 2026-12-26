@@ -1,8 +1,24 @@
 import type { ProviderKind } from "../protocol/protocol.js";
 import type { ChatMessage } from "../protocol/protocol.js";
 import { getProviderSpec } from "./catalog.js";
-import { hostWarn } from "../log/logger.js";
+import { getLogger } from "../log/logger.js";
+import { caps } from "./capability-tracker.js";
+import { detectApiStyle, isApiStyleMismatch, stripApiEndpoint, type ApiStyle } from "./api-style.js";
+const LOG = getLogger("arc.host.transport");
+let sanitizeMemo: { ref: ChatMessage[]; len: number; out: ChatMessage[] } | undefined;
+export function clearSanitizeCache(): void {
+  sanitizeMemo = undefined;
+}
 export function sanitizeToolChains(messages: ChatMessage[]): ChatMessage[] {
+  const memo = sanitizeMemo;
+  if (memo && memo.ref === messages && memo.len === messages.length) {
+    return memo.out.slice();
+  }
+  const out = sanitizeToolChainsUncached(messages);
+  sanitizeMemo = { ref: messages, len: messages.length, out };
+  return out;
+}
+function sanitizeToolChainsUncached(messages: ChatMessage[]): ChatMessage[] {
   const out: ChatMessage[] = [];
   let dropped = 0;
   for (const m of messages) {
@@ -62,7 +78,7 @@ export function sanitizeToolChains(messages: ChatMessage[]): ChatMessage[] {
   }
   const cleaned = removeIdx.size > 0 ? out.filter((_, i) => !removeIdx.has(i)) : out;
   if (dropped > 0) {
-    hostWarn(`[arc] sanitizeToolChains cleaned ${dropped} orphaned/duplicate/incomplete tool message(s) before sending to the provider`);
+    LOG.debug("Tool chains sanitized: %s dropped", dropped);
   }
   return cleaned;
 }
@@ -83,16 +99,7 @@ export interface ToolSpec {
 export const toApiToolName = (name: string): string =>
   name.replace(/_/g, "_u").replace(/\./g, "").replace(/\//g, "_s");
 export function fromApiToolName(name: string): string {
-  let out = "";
-  for (let i = 0; i < name.length; i++) {
-    if (name[i] === "_" && i + 1 < name.length) {
-      const c = name[i + 1];
-      if (c === "u") { out += "_"; i++; continue; }
-      if (c === "s") { out += "/"; i++; continue; }
-    }
-    out += name[i];
-  }
-  return out;
+  return name.replace(/_([us])/g, (m) => (m === "_u" ? "_" : "/"));
 }
 const squeezeApiToolName = (name: string): string => name.replace(/_([us])/g, "$1");
 export function createToolNameResolver(tools: { name: string }[]): (raw: string) => string {
@@ -163,12 +170,46 @@ export function transportFor(provider: import("../protocol/protocol.js").Provide
     const t = custom(provider);
     if (t) return t;
   }
-  if (provider.kind === "ollama") return ollamaTransport;
-  if (provider.kind === "anthropic") return anthropicTransport;
   if (provider.kind === "vscode-lm") {
-    throw new Error("vscode-lm transport is wired by the extension host, not the generic transportFor() helper.");
+    throw new Error("vscode-lm transport is wired by the extension host, not the generic transportFor() helper");
   }
   const spec = getProviderSpec(provider.kind);
   const base = provider.baseUrl || spec?.defaultBaseUrl || "";
-  return openAICompatibleTransport.withBase(base);
+  if (provider.kind === "ollama") return ollamaTransport.withBase(base);
+  return styleFallbackTransport(provider, base, detectApiStyle(provider, base));
+}
+function apiStyleAttempts(preferred: ApiStyle, modelKey: string): ApiStyle[] {
+  const supported = (style: ApiStyle) => caps.isSupported(modelKey, style);
+  const first: ApiStyle = supported(preferred) ? preferred : preferred === "openai" ? "anthropic" : "openai";
+  const second: ApiStyle = first === "openai" ? "anthropic" : "openai";
+  const attempts: ApiStyle[] = [first];
+  if (supported(second) || !supported(first)) attempts.push(second);
+  return attempts;
+}
+function styleFallbackTransport(provider: import("../protocol/protocol.js").ProviderConfig, base: string, preferred: ApiStyle): Transport {
+  return {
+    kind: provider.kind,
+    async stream(req) {
+      const effectiveBase = base || req.provider.baseUrl || "";
+      const remoteModel = req.model.providers.find((p) => p.id === req.provider.id)?.remoteModel ?? req.model.id;
+      const modelKey = `${req.provider.id}:${remoteModel}`;
+      const attempts = apiStyleAttempts(preferred, modelKey);
+      let lastErr: unknown;
+      for (let i = 0; i < attempts.length; i++) {
+        const style = attempts[i];
+        const targetBase = stripApiEndpoint(effectiveBase);
+        const transport = style === "anthropic" ? anthropicTransport.withBase(targetBase) : openAICompatibleTransport.withBase(targetBase);
+        try {
+          return await transport.stream(req);
+        } catch (e) {
+          lastErr = e;
+          const msg = (e as Error)?.message ?? String(e);
+          if ((e as Error)?.name === "AbortError" || i === attempts.length - 1 || !isApiStyleMismatch(msg, style)) throw e;
+          caps.markUnsupported(modelKey, style);
+          LOG.info("Provider API style fallback used: %s %s", modelKey, style);
+        }
+      }
+      throw lastErr;
+    },
+  };
 }

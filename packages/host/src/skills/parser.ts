@@ -5,19 +5,17 @@ import type { SkillMetadata } from "./types.js";
 const MAX_SKILL_MD_BYTES = 256 * 1024;
 function str(v: unknown): string | undefined {
   if (typeof v === "string") return v;
-  if (v === undefined || v === null) return undefined;
-  return String(v);
+  return v === undefined || v === null ? undefined : String(v);
 }
 export async function parseSkillMd(filePath: string, scope: "workspace" | "global"): Promise<SkillMetadata | undefined> {
   const stat = await fs.stat(filePath).catch(() => undefined);
-  if (stat && stat.size > MAX_SKILL_MD_BYTES) return undefined;
+  if (stat && stat.size > MAX_SKILL_MD_BYTES) return;
   const raw = await fs.readFile(filePath, "utf-8");
-  if (raw.length > MAX_SKILL_MD_BYTES) return undefined;
   const frontmatter = extractFrontmatter(raw);
   const name = str(frontmatter?.name)?.trim() ?? path.basename(filePath, ".md");
-  if (!/^[a-z0-9-]+$/.test(name)) return undefined;
+  if (!/^[a-z0-9-]+$/.test(name)) return;
   const description = (str(frontmatter?.description)?.trim() ?? firstHeading(raw))?.slice(0, 2000);
-  if (!name || !description) return undefined;
+  if (!name || !description) return;
   const skillDir = path.dirname(filePath);
   const shortDescription = description.slice(0, 120);
   const scripts = await listDirIfExists(path.join(skillDir, "scripts"));
@@ -38,19 +36,16 @@ export async function parseSkillMd(filePath: string, scope: "workspace" | "globa
 }
 export async function readSkillBody(filePath: string): Promise<string> {
   const raw = await fs.readFile(filePath, "utf-8");
-  return bodyAfterFrontmatter(raw).slice(0, MAX_SKILL_MD_BYTES);
+  return splitFrontmatter(raw).body.slice(0, MAX_SKILL_MD_BYTES);
 }
 function extractFrontmatter(raw: string): Record<string, unknown> | undefined {
   const block = splitFrontmatter(raw);
-  if (!block.found) return undefined;
+  if (!block.found) return;
   return parseSimpleYaml(block.front.join("\n"));
 }
 function firstHeading(raw: string): string | undefined {
   const heading = raw.match(/^#\s+(.+)$/m)?.[1]?.trim();
   return heading || undefined;
-}
-function bodyAfterFrontmatter(raw: string): string {
-  return splitFrontmatter(raw).body;
 }
 async function listDirIfExists(dir: string): Promise<string[]> {
   try {
@@ -64,8 +59,7 @@ function parseSimpleYaml(text: string): Record<string, unknown> {
   const lines = text.split(/\r?\n/);
   let currentKey = "";
   let nested: Record<string, unknown> | undefined;
-  for (const rawLine of lines) {
-    const line = rawLine;
+  for (const line of lines) {
     const indent = line.search(/\S/);
     if (indent < 0) continue;
     if (indent === 0) {
@@ -101,11 +95,10 @@ function parseSimpleYaml(text: string): Record<string, unknown> {
   return result;
 }
 function parseYamlValue(raw: string): unknown {
-  if (raw.startsWith('"') && raw.endsWith('"')) return raw.slice(1, -1);
-  if (raw.startsWith("'") && raw.endsWith("'")) return raw.slice(1, -1);
+  if (raw.length >= 2 && raw.startsWith('"') && raw.endsWith('"')) return raw.slice(1, -1);
+  if (raw.length >= 2 && raw.startsWith("'") && raw.endsWith("'")) return raw.slice(1, -1);
   if (raw === "true") return true;
   if (raw === "false") return false;
   if (/^-?\d+(\.\d+)?$/.test(raw)) return Number(raw);
-  if (!raw || raw === "{}") return raw;
   return raw;
 }

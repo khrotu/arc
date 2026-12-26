@@ -1,3 +1,4 @@
+import * as path from "node:path";
 export interface ReadEvent {
   path: string;
   start: number;
@@ -7,7 +8,6 @@ export interface ReadEvent {
   bytes: number;
 }
 export type ReadVerdict = "fresh" | "stale" | "superseded";
-import * as path from "node:path";
 function normalizeRange(start: number, end: number): { start: number; end: number } {
   if (!Number.isFinite(start) || !Number.isFinite(end)) return { start: 0, end: 0 };
   const s = Math.max(0, Math.min(start, end));
@@ -35,25 +35,14 @@ export class ReadLifecycle {
   }
   verdict(path: string, start: number, end: number, turn: number, seq?: number): ReadVerdict {
     const key = normalizeLifecyclePath(path);
-    const range = normalizeRange(start, end);
-    start = range.start;
-    end = range.end;
+    const { start: s, end: e } = normalizeRange(start, end);
     const edited = this.edits.get(key);
-    if (seq === undefined) {
-      if (edited !== undefined && edited.turn >= turn) return "stale";
-      for (let i = this.reads.length - 1; i >= 0; i--) {
-        const r = this.reads[i];
-        if (r.path !== key || r.turn <= turn) continue;
-        if (r.start <= start && r.end >= end) return "superseded";
-      }
-      return "fresh";
-    }
-    if (edited !== undefined && (edited.turn > turn || (edited.turn === turn && edited.seq > seq))) return "stale";
+    if (edited !== undefined && (edited.turn > turn || (edited.turn === turn && (seq === undefined || edited.seq > seq)))) return "stale";
     for (let i = this.reads.length - 1; i >= 0; i--) {
       const r = this.reads[i];
       if (r.path !== key) continue;
-      if (r.turn < turn || (r.turn === turn && r.seq <= seq)) continue;
-      if (r.start <= start && r.end >= end) return "superseded";
+      if (r.turn < turn || (r.turn === turn && (seq === undefined || r.seq <= seq))) continue;
+      if (r.start <= s && r.end >= e) return "superseded";
     }
     return "fresh";
   }

@@ -1,29 +1,20 @@
+import { detectEol, TIMESTAMP_ROW_RE } from "./lossless.js";
 export interface DedupBlock {
   text: string;
   turn: number;
   protect?: boolean;
 }
-import { detectEol, TIMESTAMP_ROW_RE } from "./lossless.js";
 const MIN_LINES = 3;
 const MIN_CHARS = 40;
 const MAX_ANCHORS_PER_LINE = 16;
 const MAX_EXTEND_LINES_PER_BLOCK = 40000;
 function anchorKey(line: string): string | undefined {
   const t = line.trim();
-  if (t.length < 8) return undefined;
-  if (/^(return|pass|else:?|endif|end\}?)\b/i.test(t)) return undefined;
+  if (t.length < 8) return;
+  if (/^(return|pass|else:?|endif|end\}?)\b/i.test(t)) return;
   const stripped = t.replace(/^\d+[:\t]\s*/, "");
-  if (/^\d{2}:\d{2}:\d{2}/.test(stripped) || TIMESTAMP_ROW_RE.test(stripped)) return undefined;
+  if (/^\d{2}:\d{2}:\d{2}/.test(stripped) || TIMESTAMP_ROW_RE.test(stripped)) return;
   return stripped.slice(0, 120);
-}
-function isBetter(
-  len: number,
-  srcTurn: number,
-  best: { len: number; srcTurn: number } | undefined,
-): boolean {
-  if (!best) return true;
-  if (len !== best.len) return len > best.len;
-  return srcTurn < best.srcTurn;
 }
 export function dedupBlocks(blocks: DedupBlock[]): (string | undefined)[] {
   const out: (string | undefined)[] = blocks.map((b) => b.text);
@@ -40,8 +31,9 @@ export function dedupBlocks(blocks: DedupBlock[]): (string | undefined)[] {
     while (i < lines.length) {
       let best: { len: number; srcTurn: number; anchor: string } | undefined;
       const key = anchorKey(lines[i]);
-      if (key && extendBudget > 0 && (index.get(key) ?? []).length > 0) {
-        for (const cand of (index.get(key) ?? []).slice(0, MAX_ANCHORS_PER_LINE)) {
+      const anchors = key ? index.get(key) ?? [] : [];
+      if (anchors.length > 0 && extendBudget > 0) {
+        for (const cand of anchors.slice(0, MAX_ANCHORS_PER_LINE)) {
           if (extendBudget <= 0) break;
           if (cand.turn === t || foldedTurn[cand.turn]) continue;
           const src = blockLines[cand.turn];
@@ -57,14 +49,14 @@ export function dedupBlocks(blocks: DedupBlock[]): (string | undefined)[] {
           extendBudget -= len + 1;
           if (len >= MIN_LINES) {
             const chars = lines.slice(i, i + len).join(eol).length;
-            if (chars >= MIN_CHARS && isBetter(len, cand.turn, best)) {
+            if (chars >= MIN_CHARS && (!best || len > best.len || (len === best.len && cand.turn < best.srcTurn))) {
               best = { len, srcTurn: cand.turn, anchor: lines[i].trim().slice(0, 60) };
             }
           }
         }
       }
       if (best) {
-        folded.push(`[↑${best.len}L same as msg ${best.srcTurn}: '${best.anchor}']`);
+        folded.push(`[${best.len}L same as msg ${best.srcTurn}: '${best.anchor}']`);
         i += best.len;
       } else {
         folded.push(lines[i]);
@@ -76,14 +68,12 @@ export function dedupBlocks(blocks: DedupBlock[]): (string | undefined)[] {
       out[t] = candidate;
       foldedTurn[t] = true;
     }
-    if (!blocks[t].protect) {
-      for (let ln = 0; ln < lines.length; ln++) {
-        const k = anchorKey(lines[ln]);
-        if (!k) continue;
-        const arr = index.get(k) ?? [];
-        if (arr.length < MAX_ANCHORS_PER_LINE) arr.push({ turn: t, line: ln });
-        index.set(k, arr);
-      }
+    for (let ln = 0; ln < lines.length; ln++) {
+      const k = anchorKey(lines[ln]);
+      if (!k) continue;
+      const arr = index.get(k) ?? [];
+      if (arr.length < MAX_ANCHORS_PER_LINE) arr.push({ turn: t, line: ln });
+      index.set(k, arr);
     }
   }
   return out;

@@ -18,32 +18,26 @@ export function notificationUri(extensionId: string, scheme?: string): string {
   const s = (scheme || "vscode").trim().toLowerCase() || "vscode";
   return `${s}://${extensionId}${NOTIFICATION_PATH}`;
 }
-function openLaunchTarget(uri: string): void {
-  const opener = process.platform === "linux" ? "xdg-open" : process.platform === "darwin" ? "open" : undefined;
-  if (!opener) return;
-  const child = spawn(opener, [uri], { stdio: "ignore", shell: false });
-  child.on("error", () => undefined);
-  child.unref();
+function spawnQuiet(cmd: string, args: string[], onData?: (buf: Buffer) => void): void {
+  try {
+    const child = spawn(cmd, args, { stdio: onData ? ["ignore", "pipe", "ignore"] : "ignore", shell: false });
+    if (onData) child.stdout?.on("data", onData);
+    child.on("error", () => undefined);
+    child.unref?.();
+  } catch {
+  }
 }
 function showNative(title: string, body: string, logoPath: string | undefined, launch: string): void {
-  const { platform } = process;
-  try {
-    let child;
-    if (platform === "linux") {
-      child = spawn("notify-send", [title, body, "--icon=dialog-information", "--urgency=normal", "--action=default=Open", "--wait"], { stdio: ["ignore", "pipe", "ignore"], shell: false });
-      child.stdout?.on("data", (buf: Buffer) => {
-        if (buf.toString().trim()) openLaunchTarget(launch);
-      });
-    } else if (platform === "win32") {
-      const xml = buildWinToast(title, body, logoPath, fallbackAppId, launch);
-      const encoded = Buffer.from(xml, "utf-16le").toString("base64");
-      child = spawn("powershell", ["-NoProfile", "-EncodedCommand", encoded], { stdio: "ignore", shell: false });
-    } else {
-      return;
-    }
-    child.on("error", () => undefined);
-    if (typeof child.unref === "function") child.unref();
-  } catch {
+  if (process.platform === "linux") {
+    spawnQuiet("notify-send", [title, body, "--icon=dialog-information", "--urgency=normal", "--action=default=Open", "--wait"], (buf) => {
+      if (buf.toString().trim()) {
+        const opener = "xdg-open";
+        spawnQuiet(opener, [launch]);
+      }
+    });
+  } else if (process.platform === "win32") {
+    const xml = buildWinToast(title, body, logoPath, fallbackAppId, launch);
+    spawnQuiet("powershell", ["-NoProfile", "-EncodedCommand", Buffer.from(xml, "utf-16le").toString("base64")]);
   }
 }
 export function makeVSCodeNotifier(logoPath?: string, extensionId?: string): Notifier {

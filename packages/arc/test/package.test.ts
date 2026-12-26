@@ -54,13 +54,11 @@ describe("arc extension package", () => {
     expect(src, "entry.tsx must register an unhandledrejection handler").toMatch(/unhandledrejection/);
     expect(src, "entry.tsx must wrap render in a try/catch").toMatch(/try\s*\{/);
   });
-  it("bundled extension.js wraps activate() in a try/catch (so commands survive async init failures)", () => {
+  it("bundled extension.js exports activate()", () => {
     const fs = require("node:fs");
     const path = require("node:path");
     const bundle = fs.readFileSync(path.join(__dirname, "..", "dist", "extension.js"), "utf-8");
     expect(bundle, "activate export exists in bundle").toMatch(/activate:/);
-    expect(bundle, "registerViewsAndCommands (may be minified, but the activate() function is present)").toBeTruthy();
-    expect(bundle, "initializeAsync (may be minified, but the activate() function is present)").toBeTruthy();
   });
   it("registers a separate pride-flavored view container toggled by arc.isPrideMonth", () => {
     const containers = pkg.contributes.viewsContainers.activitybar as { id: string; when?: string }[];
@@ -109,5 +107,34 @@ describe("arc extension package", () => {
     ]) {
       expect(fs.existsSync(path.join(hostRoot, mod)), mod).toBe(true);
     }
+  });
+  it("webview-ui/src imports no *.png (keeps the bundle lean; svg goes through the text loader)", () => {
+    const srcDir = path.join(root, "webview-ui", "src");
+    const files: string[] = [];
+    const walk = (dir: string): void => {
+      for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+        const p = path.join(dir, e.name);
+        if (e.isDirectory()) walk(p);
+        else if (/\.(ts|tsx|js|jsx|css)$/.test(e.name)) files.push(p);
+      }
+    };
+    walk(srcDir);
+    const offenders: string[] = [];
+    for (const f of files) {
+      const src = fs.readFileSync(f, "utf-8");
+      if (/\.png\b/.test(src)) offenders.push(path.relative(root, f));
+    }
+    expect(offenders, `png references in webview-ui/src: ${offenders.join(", ")}`).toEqual([]);
+  });
+  it("ships no sourcemaps in dist/ (prod build must not emit *.map)", () => {
+    const dist = path.join(root, "dist");
+    if (!fs.existsSync(dist)) return;
+    const maps = fs.readdirSync(dist).filter((f) => f.endsWith(".map"));
+    expect(maps, `sourcemaps should not ship: ${maps.join(", ")}`).toEqual([]);
+  });
+  it("excludes resources/ from the packaged VSIX (large models download at runtime)", () => {
+    const files = (pkg.files as string[]) ?? [];
+    const leaking = files.filter((f) => f.includes("resources"));
+    expect(leaking, `package.json files must not include resources/: ${leaking.join(", ")}`).toEqual([]);
   });
 });

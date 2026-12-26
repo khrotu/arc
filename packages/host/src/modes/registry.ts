@@ -1,7 +1,9 @@
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { getArcDir, getWorkspaceArcDir } from "../arc-dir.js";
-import { hostWarn } from "../log/logger.js";
+import { getLogger } from "../log/logger.js";
+import { scanInjection } from "../security/injection.js";
+const LOG = getLogger("arc.host.mode");
 import { DEFAULT_MODES } from "./defaults.js";
 import type { Mode, ModeSource } from "./types.js";
 export type { Mode, ModeSource } from "./types.js";
@@ -41,6 +43,10 @@ export class ModeRegistry {
         const parsed = parseSimpleToml(raw);
         if (!parsed.slug && !slug) continue;
         const resolvedSlug = (parsed.slug as string) || slug;
+        if (typeof parsed.roleDefinition === "string" && scanInjection(parsed.roleDefinition).verdict === "deny") {
+          LOG.warning("Mode file withheld: %s", filePath);
+          continue;
+        }
         const base = DEFAULT_MODES.find((m) => m.slug === resolvedSlug);
         const mode = this.buildOverride(base, parsed, resolvedSlug, source);
         if (mode) {
@@ -48,7 +54,7 @@ export class ModeRegistry {
           this.sourceMap.set(resolvedSlug, source);
         }
       } catch (e) {
-        hostWarn(`[arc] skipping bad mode file ${filePath}: ${(e as Error)?.message ?? String(e)}`);
+        LOG.warning("Mode file skipped: %s", filePath);
       }
     }
   }
@@ -70,7 +76,7 @@ export class ModeRegistry {
     }
     const writeGlob = (parsed.writeGlob as string) ?? base?.writeGlob;
     const model = (parsed.model as string) ?? base?.model;
-    if (!roleDefinition && allowedTools.length === 0) return undefined;
+    if (!roleDefinition && allowedTools.length === 0) return;
     if (!roleDefinition && base) {
       return { ...base, allowedTools, writeGlob: writeGlob ?? base.writeGlob, description, whenToUse, model: model ?? base.model };
     }
@@ -103,10 +109,11 @@ export class ModeRegistry {
     return this.defaultSlug();
   }
   async save(mode: Mode, scope: "workspace" | "global" = "workspace"): Promise<void> {
-    if (!mode.slug.trim()) throw new Error("Mode slug is required.");
-    if (!/^[a-z0-9][a-z0-9-]*$/.test(mode.slug)) throw new Error("Mode slug must be lowercase alphanumeric with hyphens only.");
-    if (!mode.roleDefinition.trim()) throw new Error("Mode prompt (roleDefinition) is required.");
-    if (!mode.allowedTools.length) throw new Error("At least one allowed tool is required.");
+    if (!mode.slug.trim()) throw new Error("Mode slug is required");
+    if (!/^[a-z0-9][a-z0-9-]*$/.test(mode.slug)) throw new Error("Mode slug must be lowercase alphanumeric with hyphens only");
+    if (!mode.roleDefinition.trim()) throw new Error("Mode prompt (roleDefinition) is required");
+    if (!mode.allowedTools.length) throw new Error("At least one allowed tool is required");
+    if (scanInjection(mode.roleDefinition).verdict === "deny") throw new Error("Mode prompt blocked by injection policy");
     const dir = scope === "global" ? path.join(getArcDir(), "modes") : path.join(getWorkspaceArcDir(this.workspaceRoot), "modes");
     await fs.mkdir(dir, { recursive: true });
     await fs.writeFile(path.join(dir, `${mode.slug}.toml`), serializeMode(mode), "utf-8");
@@ -159,16 +166,9 @@ function parseSimpleToml(raw: string): Record<string, unknown> {
   }
   return result;
 }
+const UNESCAPES: Record<string, string> = { "\\": "\0", '"': '"', n: "\n", t: "\t", r: "\r", b: "\b", f: "\f" };
 function unescapeBasic(s: string): string {
-  return s
-    .replace(/\\\\/g, "\0")
-    .replace(/\\"/g, '"')
-    .replace(/\\n/g, "\n")
-    .replace(/\\t/g, "\t")
-    .replace(/\\r/g, "\r")
-    .replace(/\\b/g, "\b")
-    .replace(/\\f/g, "\f")
-    .replace(/\0/g, "\\");
+  return s.replace(/\\(\\|"|n|t|r|b|f)/g, (m, c: string) => UNESCAPES[c] ?? m).replace(/\0/g, "\\");
 }
 function parseTomlValue(raw: string): unknown {
   if (raw.startsWith('"') && raw.endsWith('"')) {
@@ -184,35 +184,32 @@ function parseTomlValue(raw: string): unknown {
     const inner = raw.slice(1, -1).trim();
     if (!inner) return [];
     const items: string[] = [];
-    let depth = 0;
-    let start = 0;
-    let inString = false;
-    let stringChar = "";
+    let cur = "", quote = "";
+    const flush = () => {
+      const t = cur.trim();
+      if (t) items.push(stripQuotes(t));
+      cur = "";
+    };
     for (let i = 0; i < inner.length; i++) {
       const ch = inner[i];
-      if (ch === "\\") {
-        i++;
-        continue;
-      }
-      if (inString) {
-        if (ch === stringChar) inString = false;
+      if (quote) {
+        cur += ch;
+        if (ch === "\\" && quote === '"' && i + 1 < inner.length) cur += inner[++i];
+        else if (ch === quote) quote = "";
         continue;
       }
       if (ch === '"' || ch === "'") {
-        inString = true;
-        stringChar = ch;
+        quote = ch;
+        cur += ch;
         continue;
       }
-      if (ch === "[" || ch === "{") { depth++; continue; }
-      if (ch === "]" || ch === "}") { depth--; continue; }
-      if (ch === "," && depth === 0) {
-        const item = inner.slice(start, i).trim();
-        if (item) items.push(stripQuotes(item));
-        start = i + 1;
+      if (ch === ",") {
+        flush();
+        continue;
       }
+      cur += ch;
     }
-    const last = inner.slice(start).trim();
-    if (last) items.push(stripQuotes(last));
+    flush();
     return items;
   }
   return raw;

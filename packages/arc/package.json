@@ -1,8 +1,8 @@
 {
   "name": "arc-code",
   "displayName": "Arc",
-  "description": "0.28 MB provider-agnostic agentic harness. 320 providers with tiered model routing, multi-provider failover, and first-class security.",
-  "version": "0.7.6",
+  "description": "0.27 MB provider-agnostic agentic harness. 453 providers with tiered model routing, multi-provider failover, and first-class security.",
+  "version": "0.8.0",
   "publisher": "khrotu",
   "license": "Apache-2.0",
   "repository": {
@@ -48,6 +48,7 @@
   "files": [
     "dist/**/*.js",
     "dist/**/*.css",
+    "dist/**/*.br",
     "assets/arc-logo-mono.png",
     "assets/arc-logo-mono.svg",
     "assets/arc-logo-mono-text.svg",
@@ -400,7 +401,7 @@
             "ipconfig",
             "whoami"
           ],
-          "description": "Commands that can run without explicit approval when shell.approval is 'allowlist'."
+          "description": "Commands that run without approval in allowlist mode."
         },
         "arc.security.promptInjection": {
           "type": "string",
@@ -435,8 +436,8 @@
             "integrated"
           ],
           "enumDescriptions": [
-            "Arc runs the command as a hidden process: output streams into the chat, timeouts adopt it into the background, and the sandbox applies.",
-            "Runs in a visible integrated terminal titled 'Arc': output is captured via shell integration and the sandbox does not apply."
+            "Hidden process: output streams into the chat.",
+            "Visible 'Arc' terminal; the sandbox does not apply."
           ],
           "default": "arc-handled",
           "description": "Where shell tool commands run."
@@ -448,31 +449,31 @@
             "fixed"
           ],
           "default": "model-aware",
-          "description": "Context compaction strategy. Model-aware never compacts before half the usable window."
+          "description": "Context compaction strategy."
         },
         "arc.compaction.fixedAtPct": {
           "type": "number",
           "default": 75,
           "minimum": 1,
           "maximum": 100,
-          "description": "Fixed strategy only: compact once the context reaches this percentage of the model's context window."
+          "description": "Fixed strategy: compact at this window percentage."
         },
         "arc.compaction.safetyMargin": {
           "type": "number",
           "default": 0.15,
-          "description": "Model-aware strategy only: extra fraction of the window kept free below the learned output reserve before compacting."
+          "description": "Extra window kept free below the output reserve."
         },
         "arc.compaction.frictionCost": {
           "type": "number",
           "default": 0,
           "minimum": 0,
-          "description": "User-friction penalty per compaction in dollars (F) used by the cost-optimal compaction timing. 0 means purely cost-minimizing."
+          "description": "User-friction cost per compaction for timing."
         },
         "arc.compaction.lostContextPenalty": {
           "type": "number",
           "default": 0,
           "minimum": 0,
-          "description": "Lost-context penalty per discarded token in dollars (beta) used by the cost-optimal compaction timing. Higher values compact sooner."
+          "description": "Penalty per discarded token for compaction timing."
         },
         "arc.verify.mode": {
           "type": "string",
@@ -482,9 +483,9 @@
             "custom"
           ],
           "enumDescriptions": [
-            "Never run post-edit verification commands, even if ~/.arc/workspaces/<workspace>/verify.toml defines them.",
-            "Use the retry count defined in ~/.arc/workspaces/<workspace>/verify.toml (falls back to 3 if unset).",
-            "Override the retry count with arc.verify.customMaxRetries."
+            "Never run post-edit verification commands.",
+            "Use the retry count from verify.toml (default 3).",
+            "Use arc.verify.customMaxRetries."
           ],
           "default": "default",
           "description": "Controls how post-edit verification retries on failure."
@@ -493,7 +494,7 @@
           "type": "number",
           "default": 3,
           "minimum": 0,
-          "description": "Number of retry attempts for post-edit verification when arc.verify.mode is 'custom'."
+          "description": "Retries for post-edit verification in custom mode."
         },
         "arc.websearch.backend": {
           "type": "string",
@@ -505,12 +506,12 @@
             "tavily"
           ],
           "default": "builtin",
-          "description": "Web search API used by the web.search tool. Built-in scrapes free sources; the others need an API key."
+          "description": "Web search API for the web.search tool."
         },
         "arc.websearch.apiKey": {
           "type": "string",
           "default": "",
-          "description": "API key for the selected web search backend (Exa, Firecrawl, Parallel, or Tavily)."
+          "description": "API key for the selected web search backend."
         },
         "arc.titleGeneration.method": {
           "type": "string",
@@ -541,7 +542,7 @@
         "arc.router.autoRoute": {
           "type": "boolean",
           "default": false,
-          "description": "When using Auto mode, skip the routed-model confirmation and send the message directly to the chosen model."
+          "description": "Skip the routed-model confirmation in Auto mode."
         },
         "arc.router.provider": {
           "type": "string",
@@ -555,11 +556,11 @@
         "arc.router.decisionsModel": {
           "type": "string",
           "default": "",
-          "description": "Model id used for openrouter-routed Auto mode."
+          "description": "Model id for openrouter-routed Auto mode."
         },
         "arc.router.modelUrl": {
           "type": "string",
-          "default": "https://raw.githubusercontent.com/KHROTU/arc/main/packages/arc/resources/router/difficulty.json",
+          "default": "https://raw.githubusercontent.com/khrotu/arc/main/packages/arc/resources/router/difficulty.json",
           "description": "URL of the Auto router difficulty model."
         },
         "arc.model.multimodalIds": {
@@ -573,7 +574,7 @@
         "arc.image.describeModel": {
           "type": "string",
           "default": "none",
-          "description": "Model used to describe attached images when the active model isn't multimodal."
+          "description": "Model used to describe attached images."
         },
         "arc.image.ollamaUrl": {
           "type": "string",
@@ -605,6 +606,11 @@
           "default": "",
           "description": "Proxy URL for shell commands."
         },
+        "arc.appearance.logo": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show the logo in a new chat."
+        },
         "arc.appearance.prideLogo": {
           "type": "string",
           "enum": [
@@ -634,6 +640,11 @@
           "default": "count",
           "description": "How a finished tool-call chain is shown."
         },
+        "arc.appearance.turnSummary": {
+          "type": "boolean",
+          "default": false,
+          "description": "Collapse a finished turn into a summary."
+        },
         "arc.appearance.fontFamily": {
           "type": "string",
           "enum": [
@@ -661,17 +672,17 @@
         "arc.appearance.customFontFamily": {
           "type": "string",
           "default": "",
-          "description": "Custom font family. Add your own self-hosted @font-face or system font here."
+          "description": "Custom font family for the chat UI."
         },
         "arc.appearance.customMonoFontFamily": {
           "type": "string",
           "default": "",
-          "description": "Custom font family. Add your own self-hosted @font-face or system font here."
+          "description": "Custom font family for code blocks."
         },
         "arc.diffView.autoOpen": {
           "type": "boolean",
           "default": true,
-          "description": "Automatically open a diff editor in the main window while the agent edits a file."
+          "description": "Open a diff editor while the agent edits a file."
         },
         "arc.showProblems": {
           "type": "boolean",
@@ -732,12 +743,7 @@
             "notebook.addCell",
             "notebook.deleteCell"
           ],
-          "description": "Tool calls the main agent is not allowed to use. Fresh installs start with the curated default set."
-        },
-        "arc.discord.spoofRpc": {
-          "type": "boolean",
-          "default": false,
-          "description": "Show the file the agent is actively editing as your Discord presence."
+          "description": "Tool calls the main agent may not use."
         },
         "arc.reasoning.effort": {
           "type": "string",
@@ -761,7 +767,7 @@
         "arc.compaction.customPrompt": {
           "type": "string",
           "default": "",
-          "description": "Optional custom context-compression prompt template used instead of the built-in one when Arc compacts history."
+          "description": "Custom compression prompt template (empty = built-in)."
         },
         "arc.memory.teamStores": {
           "type": "array",
@@ -769,12 +775,12 @@
             "type": "string"
           },
           "default": [],
-          "description": "Extra MEMORY.md files merged into memory listings under a '(team)' category, for org-wide conventions."
+          "description": "Extra MEMORY.md files merged into memory listings."
         },
         "arc.memory.autoNotes": {
           "type": "boolean",
           "default": true,
-          "description": "Automatically append a short summary note to the workspace's agent-facing notes when a task finishes."
+          "description": "Append a summary note to the workspace notes when a task finishes."
         },
         "arc.attention.enabled": {
           "type": "boolean",
@@ -856,7 +862,7 @@
     "@types/react": "18.3.12",
     "@types/react-dom": "18.3.1",
     "@types/vscode": "1.95.0",
-    "@vscode/vsce": "4.0.0",
+    "@vscode/vsce": "4.1.1",
     "esbuild": "0.28.1",
     "terser": "5.51.0",
     "vitest": "4.1.10"

@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { Agent, type AgentEventSink } from "../src/agent/agent";
+import { Agent, type AgentEventSink, type AgentOptions } from "../src/agent/agent";
 import { ModelRegistry } from "../src/routing/registry";
 import { CheckpointStore } from "../src/checkpoint/store";
 import { ModeRegistry } from "../src/modes/index";
@@ -21,11 +21,11 @@ function makeSink(): AgentEventSink {
     error: () => {},
   };
 }
-async function makeAgent(overrides: Record<string, unknown> = {}) {
+async function makeAgent(overrides: Partial<AgentOptions> = {}) {
   const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "arc-agent-resume-"));
   const registry = new ModelRegistry();
   registry.load({
-    models: [{ id: "m1", label: "Test", tier: "default", contextWindow: 8000, costPer1mIn: 0, costPer1mOut: 0, providers: [] }],
+    models: [{ id: "m1", label: "Test", tier: "high", contextWindow: 8000, costPer1mIn: 0, costPer1mOut: 0, providers: [] }],
     providers: [],
   });
   const store = new CheckpointStore({ dir: tmp });
@@ -38,7 +38,7 @@ async function makeAgent(overrides: Record<string, unknown> = {}) {
     workspaceRoot: tmp,
     toolContext: { problems: async () => [], problemsFor: async () => [], summaryForFiles: async () => ({ hasErrors: false, hasWarnings: false, text: "" }) },
     ...overrides,
-  } as any);
+  });
 }
 describe("Agent full resume snapshot/restore", () => {
   it("snapshot() includes background processes when getBackgroundProcesses is set", async () => {

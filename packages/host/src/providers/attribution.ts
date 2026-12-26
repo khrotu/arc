@@ -93,8 +93,8 @@ export function opencodeSessionId(conversationId: string): string {
   const now = Date.now();
   const id = `ses_${opencodeTimeHex(now, nextOpencodeCounter(now))}${opencodeRandomSuffix(randomBytes(14), 0)}`;
   if (opencodeSessionIds.size >= 500) {
-    const oldest = opencodeSessionIds.keys().next().value as string | undefined;
-    if (oldest !== undefined) opencodeSessionIds.delete(oldest);
+    const next = opencodeSessionIds.keys().next();
+    if (!next.done) opencodeSessionIds.delete(next.value);
   }
   opencodeSessionIds.set(conversationId, id);
   return id;
@@ -121,18 +121,25 @@ export function opencodeSessionHeader(baseUrl: string | undefined, kind: Provide
   return out;
 }
 export function attributionHeaders(kind: ProviderKind, a: AppIdentity = APP): Record<string, string> {
+  if (kind === "opencode" || kind === "opencode-go") {
+    if (debugOverrideActive()) return { "user-agent": OPENCODE_UA };
+    return UA(a);
+  }
+  const extra = headerExtra(kind, a);
+  return extra ? { ...UA(a), ...extra } : UA(a);
+}
+function headerExtra(kind: ProviderKind, a: AppIdentity): Record<string, string> | undefined {
   switch (kind) {
     case "openrouter":
       return {
-        ...UA(a),
         "http-referer": a.url,
         "x-openrouter-title": a.title,
         ...(a.categories?.length ? { "x-openrouter-categories": a.categories.join(",") } : {}),
       };
     case "vercel":
-      return { ...UA(a), "http-referer": a.url, "x-title": a.title };
+      return { "http-referer": a.url, "x-title": a.title };
     case "llmgateway":
-      return { ...UA(a), ...OR(a), "x-source": new URL(a.url).host };
+      return { ...OR(a), "x-source": new URL(a.url).host };
     case "github-copilot":
       return {
         "copilot-integration-id": "copilot-developer-cli",
@@ -141,36 +148,30 @@ export function attributionHeaders(kind: ProviderKind, a: AppIdentity = APP): Re
         "user-agent": `${a.title}/${a.version}`,
       };
     case "cohere":
-      return { ...UA(a), "x-client-name": a.title };
+      return { "x-client-name": a.title };
     case "cerebras":
-      return { ...UA(a), "x-cerebras-3rd-party-integration": a.title.toLowerCase() };
+      return { "x-cerebras-3rd-party-integration": a.title.toLowerCase() };
     case "perplexity":
     case "perplexity-agent":
-      return { ...UA(a), "x-pplx-integration": `${a.title.toLowerCase()}/${a.version}` };
+      return { "x-pplx-integration": `${a.title.toLowerCase()}/${a.version}` };
     case "google":
     case "gcp-vertex":
-      return { ...UA(a), "x-goog-api-client": `${a.title.toLowerCase()}/${a.version}` };
+      return { "x-goog-api-client": `${a.title.toLowerCase()}/${a.version}` };
     case "kilo-gateway":
-      return { ...UA(a), "x-kilocode-feature": a.title.toLowerCase(), "x-kilocode-version": a.version };
+      return { "x-kilocode-feature": a.title.toLowerCase(), "x-kilocode-version": a.version };
     case "huggingface":
-      return { ...UA(a), ...(process.env.HF_BILL_TO ? { "x-hf-bill-to": process.env.HF_BILL_TO } : {}) };
+      return { ...(process.env.HF_BILL_TO ? { "x-hf-bill-to": process.env.HF_BILL_TO } : {}) };
     case "helicone":
-      return { ...UA(a), "helicone-property-app": a.title, "helicone-property-version": a.version };
+      return { "helicone-property-app": a.title, "helicone-property-version": a.version };
     case "inference":
-      return { ...UA(a), "x-inference-metadata-app": a.title, "x-inference-metadata-version": a.version };
+      return { "x-inference-metadata-app": a.title, "x-inference-metadata-version": a.version };
     case "portkey":
-      return { ...UA(a), "x-portkey-metadata": JSON.stringify({ _environment: "production", app: a.title }) };
+      return { "x-portkey-metadata": JSON.stringify({ _environment: "production", app: a.title }) };
     case "litellm-proxy":
-      return { ...UA(a), "x-litellm-tags": `app:${a.title.toLowerCase()}` };
+      return { "x-litellm-tags": `app:${a.title.toLowerCase()}` };
     case "trustedrouter":
-      return { ...UA(a), ...OR(a) };
-    case "opencode":
-    case "opencode-go":
-      if (debugOverrideActive()) return { "user-agent": OPENCODE_UA };
-      return UA(a);
+      return OR(a);
     default:
-      if (OR_DIALECT.has(kind)) return { ...UA(a), ...OR(a) };
-      if (kind === "anthropic") return UA(a);
-      return UA(a);
+      return OR_DIALECT.has(kind) ? OR(a) : undefined;
   }
 }

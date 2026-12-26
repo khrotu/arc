@@ -34,7 +34,7 @@ class PreStateBook {
     for (const [stepId, v] of this.map) {
       if (v.rel === rel) return { stepId, hash: v.hash };
     }
-    return undefined;
+    return;
   }
   forgetFile(rel: string): void {
     for (const [id, v] of [...this.map]) {

@@ -107,9 +107,9 @@ export async function getCopilotBearerToken(
           : now + FALLBACK_TTL_MS;
       tokenCache.set(fp, { token, expiresAtMs });
       while (tokenCache.size > 50) {
-        const oldest = tokenCache.keys().next().value as string | undefined;
-        if (oldest === undefined) break;
-        tokenCache.delete(oldest);
+        const next = tokenCache.keys().next();
+        if (next.done) break;
+        tokenCache.delete(next.value);
       }
       return token;
     } finally {

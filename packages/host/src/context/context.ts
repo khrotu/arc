@@ -1,6 +1,7 @@
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
-import { normalizeLifecyclePath } from "../compress/read-lifecycle.js";
+import { normalizeLifecyclePath as normalizeTrackerPath } from "../compress/read-lifecycle.js";
+import { settled } from "../util/error.js";
 export interface FileContextEntry {
   file: string;
   reads: number;
@@ -9,9 +10,7 @@ export interface FileContextEntry {
   lastEdit?: number;
 }
 export type TouchKind = "read" | "edit";
-export function normalizeTrackerPath(file: string): string {
-  return normalizeLifecyclePath(file);
-}
+export { normalizeTrackerPath };
 export interface FileContextTrackerOptions {
   dbPath: string;
   maxEntries?: number;
@@ -30,32 +29,30 @@ export class FileContextTracker {
   async load(): Promise<void> {
     try {
       const raw = await fs.readFile(this.opts.dbPath, "utf-8");
-      const parsed = JSON.parse(raw) as { entries?: FileContextEntry[] };
-      if (!Array.isArray(parsed.entries)) throw new Error("bad entries");
-      this.entries.clear();
-      for (const e of parsed.entries) {
-        if (typeof e?.file !== "string" || e.file.length === 0) continue;
-        this.entries.set(normalizeTrackerPath(e.file), {
-          file: normalizeTrackerPath(e.file),
-          reads: Number.isFinite(e.reads) && e.reads >= 0 ? Math.floor(e.reads) : 0,
-          edits: Number.isFinite(e.edits) && e.edits >= 0 ? Math.floor(e.edits) : 0,
-          lastRead: Number.isFinite(e.lastRead) ? e.lastRead : undefined,
-          lastEdit: Number.isFinite(e.lastEdit) ? e.lastEdit : undefined,
-        });
+      try {
+        const parsed = JSON.parse(raw) as { entries?: FileContextEntry[] };
+        if (!Array.isArray(parsed.entries)) throw new Error("bad entries");
+        this.entries.clear();
+        for (const e of parsed.entries) {
+          if (typeof e?.file !== "string" || e.file.length === 0) continue;
+          this.entries.set(normalizeTrackerPath(e.file), {
+            file: normalizeTrackerPath(e.file),
+            reads: Number.isFinite(e.reads) && e.reads >= 0 ? Math.floor(e.reads) : 0,
+            edits: Number.isFinite(e.edits) && e.edits >= 0 ? Math.floor(e.edits) : 0,
+            lastRead: Number.isFinite(e.lastRead) ? e.lastRead : undefined,
+            lastEdit: Number.isFinite(e.lastEdit) ? e.lastEdit : undefined,
+          });
+        }
+      } catch {
+        await settled(fs.writeFile(`${this.opts.dbPath}.corrupt`, raw, "utf-8"));
       }
     } catch {
-      try {
-        const raw = await fs.readFile(this.opts.dbPath, "utf-8").catch(() => undefined);
-        if (raw !== undefined) {
-          await fs.writeFile(`${this.opts.dbPath}.corrupt`, raw, "utf-8").catch(() => {});
-        }
-      } catch { }
     } finally {
       this.loaded = true;
     }
   }
   private ensureLoaded(): void {
-    if (!this.loaded) throw new Error("FileContextTracker.load() must be called before use.");
+    if (!this.loaded) throw new Error("FileContextTracker.load() must be called before use");
   }
   touch(file: string, kind: TouchKind): void {
     if (!this.loaded) return;
@@ -85,7 +82,7 @@ export class FileContextTracker {
   private scheduleSave(): void {
     clearTimeout(this.saveTimer);
     this.saveTimer = setTimeout(() => { void this.save(); }, this.saveDebounceMs);
-    (this.saveTimer as unknown as { unref?: () => void }).unref?.();
+    this.saveTimer.unref?.();
   }
   async save(): Promise<void> {
     this.ensureLoaded();
@@ -97,7 +94,7 @@ export class FileContextTracker {
         await fs.writeFile(tmpPath, JSON.stringify({ entries: [...this.entries.values()] }), "utf-8");
         await fs.rename(tmpPath, this.opts.dbPath);
       } finally {
-        await fs.unlink(tmpPath).catch(() => undefined);
+        await settled(fs.unlink(tmpPath));
       }
     } catch {
     }

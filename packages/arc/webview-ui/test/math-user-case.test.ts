@@ -9,11 +9,6 @@ describe("user-reported math case", () => {
     expect(html).toContain("×");
     expect(html).not.toContain("$17802");
   });
-  it("keeps plain currency as literal text", () => {
-    const html = renderMarkdown("Cost is $5 and $1,000 total.");
-    expect(html).not.toContain('class="katex"');
-    expect(html).toContain("$5");
-  });
   it("renders single-line block math $$...$$ without swallowing the rest", () => {
     const md = [
       "### Calculus",

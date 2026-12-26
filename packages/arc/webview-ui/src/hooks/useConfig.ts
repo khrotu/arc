@@ -10,12 +10,11 @@ export function useConfig<T>(client: RpcClient, key: string, fallback: T, coerce
       if (!live || v === undefined) return;
       setValue(coerce ? coerce(v) : (v as T));
     });
-    const off = client.on((e) => {
-      if ((e as { type?: unknown }).type === "config/changed" && (e as { key?: unknown }).key === key) {
-        const next = (e as { value?: unknown }).value;
-        if (next === undefined) return;
-        setValue(coerce ? coerce(next) : (next as T));
-      }
+    const off = client.onType("config/changed", (e) => {
+      if ((e as { key?: unknown }).key !== key) return;
+      const next = (e as { value?: unknown }).value;
+      if (next === undefined) return;
+      setValue(coerce ? coerce(next) : (next as T));
     });
     return () => { live = false; off(); };
   }, [client, key]);

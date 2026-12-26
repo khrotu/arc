@@ -24,25 +24,27 @@ export function isOpenRouterProvider(kind: string, baseUrl?: string): boolean {
   return host.includes("openrouter.ai");
 }
 export function decisionsEndpointUrl(baseUrl: string): string {
+  let origin: string;
   try {
-    return `${new URL(baseUrl).origin}/api/alpha/decisions`;
+    origin = new URL(baseUrl).origin;
   } catch {
-    return `${baseUrl.replace(/\/+$/, "").replace(/\/api\/v1$/, "")}/api/alpha/decisions`;
+    origin = baseUrl.replace(/\/+$/, "").replace(/\/api\/v1$/, "");
   }
+  return `${origin}/api/alpha/decisions`;
+}
+function hasDecisionsModality(o: Record<string, unknown>): boolean {
+  const arch = o.architecture as { output_modalities?: unknown } | undefined;
+  const raw = arch && typeof arch === "object" ? arch.output_modalities : undefined;
+  const modalities = Array.isArray(raw) ? raw.map(String) : [];
+  return modalities.includes("decisions");
 }
 export function filterDecisionsModels(list: unknown): DecisionsModelEntry[] {
   if (!Array.isArray(list)) return [];
-  const out: DecisionsModelEntry[] = [];
-  for (const item of list) {
-    if (!item || typeof item !== "object") continue;
-    const o = item as Record<string, unknown>;
-    if (typeof o.id !== "string" || !o.id) continue;
-    const arch = o.architecture && typeof o.architecture === "object" ? o.architecture as Record<string, unknown> : undefined;
-    const modalities = Array.isArray(arch?.output_modalities) ? (arch.output_modalities as unknown[]).map(String) : [];
-    if (!modalities.includes("decisions")) continue;
-    out.push({ id: o.id, name: typeof o.name === "string" && o.name ? o.name : o.id });
-  }
-  return out.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+  return list
+    .filter((item): item is Record<string, unknown> => !!item && typeof item === "object" && !Array.isArray(item))
+    .filter((o) => typeof o.id === "string" && !!o.id && hasDecisionsModality(o))
+    .map((o) => ({ id: o.id as string, name: typeof o.name === "string" && o.name ? (o.name as string) : (o.id as string) }))
+    .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
 }
 const DIFFICULTY_RUBRIC = [
   "Trivial: FAQ, lookup, or single fact; answerable from the text alone",
@@ -65,8 +67,8 @@ export function buildDifficultyRequest(model: string, text: string): DecisionsRe
   };
 }
 export function parseDifficultyAnswer(answer: unknown): number | undefined {
-  if (!answer || typeof answer !== "object") return undefined;
+  if (!answer || typeof answer !== "object") return;
   const o = answer as DecisionsAnswer;
-  if (o.type !== "score" || typeof o.score !== "number" || !Number.isFinite(o.score)) return undefined;
+  if (o.type !== "score" || typeof o.score !== "number" || !Number.isFinite(o.score)) return;
   return Math.max(0, Math.min(1, o.score / 4));
 }

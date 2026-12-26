@@ -21,18 +21,16 @@ export function scoreDiscoveryPool(query: string, pool: DiscoverableTool[], limi
     const nameLower = tool.name.toLowerCase();
     const nameParts = nameLower.split(/[^a-z0-9]+/);
     const descLower = tool.description.toLowerCase();
+    const paramNames = tool.params.names.map((n) => n.toLowerCase());
     const paramsLower = tool.params.text.toLowerCase();
     let score = 0;
     for (const t of tokens) {
-      if (nameParts.includes(t)) {
-        score += 3;
-        continue;
-      }
-      if (t.length < 3) continue;
-      if (nameLower.includes(t)) score += 3;
+      if (t.length < 3 && !nameParts.includes(t)) continue;
+      if (nameParts.includes(t)) score += 3;
+      else if (nameLower.includes(t)) score += 3;
       else if (nameParts.some((p) => p.startsWith(t) || t.startsWith(p))) score += 2;
       if (descLower.includes(t)) score += 2;
-      if (tool.params.names.some((n) => n.toLowerCase().includes(t))) score += 1;
+      if (paramNames.some((n) => n.includes(t))) score += 1;
       else if (paramsLower.includes(t)) score += 1;
     }
     if (score > 0) scored.push({ name: tool.name, score });

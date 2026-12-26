@@ -11,26 +11,36 @@ const str = (description: string): JsonSchema => ({ type: "string", description 
 const num = (description: string): JsonSchema => ({ type: "number", description });
 const bool = (description: string): JsonSchema => ({ type: "boolean", description });
 const enumStr = (values: string[], description: string): JsonSchema => ({ type: "string", enum: values, description });
-const TAB_ID = "Optional tab id to target (defaults to the active tab).";
+const TAB_ID = "Optional tab id to target (default active tab).";
 const NB_PATH = "Workspace-relative path to the .ipynb file.";
 export const TOOL_PARAM_SPECS: Record<string, { description: string; parameters: JsonSchema }> = {
   "file.read": {
-    description: "Read a file from the workspace.",
+    description: "Read a file from the workspace. Text files return content (4MB cap). Images return a vision payload (8MB cap). PDFs return extracted text, never base64 (8MB cap, truncated).",
     parameters: obj({
       path: str("Workspace-relative file path."),
-      offset: num("Optional 1-based start line. Defaults to 1."),
-      limit: num("Optional max lines to return. Defaults to the entire file."),
+      offset: num("Optional 1-based start line (default 1)."),
+      limit: num("Optional max lines to return (default all lines)."),
     }, ["path"]),
   },
   "file.edit": {
-    description: "Apply an edit to an existing file. Prefer a SEARCH/REPLACE block in `search`; use plain text only for trivial one-line tweaks.",
+    description: "Apply edits to files. Single mode: path+search+replace. Batch mode: pass `edits` for safe atomic multi-file, multi-site editing (all-or-nothing, max 20 edits across max 10 files). Prefer SEARCH/REPLACE blocks in `search`: `<<<<<<< SEARCH\\nexact text to find\\n=======\\nreplacement text\\n>>>>>>> REPLACE` (an optional filename line may precede the block). Use plain text only for trivial one-line tweaks. Keep `search` minimal: the smallest snippet that still matches exactly once costs the fewest tokens.",
     parameters: obj({
-      path: str("Workspace-relative file path."),
-      search: str("SEARCH/REPLACE block (preferred) or exact text to find, with enough surrounding lines to be unique."),
-      replace: str("Replacement text. Ignored when `search` is a SEARCH/REPLACE block."),
-      replaceAll: bool("Replace every occurrence instead of the first."),
+      path: str("Workspace-relative file path (single mode). Omit when using `edits`."),
+      search: str("SEARCH/REPLACE block (preferred) or exact text to find. Use the smallest snippet that is still unique; too little fails with an ambiguity error (add one surrounding line and retry, or pass replaceAll: true when every occurrence should change). Whitespace drift (indent, trailing spaces, CRLF) is tolerated, so don't pad context to match whitespace exactly (single mode)."),
+      replace: str("Replacement text. Ignored when `search` is a SEARCH/REPLACE block (single mode)."),
+      replaceAll: bool("Replace every occurrence instead of the first (single mode)."),
+      edits: {
+        type: "array",
+        description: "Batch edits applied atomically in order. Either all succeed or no file is changed.",
+        items: obj({
+          file: str("Workspace-relative file path."),
+          search: str("SEARCH/REPLACE block (preferred) or exact text to find. Smallest snippet that is still unique; whitespace drift is tolerated."),
+          replace: str("Replacement text. Ignored when `search` is a SEARCH/REPLACE block."),
+          replaceAll: bool("Replace every occurrence of this edit instead of the first."),
+        }, ["file", "search", "replace"]),
+      },
       runAfter: str("Optional shell command to run after the edit (e.g. 'pnpm build')."),
-    }, ["path"]),
+    }, []),
   },
   "file.write": {
     description: "Create a new file or overwrite an existing one.",
@@ -43,7 +53,7 @@ export const TOOL_PARAM_SPECS: Record<string, { description: string; parameters:
   "file.grep": {
     description: "Search the workspace for a regex pattern using ripgrep.",
     parameters: obj({
-      pattern: str("The regex pattern to search for in file contents."),
+      pattern: str("Regex pattern to search for in file contents."),
       include: str("Optional file pattern filter (e.g. '*.ts', '*.{ts,tsx}')."),
     }, ["pattern"]),
   },
@@ -56,7 +66,7 @@ export const TOOL_PARAM_SPECS: Record<string, { description: string; parameters:
   "shell.run": {
     description: "Run a shell command in the workspace (subject to approval).",
     parameters: obj({
-      command: str("The command line to run."),
+      command: str("Command line to run."),
       cwd: str("Optional working directory (defaults to the workspace root)."),
       timeout: str("Optional timeout in seconds. Use -1 for no limit (default). On timeout the process is moved to the background instead of killed: the result returns partial output plus a background id for shell.check."),
       untilSuccess: bool("Repeat the command until it exits 0 (condition wait, e.g. server readiness). Uses interval/timeout below instead of the single-run timeout."),
@@ -66,7 +76,7 @@ export const TOOL_PARAM_SPECS: Record<string, { description: string; parameters:
   "shell.backgroundRun": {
     description: "Launch a long-running shell process in the background.",
     parameters: obj({
-      command: str("The command line to run."),
+      command: str("Command line to run."),
       cwd: str("Optional working directory (defaults to the workspace root)."),
     }, ["command"]),
   },
@@ -81,7 +91,7 @@ export const TOOL_PARAM_SPECS: Record<string, { description: string; parameters:
   "shell.write": {
     description: "Send input to a running background process. To stop a server, use shell.kill: a Ctrl+C byte only affects programs that read it from stdin.",
     parameters: obj({
-      id: str("The background process id."),
+      id: str("The background process id returned by shell.backgroundRun."),
       input: str("Plain-text input sent verbatim. Must not contain control characters: they may be stripped before delivery, failing silently."),
       inputEscaped: str("Alternative to input for bytes that cannot be sent raw. Backslash escapes (\\n, \\t, \\\\, \\x03, \\u0003) are decoded before sending; Ctrl+C is \\u0003. Takes precedence over input when non-empty."),
     }, ["id"]),
@@ -89,7 +99,7 @@ export const TOOL_PARAM_SPECS: Record<string, { description: string; parameters:
   "shell.kill": {
     description: "Terminate a running background process by id. Use this to stop servers started with shell.backgroundRun.",
     parameters: obj({
-      id: str("The background process id."),
+      id: str("The background process id returned by shell.backgroundRun."),
     }, ["id"]),
   },
   "lsp": {
@@ -99,7 +109,7 @@ export const TOOL_PARAM_SPECS: Record<string, { description: string; parameters:
     }),
   },
   "todo.write": {
-    description: "Set the live to-do plan as a flat list. Mark the active item in_progress and flip items to done after verifying; independent items may progress together.",
+    description: "Set the live to-do plan as a flat list. Mark the active item in_progress; flip items to done only after verifying.",
     parameters: obj({
       items: {
         type: "array",
@@ -107,7 +117,7 @@ export const TOOL_PARAM_SPECS: Record<string, { description: string; parameters:
         items: obj({
           id: str("Stable id for the item."),
           text: str("What the step does."),
-          state: enumStr(["pending", "in_progress", "done"], "Item state."),
+          state: enumStr(["pending", "in_progress", "done", "skipped", "blocked", "failed"], "Item state: pending=incomplete, in_progress=active, done=verified, skipped=deliberately omitted, blocked=waiting on input, failed=attempted without success."),
         }, ["id", "text", "state"]),
       },
     }, ["items"]),
@@ -165,7 +175,7 @@ export const TOOL_PARAM_SPECS: Record<string, { description: string; parameters:
   "web.fetch": {
     description: "Fetch raw text content from a web URL.",
     parameters: obj({
-      url: str("Full URL to fetch."),
+      url: str("Absolute URL to fetch."),
     }, ["url"]),
   },
   "web.search": {
@@ -176,7 +186,7 @@ export const TOOL_PARAM_SPECS: Record<string, { description: string; parameters:
     }, ["query"]),
   },
   "syms.context": {
-    description: "One-call code context: whole-token symbol search (case-insensitive, OR semantics) returning entry points, callers/callees and code blocks. Paths, typos and prose do not match; use file.grep for those. Use instead of N grep/read round-trips when exploring unfamiliar code.",
+    description: "One-call code context: whole-token symbol search (case-insensitive, OR semantics) returning entry points, callers/callees and code blocks. Use instead of N grep/read round-trips when exploring unfamiliar code.",
     parameters: obj({
       query: str("Symbol name or keywords (e.g. 'validateToken'). Whole tokens only: no substrings, typos or file paths."),
       maxNodes: num("Max entry-point symbols, 1-60 (default 20). Related callers/callees may add more nodes."),
@@ -197,7 +207,7 @@ export const TOOL_PARAM_SPECS: Record<string, { description: string; parameters:
     description: "Define and register a new MCP server during the session. For stdio servers, provide command + args. For HTTP/SSE servers, provide url.",
     parameters: obj({
       name: str("Unique name for the new server."),
-      enabled: bool("Start the server immediately. Defaults to true."),
+      enabled: bool("Start the server immediately (default true)."),
       transport: {
         type: "object",
         description: "Transport definition.",
@@ -254,27 +264,27 @@ export const TOOL_PARAM_SPECS: Record<string, { description: string; parameters:
     }, ["server", "name"]),
   },
   "session.exportTrace": {
-    description: "Export the session execution timeline as markdown and JSON. Shows all model calls, tool invocations, handoffs, compactions, approvals, and subagent spawns with timing and usage data. The complete trace is archived for context.retrieve; pass path to also write it to a workspace-relative file.",
+    description: "Export the session execution timeline (model calls, tool invocations, handoffs, compactions, approvals, subagent spawns, timing, usage). The full trace is archived for context.retrieve; pass path to also write it to a file.",
     parameters: obj({
-      path: str("Optional workspace-relative file path to write the full trace to (e.g. 'trace.md'). Subject to the usual file-write approval."),
+      path: str("Workspace-relative file path to also write the trace to (e.g. 'trace.md'). Subject to file-write approval."),
     }),
   },
   "checkpoint.revert": {
-    description: "Revert files modified during a turn. Args: { index } (1=most recent) or { turnId } (exact UUID). Use checkpoint.list first to find available turns.",
+    description: "Revert files modified during a turn. Use checkpoint.list first to find available turns.",
     parameters: obj({
       index: num("1-based index of the checkpoint to revert to (1 is most recent). Use this OR turnId - not both."),
       turnId: str("Exact turn UUID from checkpoint.list. Use this OR index - not both."),
     }),
   },
   "checkpoint.list": {
-    description: "List checkpoint snapshots for the current workspace, most recent first. Index 1 is the newest turn and matches the indices used by checkpoint.revert/compare. Output is capped - pass limit to widen or since (ISO date) to filter by time.",
+    description: "List checkpoint snapshots, most recent first. Index 1 is the newest turn (matches revert/compare indices). Pass limit to widen or since (ISO date) to filter by time.",
     parameters: obj({
-      limit: num("Max checkpoints to return (default 25, max 200). The most recent N are returned."),
+      limit: num("Max checkpoints to return (default 25, max 200)."),
       since: str("Only include checkpoints at or after this ISO timestamp (e.g. 2026-08-31 or 2026-08-31T12:00:00Z)."),
     }),
   },
   "checkpoint.compare": {
-    description: "Compare two checkpoints and show which files changed between them. Args: { indexA, indexB } (1-based indices from checkpoint.list) or { turnIdA, turnIdB } (exact UUIDs).",
+    description: "Compare two checkpoints and show which files changed between them.",
     parameters: obj({
       indexA: num("1-based index of the first checkpoint."),
       indexB: num("1-based index of the second checkpoint."),
@@ -283,11 +293,13 @@ export const TOOL_PARAM_SPECS: Record<string, { description: string; parameters:
     }),
   },
   "subagent.spawn": {
-    description: "Spawn one or more subagents on a (typically cheaper) tier to do delegated grunt work. Use 'batch' to launch parallel subagents.",
+    description: "Spawn one or more subagents to do delegated grunt work. Tiers rank model capability only (low < medium < high < max); pricing is separate. Use 'batch' to launch parallel subagents. Tell each subagent exactly what to return (status, summary, files touched, findings).",
     parameters: obj({
       name: str("Short subagent name (ignored if batch is set)."),
       instructions: str("What the subagent should do (ignored if batch is set)."),
-      tier: enumStr(["free", "light", "default", "heavy"], "Optional tier to run on."),
+      tier: enumStr(["low", "medium", "high", "max"], "Optional performance tier to run on (default: one tier below the parent)."),
+      maxCostPer1mIn: num("Optional max input price in USD per 1M tokens; when price caps are set, the cheapest matching model in the tier is picked."),
+      maxCostPer1mOut: num("Optional max output price in USD per 1M tokens."),
       modelId: str("Optional explicit model id."),
       rules: obj({
         blockedCommands: { type: "array", items: { type: "string" }, description: "Commands the subagent may not run without parent approval." },
@@ -295,11 +307,13 @@ export const TOOL_PARAM_SPECS: Record<string, { description: string; parameters:
       }),
       batch: {
         type: "array",
-        description: "Launch multiple subagents in parallel. Each item has name, instructions, tier, modelId, rules.",
+        description: "Launch multiple subagents in parallel (max 5). Each item has name, instructions, tier, maxCostPer1mIn, maxCostPer1mOut, modelId, rules.",
         items: obj({
           name: str("Short subagent name."),
           instructions: str("What the subagent should do."),
-          tier: enumStr(["free", "light", "default", "heavy"], "Optional tier to run on."),
+          tier: enumStr(["low", "medium", "high", "max"], "Optional performance tier to run on."),
+          maxCostPer1mIn: num("Optional max input price in USD per 1M tokens."),
+          maxCostPer1mOut: num("Optional max output price in USD per 1M tokens."),
           modelId: str("Optional explicit model id."),
           rules: obj({
             blockedCommands: { type: "array", items: { type: "string" }, description: "Commands the subagent may not run without parent approval." },
@@ -317,10 +331,13 @@ export const TOOL_PARAM_SPECS: Record<string, { description: string; parameters:
     }, ["question"]),
   },
   "handoff": {
-    description: "Hand the conversation to a different model tier. USE THIS when the task exceeds your capabilities: escalate to a heavier model for hard reasoning, complex refactors, ambiguous architecture, or repeated failures; de-escalate to a lighter/cheaper model for grunt work, bulk edits, or simple follow-ups once the hard part is done. Your todo plan, conversation, and file context carry over automatically: you do NOT lose progress. You are the current tier (see Environment / model label in context); heavier = default→heavy or light→default, lighter = reverse. Prefer escalating early over failing repeatedly: if you have tried 2 approaches and are stuck, hand off with a clear reason stating what was tried, what failed, and what the next model should do first.",
+    description: "Hand the conversation to a different model. Tiers rank model capability only (low < medium < high < max); pricing is separate. Escalate when the task exceeds your capabilities; de-escalate for cheaper mechanical follow-ups. Conversation, todos, and file context carry over automatically.",
     parameters: obj({
       reason: str("Why the handoff is needed: what you tried, what failed or is beyond you, and what the next model should do first."),
-      direction: enumStr(["escalate", "de-escalate"], "escalate to a heavier/more capable model or de-escalate to a lighter/cheaper one."),
+      direction: enumStr(["escalate", "de-escalate"], "Step to the next higher or lower performance tier when tier is not set."),
+      tier: enumStr(["low", "medium", "high", "max"], "Optional explicit target performance tier; overrides direction stepping."),
+      maxCostPer1mIn: num("Optional max input price in USD per 1M tokens; when price caps are set, the cheapest matching model in the tier is picked."),
+      maxCostPer1mOut: num("Optional max output price in USD per 1M tokens."),
     }, ["reason"]),
   },
   "clarification.askUser": {
@@ -331,13 +348,13 @@ export const TOOL_PARAM_SPECS: Record<string, { description: string; parameters:
     }, ["question"]),
   },
   "mode.switch": {
-    description: "Switch the active agent mode at runtime. Use to transition between plan, code, debug, and audit modes as the task evolves.",
+    description: "Switch the active agent mode at runtime.",
     parameters: obj({
       slug: str("The mode slug to switch to (plan, code, debug, audit, or a user-defined mode)."),
     }, ["slug"]),
   },
   "skill": {
-    description: "Load a skill's full instructions and enumerate its available scripts, references, and assets. Skills provide specialized workflows, tool integrations, and domain expertise.",
+    description: "Load a skill's full instructions and enumerate its available scripts, references, and assets.",
     parameters: obj({
       name: str("The skill name to load (as listed in the Available Skills section of the system prompt)."),
     }, ["name"]),
@@ -364,7 +381,7 @@ export const TOOL_PARAM_SPECS: Record<string, { description: string; parameters:
       command_windows: str("Windows-only command variant."),
       tool: str("Matcher: only fire for this tool name (pre.tool/post.tool)."),
       mode: str("Matcher: only fire in this mode."),
-      tier: enumStr(["heavy", "default", "light", "free"], "Matcher: only fire for this model tier."),
+      tier: enumStr(["low", "medium", "high", "max"], "Matcher: only fire for this model tier."),
       timeout: num("Timeout in seconds (default 10)."),
     }, ["event", "command"]),
   },
@@ -377,7 +394,7 @@ export const TOOL_PARAM_SPECS: Record<string, { description: string; parameters:
       command_windows: str("Windows-only command variant."),
       tool: str("Matcher: only fire for this tool name."),
       mode: str("Matcher: only fire in this mode."),
-      tier: enumStr(["heavy", "default", "light", "free"], "Matcher: only fire for this model tier."),
+      tier: enumStr(["low", "medium", "high", "max"], "Matcher: only fire for this model tier."),
       timeout: num("Timeout in seconds."),
     }, ["index"]),
   },
@@ -392,7 +409,7 @@ export const TOOL_PARAM_SPECS: Record<string, { description: string; parameters:
   "browser.scroll": {
     description: "Scroll the page by pixel offset or to an element matching a CSS selector.",
     parameters: obj({
-      pixels: num("Pixel offset to scroll (positive = down, negative = up). Defaults to 300."),
+      pixels: num("Pixel offset to scroll (positive = down, negative = up; default 300)."),
       selector: str("Optional CSS selector to scroll into view."),
       tabId: str(TAB_ID),
     }),
@@ -402,7 +419,7 @@ export const TOOL_PARAM_SPECS: Record<string, { description: string; parameters:
     parameters: obj({
       selector: str("CSS selector to wait for."),
       url: str("URL pattern to wait for."),
-      state: str("Load state: networkidle, load, or domcontentloaded. Defaults to networkidle."),
+      state: str("Load state: networkidle, load, or domcontentloaded (default networkidle)."),
       tabId: str(TAB_ID),
     }),
   },
@@ -429,7 +446,7 @@ export const TOOL_PARAM_SPECS: Record<string, { description: string; parameters:
   "browser.dialog": {
     description: "Set how the next browser dialog (alert/confirm/prompt) is handled.",
     parameters: obj({
-      accept: bool("True to accept the dialog (default), false to dismiss it."),
+      accept: bool("Accept the dialog instead of dismissing it (default true)."),
       promptText: str("Text to enter when the dialog is a prompt."),
     }),
   },
@@ -502,12 +519,13 @@ export function buildToolSpecs(
 ): { specs: ToolSpec[]; mcpReverse: Map<string, { server: string; tool: string }> } {
   const specs: ToolSpec[] = [];
   const mcpReverse: Map<string, { server: string; tool: string }> = new Map();
-  for (const name of enabled) {
+  const names = [...enabled];
+  for (const name of names) {
     const def = TOOL_PARAM_SPECS[name];
     if (!def) continue;
     specs.push({ name, description: def.description, parameters: def.parameters });
   }
-  const mcpEnabled = new Set(enabled);
+  const mcpEnabled = new Set(names);
   const tools = mcpTools ?? [];
   const maxIndividual = opts?.maxIndividualMcpTools ?? 40;
   if (tools.length > 0 && tools.length <= maxIndividual) {
@@ -516,9 +534,9 @@ export function buildToolSpecs(
       let specName = mcpToolSpecName(t.server, t.name);
       if (!VALID_SPEC_NAME.test(specName)) continue;
       if (seen.has(specName)) {
-        const suffix = createHash("sha256").update(`${t.server} ${t.name}`).digest("hex").slice(0, 6);
+        const suffix = createHash("sha256").update(`${t.server}\0${t.name}`).digest("hex").slice(0, 6);
         specName = `${specName}_${suffix}`;
-        if (!VALID_SPEC_NAME.test(specName) || seen.has(specName)) continue;
+        if (seen.has(specName)) continue;
       }
       seen.add(specName);
       if (mcpEnabled.has("mcp.call") || mcpEnabled.has(specName)) {
@@ -534,21 +552,22 @@ export function buildToolSpecs(
   return { specs, mcpReverse };
 }
 const MCP_TOOL_SEP = "__";
+const MCP_PREFIX = `mcp${MCP_TOOL_SEP}`;
 const VALID_SPEC_NAME = /^[a-zA-Z0-9_-]+$/;
 function safeSpecPart(part: string): string {
   const clean = part.replace(/[^a-zA-Z0-9_-]/g, "_").replace(/_+/g, "_").replace(/^_+|_+$/g, "");
   return clean || "unnamed";
 }
 export function mcpToolSpecName(server: string, tool: string): string {
-  return `mcp${MCP_TOOL_SEP}${safeSpecPart(server)}${MCP_TOOL_SEP}${safeSpecPart(tool)}`;
-}
-export function isMcpToolSpec(name: string): boolean {
-  return name.startsWith("mcp__") && name.indexOf("__", 5) > 5;
+  return `${MCP_PREFIX}${safeSpecPart(server)}${MCP_TOOL_SEP}${safeSpecPart(tool)}`;
 }
 export function parseMcpToolSpec(name: string): { server: string; tool: string } | undefined {
-  if (!name.startsWith("mcp__")) return undefined;
-  const rest = name.slice(5);
-  const idx = rest.indexOf("__");
-  if (idx <= 0) return undefined;
-  return { server: rest.slice(0, idx), tool: rest.slice(idx + 2) };
+  if (!name.startsWith(MCP_PREFIX)) return;
+  const rest = name.slice(MCP_PREFIX.length);
+  const idx = rest.indexOf(MCP_TOOL_SEP);
+  if (idx <= 0) return;
+  return { server: rest.slice(0, idx), tool: rest.slice(idx + MCP_TOOL_SEP.length) };
+}
+export function isMcpToolSpec(name: string): boolean {
+  return parseMcpToolSpec(name) !== undefined;
 }

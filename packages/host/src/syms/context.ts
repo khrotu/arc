@@ -30,18 +30,9 @@ export interface CodeContext {
 }
 export function sanitizeQueryEcho(q: string): string {
   const flat = q.replace(/[\r\n\t]+/g, " ").replace(/```/g, "~~~").replace(/[<>&]/g, (c) => (c === "<" ? "&lt;" : c === ">" ? "&gt;" : "&amp;"));
-  return flat.length > 200 ? `${flat.slice(0, 199)}…` : flat;
+  return flat.length > 200 ? `${flat.slice(0, 199)}...` : flat;
 }
 export type FileReader = (file: string) => string | undefined;
-function resolveTargets(
-  name: string,
-  byName: Map<string, CodeSymbol[]>,
-): { targets: CodeSymbol[]; ambiguous: boolean } {
-  const cands = byName.get(name.toLowerCase()) ?? [];
-  if (cands.length === 0) return { targets: [], ambiguous: false };
-  if (cands.length === 1) return { targets: cands, ambiguous: false };
-  return { targets: cands, ambiguous: true };
-}
 function mergeAdjacent(blocks: ContextBlock[], gap = 5): ContextBlock[] {
   const byFile = new Map<string, ContextBlock[]>();
   for (const b of blocks) {
@@ -95,29 +86,27 @@ export function buildCodeContext(
   const entryIds = new Set(ranked.slice(0, maxNodes).map((r) => r.symbol.id));
   const byId = new Map(symbols.map((s) => [s.id, s]));
   const byName = new Map<string, CodeSymbol[]>();
+  const callersByName = new Map<string, CodeSymbol[]>();
   for (const s of symbols) {
     const arr = byName.get(s.name.toLowerCase()) ?? [];
     arr.push(s);
     byName.set(s.name.toLowerCase(), arr);
+    for (const c of s.calls) {
+      const key = c.name.toLowerCase();
+      const callers = callersByName.get(key) ?? [];
+      if (!callers.some((x) => x.id === s.id)) callers.push(s);
+      callersByName.set(key, callers);
+    }
   }
   const related: CodeContext["related"] = [];
   const ambiguous: CodeContext["ambiguous"] = [];
   const seen = new Set(entryIds);
-  const callersByName = new Map<string, CodeSymbol[]>();
-  for (const s of symbols) {
-    for (const c of s.calls) {
-      const key = c.name.toLowerCase();
-      const arr = callersByName.get(key) ?? [];
-      if (!arr.some((x) => x.id === s.id)) arr.push(s);
-      callersByName.set(key, arr);
-    }
-  }
   for (const r of ranked.slice(0, maxNodes)) {
     const sym = r.symbol;
     for (const call of sym.calls.slice(0, 20)) {
       if (CROSS_FILE_BLOCKLIST.has(call.name.toLowerCase())) continue;
-      const { targets, ambiguous: amb } = resolveTargets(call.name, byName);
-      if (amb && targets.length > 1) {
+      const targets = byName.get(call.name.toLowerCase()) ?? [];
+      if (targets.length > 1) {
         if (!ambiguous.some((a) => a.ref === call.name)) {
           ambiguous.push({ ref: call.name, candidates: targets.slice(0, 5).map((t) => t.qualified) });
         }
@@ -158,7 +147,7 @@ export function buildCodeContext(
       let lines = fileCache.get(file);
       if (!lines) {
         const text = readFile(file);
-        if (text === undefined) return undefined;
+        if (text === undefined) return;
         lines = text.split(/\r?\n/);
         fileCache.set(file, lines);
       }
@@ -233,7 +222,7 @@ export function formatCodeContext(ctx: CodeContext): string {
   if (ctx.omittedBlocks.length > 0) {
     const names = ctx.omittedBlocks.slice(0, 8).join(", ");
     const more = ctx.omittedBlocks.length > 8 ? ` and ${ctx.omittedBlocks.length - 8} more` : "";
-    out.push(`… (code omitted for ${ctx.omittedBlocks.length} more: ${names}${more}. Raise maxCodeBlocks to include them)`);
+    out.push(`... (code omitted for ${ctx.omittedBlocks.length} more: ${names}${more}. Raise maxCodeBlocks to include them)`);
   }
   if (ctx.ambiguous.length > 0) {
     out.push(`Ambiguous refs (not resolved, candidates shown):`);

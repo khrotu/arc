@@ -2,7 +2,7 @@ import { describe, it, expect } from "vitest";
 import * as os from "node:os";
 import * as path from "node:path";
 import * as fs from "node:fs/promises";
-import { tools } from "../src/agent/tools";
+import { tools, type ToolContext } from "../src/agent/tools";
 const ctx = {
   root: process.cwd(),
   workspacePath: process.cwd(),
@@ -10,7 +10,7 @@ const ctx = {
   proxyShell: undefined,
   proxyUrl: undefined,
   requestApproval: async () => true,
-} as any;
+} as unknown as ToolContext;
 describe("shell wait flags", () => {
   it("shell.check with waitForExit waits for a background process exit", async () => {
     const started = await tools["shell.backgroundRun"].fn({ command: "node -e \"setTimeout(()=>{}, 150)\"" }, ctx);

@@ -19,36 +19,32 @@ export interface CapabilityModel {
   anchor_scores: number[];
   bars: Record<string, DomainBars>;
 }
+function check(cond: unknown, prefix: string, what: string): void {
+  if (!cond) throw new Error(`Invalid ${prefix} model: bad ${what}`);
+}
+const finite = (v: unknown): boolean => typeof v === "number" && Number.isFinite(v);
 export function loadCalibrationModel(json: CalibrationModel): CalibrationModel {
-  if (!json || typeof json !== "object") throw new Error("Invalid calibration model.");
-  if (!Array.isArray(json.edges) || json.edges.length === 0 || !json.edges.every(Number.isFinite)) {
-    throw new Error("Invalid calibration model: bad edges.");
-  }
-  if (!json.bars_by_q || typeof json.bars_by_q !== "object") throw new Error("Invalid calibration model: bad bars.");
+  check(json && typeof json === "object", "calibration", "payload");
+  check(Array.isArray(json.edges) && json.edges.length > 0 && json.edges.every(Number.isFinite), "calibration", "edges");
+  check(json.bars_by_q && typeof json.bars_by_q === "object", "calibration", "bars");
   for (const bars of Object.values(json.bars_by_q)) {
-    if (!Array.isArray(bars) || bars.length !== json.edges.length || !bars.every(Number.isFinite)) {
-      throw new Error("Invalid calibration model: bad bars entry.");
-    }
+    check(Array.isArray(bars) && bars.length === json.edges.length && bars.every(Number.isFinite), "calibration", "bars entry");
   }
   for (const k of ["default_q", "ling_score", "weak_score", "strong_score"] as const) {
-    if (!Number.isFinite(json[k])) throw new Error(`Invalid calibration model: bad ${k}.`);
+    check(finite(json[k]), "calibration", k);
   }
   return json;
 }
 export function loadCapabilityModel(json: CapabilityModel): CapabilityModel {
-  if (!json || typeof json !== "object") throw new Error("Invalid capability model.");
-  if (!Array.isArray(json.domains)) throw new Error("Invalid capability model: bad domains.");
-  if (!Array.isArray(json.anchor_scores) || !json.anchor_scores.every(Number.isFinite)) {
-    throw new Error("Invalid capability model: bad anchor scores.");
-  }
-  if (!json.bars || typeof json.bars !== "object") throw new Error("Invalid capability model: bad bars.");
+  check(json && typeof json === "object", "capability", "payload");
+  check(Array.isArray(json.domains), "capability", "domains");
+  check(Array.isArray(json.anchor_scores) && json.anchor_scores.every(Number.isFinite), "capability", "anchor scores");
+  check(json.bars && typeof json.bars === "object", "capability", "bars");
   for (const [name, dom] of Object.entries(json.bars)) {
-    if (!dom || !Array.isArray(dom.edges) || dom.edges.length === 0 || !dom.edges.every(Number.isFinite)) {
-      throw new Error(`Invalid capability model: bad edges for '${name}'.`);
-    }
-    if (!dom.bars_by_q || typeof dom.bars_by_q !== "object") throw new Error(`Invalid capability model: bad bars for '${name}'.`);
+    check(dom && Array.isArray(dom.edges) && dom.edges.length > 0 && dom.edges.every(Number.isFinite), "capability", `edges for '${name}'`);
+    check(dom.bars_by_q && typeof dom.bars_by_q === "object", "capability", `bars for '${name}'`);
   }
-  if (!Number.isFinite(json.default_q)) throw new Error("Invalid capability model: bad default_q.");
+  check(finite(json.default_q), "capability", "default_q");
   return json;
 }
 function interp(x: number, xs: number[], ys: number[]): number {
@@ -65,11 +61,11 @@ function interp(x: number, xs: number[], ys: number[]): number {
   const t = (x - xs[lo]) / (xs[hi] - xs[lo] || 1);
   return ys[lo] + (ys[hi] - ys[lo]) * t;
 }
-function barsFor(calibOrBars: CalibrationModel | DomainBars, q?: number): number[] {
-  const defaultQ = (calibOrBars as CalibrationModel).default_q ?? 0.8;
-  const byQ = (calibOrBars as CalibrationModel).bars_by_q ?? (calibOrBars as DomainBars).bars_by_q;
-  const key = String(q ?? defaultQ);
-  return byQ[key] ?? byQ[String(defaultQ)] ?? byQ["0.8"] ?? byQ["0.9"] ?? [];
+function barsFor(bars: { bars_by_q: Record<string, number[]>; default_q?: number }, q?: number): number[] {
+  const def = bars.default_q ?? 0.8;
+  const byQ = bars.bars_by_q;
+  const key = String(q ?? def);
+  return byQ[key] ?? byQ[String(def)] ?? byQ["0.8"] ?? byQ["0.9"] ?? [];
 }
 export function requiredScore(
   d: number,

@@ -34,6 +34,16 @@ export function imagesOf(message: ChatMessage): VscodeLmImage[] {
   }
   return out;
 }
+function canMergeToolResults(prev: VscodeLmMessage, m: VscodeLmMessage): boolean {
+  return (
+    prev.role === "user" &&
+    m.role === "user" &&
+    (prev.toolResults?.length ?? 0) > 0 &&
+    (m.toolResults?.length ?? 0) > 0 &&
+    !prev.text &&
+    !m.text
+  );
+}
 export function toVscodeLmMessages(messages: ChatMessage[]): VscodeLmMessage[] {
   const out: VscodeLmMessage[] = [];
   for (const m of messages) {
@@ -70,15 +80,7 @@ export function toVscodeLmMessages(messages: ChatMessage[]): VscodeLmMessage[] {
   const grouped: VscodeLmMessage[] = [];
   for (const m of out) {
     const prev = grouped[grouped.length - 1];
-    if (
-      prev &&
-      prev.role === "user" &&
-      m.role === "user" &&
-      (prev.toolResults?.length ?? 0) > 0 &&
-      (m.toolResults?.length ?? 0) > 0 &&
-      !prev.text &&
-      !m.text
-    ) {
+    if (prev && canMergeToolResults(prev, m)) {
       prev.toolResults = [...(prev.toolResults ?? []), ...(m.toolResults ?? [])];
       continue;
     }
@@ -92,7 +94,7 @@ export interface VscodeLmTool {
   inputSchema?: Record<string, unknown>;
 }
 export function toVscodeLmTools(tools?: ToolSpec[]): VscodeLmTool[] | undefined {
-  if (!tools?.length) return undefined;
+  if (!tools?.length) return;
   return tools.map((t) => ({
     name: toApiToolName(t.name),
     description: t.description,
@@ -105,14 +107,18 @@ export interface VscodeLmSelector {
   version?: string;
   id?: string;
 }
+function splitSlug(slug: string): { vendor: string; family: string } | undefined {
+  if (!slug.includes("/")) return;
+  const [vendor, ...rest] = slug.split("/");
+  const family = rest.join("/");
+  return vendor && family ? { vendor, family } : undefined;
+}
 export function selectorForVscodeLm(remoteModel?: string): VscodeLmSelector {
   const slug = (remoteModel ?? "").trim();
   if (!slug) return {};
-  if (!slug.includes("/")) return { id: slug };
-  const [vendor, ...rest] = slug.split("/");
-  const family = rest.join("/");
-  if (!vendor || !family) return { id: slug };
-  return { id: slug, vendor, family };
+  const parts = splitSlug(slug);
+  if (!parts) return { id: slug };
+  return { id: slug, vendor: parts.vendor, family: parts.family };
 }
 export interface VscodeLmModelRef {
   id: string;
@@ -120,15 +126,14 @@ export interface VscodeLmModelRef {
   family: string;
 }
 export function findVscodeLmModel<T extends VscodeLmModelRef>(models: T[], remoteModel?: string): T | undefined {
-  if (!models.length) return undefined;
+  if (!models.length) return;
   const slug = (remoteModel ?? "").trim();
   if (!slug) return models[0];
   const exact = models.find((m) => m.id === slug);
   if (exact) return exact;
-  if (slug.includes("/")) {
-    const [vendor, ...rest] = slug.split("/");
-    const family = rest.join("/");
-    const byParts = models.find((m) => m.vendor === vendor && m.family === family);
+  const parts = splitSlug(slug);
+  if (parts) {
+    const byParts = models.find((m) => m.vendor === parts.vendor && m.family === parts.family);
     if (byParts) return byParts;
   }
   return models.find((m) => m.family === slug);

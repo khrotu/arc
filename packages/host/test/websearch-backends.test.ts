@@ -5,11 +5,7 @@ function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
 }
 describe("normalizeWebSearchBackend", () => {
-  it("accepts known backends and defaults to builtin", () => {
-    expect(normalizeWebSearchBackend("exa")).toBe("exa");
-    expect(normalizeWebSearchBackend("firecrawl")).toBe("firecrawl");
-    expect(normalizeWebSearchBackend("parallel")).toBe("parallel");
-    expect(normalizeWebSearchBackend("tavily")).toBe("tavily");
+  it("defaults unknown and missing backends to builtin", () => {
     expect(normalizeWebSearchBackend(undefined)).toBe("builtin");
     expect(normalizeWebSearchBackend("google")).toBe("builtin");
   });

@@ -55,7 +55,7 @@ export function classifyWorkspacePath(workspaceRoot: string, requested: string):
   return { requested, resolved, canonical, canonicalRoot, external: !isWithin(canonicalRoot, canonical) };
 }
 export function resolveAuthorizedPath(workspaceRoot: string, requested: string, allowExternal = false): string {
-  if (!requested || requested.includes("\0")) throw new Error("A valid file path is required.");
+  if (!requested || requested.includes("\0")) throw new Error("A valid file path is required");
   const decision = classifyWorkspacePath(workspaceRoot, requested);
   if (decision.blockedReason) throw new Error(decision.blockedReason);
   if (decision.external && !allowExternal) throw new Error(`Path escapes the workspace: ${requested}`);

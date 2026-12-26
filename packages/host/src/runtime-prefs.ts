@@ -7,5 +7,5 @@ export function getRuntimePrefs(): ArcPrefs {
   return current;
 }
 export function debugOverrideActive(): boolean {
-  return current.backendDebugOverride === true && typeof current.backendDebugAgreedAt === "string" && current.backendDebugAgreedAt.length > 0;
+  return !!current.backendDebugOverride && typeof current.backendDebugAgreedAt === "string" && current.backendDebugAgreedAt.length > 0;
 }

@@ -2,7 +2,7 @@ import { describe, it, expect } from "vitest";
 import * as os from "node:os";
 import * as path from "node:path";
 import * as fs from "node:fs/promises";
-import { tools } from "../src/agent/tools";
+import { tools, type ToolContext } from "../src/agent/tools";
 async function makeNotebook(): Promise<{ dir: string; file: string }> {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "arc-notebook-tools-"));
   const file = "sample.ipynb";
@@ -21,7 +21,7 @@ async function makeNotebook(): Promise<{ dir: string; file: string }> {
 describe("notebook.* tools", () => {
   it("notebook.read lists cells when no cellIndex is given", async () => {
     const { dir, file } = await makeNotebook();
-    const ctx = { root: dir } as any;
+    const ctx = { root: dir } as unknown as ToolContext;
     const r = await tools["notebook.read"].fn({ path: file }, ctx);
     expect(r.ok).toBe(true);
     expect(r.output).toContain("[0] (markdown)");
@@ -29,7 +29,7 @@ describe("notebook.* tools", () => {
   });
   it("notebook.read returns full source + output for a specific cell", async () => {
     const { dir, file } = await makeNotebook();
-    const ctx = { root: dir } as any;
+    const ctx = { root: dir } as unknown as ToolContext;
     const r = await tools["notebook.read"].fn({ path: file, cellIndex: 1 }, ctx);
     expect(r.ok).toBe(true);
     expect(r.output).toContain("print('hi')");
@@ -37,7 +37,7 @@ describe("notebook.* tools", () => {
   });
   it("notebook.editCell replaces a cell's source and persists to disk", async () => {
     const { dir, file } = await makeNotebook();
-    const ctx = { root: dir } as any;
+    const ctx = { root: dir } as unknown as ToolContext;
     const r = await tools["notebook.editCell"].fn({ path: file, cellIndex: 1, source: "print('bye')" }, ctx);
     expect(r.ok).toBe(true);
     expect(r.touchedFiles).toEqual([file]);
@@ -46,7 +46,7 @@ describe("notebook.* tools", () => {
   });
   it("notebook.addCell inserts a new cell and shifts existing ones", async () => {
     const { dir, file } = await makeNotebook();
-    const ctx = { root: dir } as any;
+    const ctx = { root: dir } as unknown as ToolContext;
     const r = await tools["notebook.addCell"].fn({ path: file, index: 1, cellType: "code", source: "x = 1" }, ctx);
     expect(r.ok).toBe(true);
     const raw = await fs.readFile(path.join(dir, file), "utf-8");
@@ -56,7 +56,7 @@ describe("notebook.* tools", () => {
   });
   it("notebook.deleteCell removes a cell by index", async () => {
     const { dir, file } = await makeNotebook();
-    const ctx = { root: dir } as any;
+    const ctx = { root: dir } as unknown as ToolContext;
     const r = await tools["notebook.deleteCell"].fn({ path: file, cellIndex: 0 }, ctx);
     expect(r.ok).toBe(true);
     const raw = await fs.readFile(path.join(dir, file), "utf-8");
@@ -66,14 +66,14 @@ describe("notebook.* tools", () => {
   });
   it("notebook.execute reports unavailable without an executeNotebookCell callback", async () => {
     const { dir, file } = await makeNotebook();
-    const ctx = { root: dir } as any;
+    const ctx = { root: dir } as unknown as ToolContext;
     const r = await tools["notebook.execute"].fn({ path: file, cellIndex: 1 }, ctx);
     expect(r.ok).toBe(false);
     expect(r.output).toContain("not available");
   });
   it("notebook.execute delegates to the executeNotebookCell callback", async () => {
     const { dir, file } = await makeNotebook();
-    const ctx = { root: dir, executeNotebookCell: async (p: string, i: number) => ({ ok: true, output: `ran ${p}:${i}` }) } as any;
+    const ctx = { root: dir, executeNotebookCell: async (p: string, i: number) => ({ ok: true, output: `ran ${p}:${i}` }) } as unknown as ToolContext;
     const r = await tools["notebook.execute"].fn({ path: file, cellIndex: 1 }, ctx);
     expect(r.ok).toBe(true);
     expect(r.output).toBe(`ran ${file}:1`);
@@ -82,7 +82,7 @@ describe("notebook.* tools", () => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), "arc-notebook-tools-"));
     const file = "broken.ipynb";
     await fs.writeFile(path.join(dir, file), "{ not json", "utf-8");
-    const ctx = { root: dir } as any;
+    const ctx = { root: dir } as unknown as ToolContext;
     const r = await tools["notebook.read"].fn({ path: file }, ctx);
     expect(r.ok).toBe(false);
   });

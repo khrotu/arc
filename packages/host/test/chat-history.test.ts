@@ -84,4 +84,42 @@ describe("ChatHistory", () => {
     expect(kept.length).toBeGreaterThan(0);
     expect(kept[0].role).not.toBe("tool");
   });
+  it("searches message text, tool names, and tool args", () => {
+    const h = new ChatHistory();
+    const id = h.create("auth work").id;
+    h.setMessages(id, [
+      { id: "u1", role: "user", content: "how does login work", ts: 1 },
+      { id: "a1", role: "assistant", content: "", toolCalls: [{ id: "t1", name: "file.edit", args: { path: "auth.ts" } }], ts: 2 },
+      { id: "r1", role: "tool", content: "edited", toolCallId: "t1", ts: 3 },
+    ]);
+    const byTool = h.search("file.edit");
+    expect(byTool.length).toBe(1);
+    expect(byTool[0].matches.some((mm) => mm.text.includes("file.edit"))).toBe(true);
+    const byArg = h.search("auth.ts");
+    expect(byArg.length).toBe(1);
+    const byTitle = h.search("auth work");
+    expect(byTitle.length).toBe(1);
+    expect(byTitle[0].matches[0]).toEqual({ index: -1, text: "auth work" });
+    expect(h.search("no-such-thing-zzz")).toEqual([]);
+  });
+  it("importChat validates, dedups, and sanitizes metadata", () => {
+    const h = new ChatHistory();
+    expect(h.importChat({} as never, [])).toBe(false);
+    const meta = { id: "m1", title: "T", createdAt: 100, updatedAt: 200, cost: 1.5 };
+    expect(h.importChat(meta, [{ role: "user", content: "hi" }] as never)).toBe(true);
+    expect(h.importChat(meta, [])).toBe(false);
+    expect(h.list().find((c) => c.id === "m1")?.cost).toBe(1.5);
+  });
+  it("prompt token setters floor values and only raise the max", () => {
+    const h = new ChatHistory();
+    const id = h.create("p").id;
+    h.setPromptTokens(id, 10.7);
+    expect(h.list()[0].promptTokens).toBe(10);
+    h.setPromptTokens(id, Number.NaN);
+    expect(h.list()[0].promptTokens).toBe(10);
+    h.bumpPromptTokens(id, 5);
+    expect(h.list()[0].promptTokens).toBe(10);
+    h.bumpPromptTokens(id, 50);
+    expect(h.list()[0].promptTokens).toBe(50);
+  });
 });

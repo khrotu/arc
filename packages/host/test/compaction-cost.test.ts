@@ -3,8 +3,8 @@ import { compactionCostTarget, decideCompaction, CompactionTracker } from "../sr
 import { costBreakdown, estimateCost } from "../src/routing/router";
 import type { ChatMessage, ModelDescriptor } from "../src/protocol/protocol";
 const m = (id: string, role: ChatMessage["role"], content: string, ts: number, extra: Partial<ChatMessage> = {}): ChatMessage => ({ id, role, content, ts, ...extra });
-const paid: ModelDescriptor = { id: "p1", label: "Paid", tier: "default", contextWindow: 200_000, costPer1mIn: 3, costPer1mOut: 15, costPer1mCacheRead: 0.3, providers: [] };
-const free: ModelDescriptor = { id: "p2", label: "Free", tier: "default", contextWindow: 200_000, costPer1mIn: 0, costPer1mOut: 0, providers: [] };
+const paid: ModelDescriptor = { id: "p1", label: "Paid", tier: "high", contextWindow: 200_000, costPer1mIn: 3, costPer1mOut: 15, costPer1mCacheRead: 0.3, providers: [] };
+const free: ModelDescriptor = { id: "p2", label: "Free", tier: "high", contextWindow: 200_000, costPer1mIn: 0, costPer1mOut: 0, providers: [] };
 const cfg = { safetyMargin: 0.15, enforce: true, keepTail: 6, frictionCost: 0, lostContextPenalty: 0 };
 function warmTracker(modelId: string, hitRate: number, avgUser: number, avgOutput: number): CompactionTracker {
   const t = new CompactionTracker();
@@ -94,7 +94,7 @@ describe("costBreakdown", () => {
     const bd = costBreakdown(pricing, usage);
     expect(bd.plainInput).toBeCloseTo(3, 9);
     expect(bd.output).toBeCloseTo(1.5, 9);
-    expect(bd.total).toBeCloseTo(estimateCost({ ...pricing, id: "x", label: "x", tier: "default", contextWindow: 1, providers: [] }, usage), 9);
+    expect(bd.total).toBeCloseTo(estimateCost({ ...pricing, id: "x", label: "x", tier: "high", contextWindow: 1, providers: [] }, usage), 9);
   });
   it("bills cache hits at the cache-read price and misses at the input price", () => {
     const bd = costBreakdown(pricing, { prompt: 1_000_000, completion: 100_000, cacheRead: 800_000 });

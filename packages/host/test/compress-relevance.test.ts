@@ -43,6 +43,18 @@ describe("bm25", () => {
   it("non-positive keep counts fail open", () => {
     const rows = ["a", "b", "c"];
     expect(planKeep(rows, [], 0)).toEqual({ keep: [0, 1, 2], dropped: 0 });
+    expect(planKeep(rows, [], Number.NaN)).toEqual({ keep: [0, 1, 2], dropped: 0 });
+  });
+  it("passes small inputs through untouched", () => {
+    expect(planKeep([], [], 5)).toEqual({ keep: [], dropped: 0 });
+    expect(planKeep(["only"], [], 5)).toEqual({ keep: [0], dropped: 0 });
+    expect(planKeep(["a", "b"], [], 5)).toEqual({ keep: [0, 1], dropped: 0 });
+  });
+  it("lets a strong signal win even with no directional bias", () => {
+    const rows = [...Array.from({ length: 30 }, (_, i) => `qqq filler row ${i}`), "FATAL disk full on node 7"];
+    const plan = planKeep(rows, buildRelevanceQuery("disk failure", "shell.run"), 5, "none");
+    expect(plan.keep).toContain(rows.length - 1);
+    expect(plan.dropped).toBe(rows.length - 5);
   });
   it("no-bias with zero signal spreads evenly", () => {
     const rows = Array.from({ length: 30 }, () => "qqq");

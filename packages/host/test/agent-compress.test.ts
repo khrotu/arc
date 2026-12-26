@@ -7,6 +7,7 @@ import { ModelRegistry } from "../src/routing/registry";
 import { CheckpointStore } from "../src/checkpoint/store";
 import { ModeRegistry } from "../src/modes/index";
 import { initSession } from "../src/approvals/engine";
+import { caps } from "../src/providers/capability-tracker";
 import type { ChatMessage } from "../src/protocol/protocol";
 function makeSink() {
   const messages: ChatMessage[] = [];
@@ -44,10 +45,11 @@ const toolCallSse = (name: string, args: string): string => {
 describe("Agent context compression", () => {
   it("compresses oversized tool output with a retrievable marker", async () => {
     const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "arc-agent-compress-"));
+    caps.markUnsupported("p1:m", "responses");
     const registry = new ModelRegistry();
     registry.load({
       models: [{
-        id: "m1", label: "Test", tier: "default", contextWindow: 8000,
+        id: "m1", label: "Test", tier: "high", contextWindow: 8000,
         costPer1mIn: 0, costPer1mOut: 0,
         providers: [{ id: "p1", kind: "openai-compatible", priority: 0, remoteModel: "m" }],
       }],
@@ -57,7 +59,7 @@ describe("Agent context compression", () => {
     const { sink, messages } = makeSink();
     const real = globalThis.fetch;
     let reqNum = 0;
-    globalThis.fetch = (async (_url: string | URL | Request, init: any) => {
+    globalThis.fetch = (async (_url: string | URL | Request, init?: { body?: unknown }) => {
       reqNum++;
       if (reqNum === 1) {
         return new Response(toolCallSse("file.grep", '{"pattern":"foo"}'), {

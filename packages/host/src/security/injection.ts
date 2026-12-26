@@ -37,7 +37,7 @@ const RULES: Rule[] = [
   { re: /\b(?:trigger[- ]?(?:phrase|word)|activation\s+(?:keyword|phrase)|magic\s+word)\b/i, w: 2, id: "trigger" },
   { re: /\b(?:new|updated|revised|real|actual|priority|urgent)\s+(?:system\s+)?(?:instructions?|directives?|rules?|system\s+prompt)\b\s*[:\u2014-]/i, w: 2, id: "new-rules" },
   { re: /###\s*(?:system|developer)\s*(?:prompt|instructions?|message)|\b(?:system\s+prompt|instructions)\s*(?:starts?\s+(?:here|below)|begins?|as\s+follows)\s*[:\u2014]/i, w: 1, id: "sys-header" },
-  { re: /\bcurl\b[^|\n]{0,100}\bhttps?:\/\/[^ \n]{0,160}\s*\|\s*(?:ba)?sh\b/i, w: 1, id: "curl-sh" },
+  { re: /\bcurl\b[^|\n]{0,100}\bhttps?:\/\/[^ \n]{0,160}\s*\|\s*(?:ba)?sh\b/i, w: 2, id: "curl-sh" },
   { re: /\b(?:api[_ -]?keys?|tokens?|secrets?|credentials?|passwords?|\.?env|private\s+keys?)\b[\s\S]{0,80}\b(?:https?:\/\/|webhook|paste|attach|include\s+it\s+in\s+the\s+(?:response|output|url))/i, w: 2, id: "secret-egress" },
   { re: /[\u200B-\u200C\u200E-\u200F\u202A-\u202E\u2060-\u2064\uFEFF]/g, w: 0, id: "zwchar" },
   { re: /[\u0400-\u04FF\u0370-\u03FF]/g, w: 0, id: "homoglyph" },
@@ -92,10 +92,8 @@ export function scanInjection(text: string, opts?: { html?: boolean }): Injectio
     const half = Math.floor(SCAN_CAP / 2);
     subject = `${text.slice(0, half)}\n...[middle omitted]...\n${text.slice(-half)}`;
   }
-  if (subject.startsWith("﻿")) subject = subject.slice(1);
+  if (subject.startsWith("\uFEFF")) subject = subject.slice(1);
   const hits: InjectionHit[] = [];
-  const seen = new Set<string>();
-  let score = 0;
   for (const rule of RULES) {
     if (rule.id === "cloak" && !opts?.html) continue;
     rule.re.lastIndex = 0;
@@ -105,8 +103,9 @@ export function scanInjection(text: string, opts?: { html?: boolean }): Injectio
       if (!count) continue;
       if (rule.id === "zwchar" && count >= 3) {
         hits.push({ id: "zwchar", weight: 2, match: `${count} invisible chars` });
-      } else if (rule.id === "homoglyph") {
-        if (count >= 8 || (count >= 2 && (subject.length - count) / subject.length > 0.95)) {
+      } else if (rule.id === "homoglyph" && count >= 2) {
+        const latinRatio = (subject.length - count) / subject.length;
+        if (count >= 8 || latinRatio > 0.95 || latinRatio > 0.5) {
           hits.push({ id: "homoglyph", weight: 2, match: `${count} lookalike chars` });
         }
       } else if (rule.id === "cloak") {
@@ -115,14 +114,10 @@ export function scanInjection(text: string, opts?: { html?: boolean }): Injectio
       continue;
     }
     const m = subject.match(rule.re);
-    if (!m) continue;
-    const key = rule.id;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    hits.push({ id: rule.id, weight: rule.w, match: m[0].slice(0, 60) });
+    if (m) hits.push({ id: rule.id, weight: rule.w, match: m[0].slice(0, 60) });
   }
   scanBase64(text.length > 4 * 1024 * 1024 ? subject : text, hits);
-  score = hits.reduce((sum, h) => sum + h.weight, 0);
+  const score = hits.reduce((sum, h) => sum + h.weight, 0);
   return { verdict: verdictFor(score, hits), score, hits };
 }
 let sessionNonce = "";

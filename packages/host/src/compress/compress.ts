@@ -1,8 +1,10 @@
 import { createHash } from "node:crypto";
 import { saveBlob, loadBlob } from "./store.js";
-import { compactLossless, diffStripIndex, detectEol } from "./lossless.js";
+import { compactLossless, diffStripIndex, detectEol, TIMESTAMP_ROW_RE } from "./lossless.js";
 import { estimateTokenCount, estimateSavedTokens } from "./estimate.js";
-import { buildRelevanceQuery, planKeep } from "./bm25.js";
+import { buildRelevanceQuery, planKeep, planKeepAsync } from "./bm25.js";
+import { yieldToEventLoop } from "../util/sched.js";
+import { LruCache } from "../util/lru.js";
 export type ContentKind = "json-array" | "json-object" | "log" | "search" | "diff" | "text";
 export interface CompressOutcome {
   output: string;
@@ -18,59 +20,40 @@ const ERROR_MARKERS = /error|fail|exception|warn|denied|invalid|fatal|trace|time
 const CACHE_TTL_MS = 30 * 60 * 1000;
 const CACHE_MAX = 200;
 const SKIP_MAX = 500;
-const cache = new Map<string, { compressed: string; id: string; kind: ContentKind; exp: number }>();
-const skipSet = new Map<string, number>();
+const cache = new LruCache<string, { compressed: string; id: string; kind: ContentKind }>({ max: CACHE_MAX, ttlMs: CACHE_TTL_MS });
+const skipSet = new LruCache<string, true>({ max: SKIP_MAX, ttlMs: CACHE_TTL_MS });
 function cacheKey(toolName: string, workspaceRoot: string, text: string): string {
   const digest = createHash("sha256").update(text).digest("hex").slice(0, 32);
   const scope = createHash("sha256").update(workspaceRoot).digest("hex").slice(0, 16);
   return `${toolName}:${scope}:${text.length}:${digest}`;
 }
 function cacheGet(key: string): { compressed: string; id: string; kind: ContentKind } | undefined {
-  const hit = cache.get(key);
-  if (!hit) return undefined;
-  if (Date.now() > hit.exp) {
-    cache.delete(key);
-    return undefined;
-  }
-  cache.delete(key);
-  cache.set(key, hit);
-  return hit;
+  return cache.get(key);
 }
 function cachePut(key: string, compressed: string, id: string, kind: ContentKind): void {
-  if (cache.size >= CACHE_MAX) {
-    const oldest = cache.keys().next().value as string | undefined;
-    if (oldest !== undefined) cache.delete(oldest);
-  }
-  cache.set(key, { compressed, id, kind, exp: Date.now() + CACHE_TTL_MS });
+  cache.set(key, { compressed, id, kind });
 }
 function withRetrievalNote(compressed: string, id: string | undefined): string {
   return id ? `${compressed}\n[Compressed output. To view the full original, call context.retrieve with id "${id}".]` : compressed;
 }
 function skipPut(key: string): void {
-  if (skipSet.size >= SKIP_MAX) {
-    const now = Date.now();
-    for (const [k, exp] of skipSet) {
-      if (exp <= now) skipSet.delete(k);
-    }
-    while (skipSet.size >= SKIP_MAX) {
-      const oldest = skipSet.keys().next().value as string | undefined;
-      if (oldest === undefined) break;
-      skipSet.delete(oldest);
-    }
-  }
-  skipSet.set(key, Date.now() + CACHE_TTL_MS);
+  skipSet.set(key, true);
 }
 function skipGet(key: string): boolean {
-  const exp = skipSet.get(key);
-  if (exp === undefined) return false;
-  if (Date.now() > exp) {
-    skipSet.delete(key);
-    return false;
-  }
-  return true;
+  return skipSet.has(key);
 }
 const GREP_ROW_RE = /^(.+?):(\d+):(.*)$/;
-const TIMESTAMP_ROW_RE = /^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}/;
+const KIND_WINDOW = 8192;
+function sampleKindLines(text: string): string[] {
+  if (text.length <= KIND_WINDOW * 2) return text.split(/\r?\n/);
+  const head = text.slice(0, KIND_WINDOW);
+  const tail = text.slice(-KIND_WINDOW);
+  const headEnd = Math.max(head.lastIndexOf("\n"), 0);
+  const tailStart = tail.indexOf("\n");
+  const headLines = head.slice(0, headEnd).split(/\r?\n/);
+  const tailLines = tailStart >= 0 ? tail.slice(tailStart + 1).split(/\r?\n/) : tail.split(/\r?\n/);
+  return [...headLines.slice(0, 40), ...tailLines.slice(-40)];
+}
 function looksLikeSearch(lines: string[]): boolean {
   if (lines.length < 10) return false;
   let hits = 0;
@@ -99,20 +82,43 @@ export function detectKind(text: string): ContentKind {
       } catch { }
     }
   }
-  const lines = text.split(/\r?\n/);
+  const lines = sampleKindLines(text);
   if (looksLikeDiff(t)) return "diff";
   if (looksLikeSearch(lines)) return "search";
-  if (lines.length >= 40) return "log";
+  if (text.length > KIND_WINDOW * 2 ? countLinesApprox(text) >= 40 : lines.length >= 40) return "log";
   return "text";
+}
+function countLinesApprox(text: string): number {
+  let n = 1;
+  let idx = -1;
+  while (n < 41) {
+    idx = text.indexOf("\n", idx + 1);
+    if (idx === -1) break;
+    n++;
+  }
+  return n;
 }
 export function crushSearch(text: string, toolName = "", bias: "front" | "back" = "front"): string | undefined {
   const eol = detectEol(text);
   const lines = text.split(/\r?\n/);
-  if (lines.length < 20) return undefined;
+  if (lines.length < 20) return;
   const query = buildRelevanceQuery("", toolName, "");
   const plan = planKeep(lines, query, 40, bias);
-  if (plan.dropped <= 0) return undefined;
-  const keepSet = new Set(plan.keep);
+  if (plan.dropped <= 0) return;
+  return assembleSearch(lines, plan.keep, plan.dropped, eol, text);
+}
+export async function crushSearchAsync(text: string, toolName = "", bias: "front" | "back" = "front"): Promise<string | undefined> {
+  const eol = detectEol(text);
+  const lines = text.split(/\r?\n/);
+  if (lines.length < 20) return;
+  await yieldToEventLoop();
+  const query = buildRelevanceQuery("", toolName, "");
+  const plan = await planKeepAsync(lines, query, 40, bias);
+  if (plan.dropped <= 0) return;
+  return assembleSearch(lines, plan.keep, plan.dropped, eol, text);
+}
+function assembleSearch(lines: string[], keep: number[], dropped: number, eol: string, text: string): string | undefined {
+  const keepSet = new Set(keep);
   const out: string[] = [];
   let gap = 0;
   for (let i = 0; i < lines.length; i++) {
@@ -128,14 +134,14 @@ export function crushSearch(text: string, toolName = "", bias: "front" | "back" 
   }
   if (gap > 0) out.push(`... (${gap} lines omitted)`);
   const body = out.join(eol);
-  if (body.length >= text.length) return undefined;
-  return `[... ${plan.dropped} of ${lines.length} lines omitted]${eol}${body}`;
+  if (body.length >= text.length) return;
+  return `[... ${dropped} of ${lines.length} lines omitted]${eol}${body}`;
 }
 export function crushDiff(text: string, maxHunksPerFile = 8, maxContext = 3): string | undefined {
-  if (!looksLikeDiff(text)) return undefined;
+  if (!looksLikeDiff(text)) return;
   const deindexed = diffStripIndex(text);
   const lines = deindexed.split(/\r?\n/);
-  if (lines.length < 30) return undefined;
+  if (lines.length < 30) return;
   const out: string[] = [];
   let hunks = 0;
   let droppedHunks = 0;
@@ -191,10 +197,10 @@ export function crushDiff(text: string, maxHunksPerFile = 8, maxContext = 3): st
       i++;
     }
   }
-  if (droppedHunks === 0 && out.length >= lines.length) return undefined;
+  if (droppedHunks === 0 && out.length >= lines.length) return;
   const eol = detectEol(text);
   const body = out.join(eol);
-  if (body.length >= text.length) return undefined;
+  if (body.length >= text.length) return;
   return droppedHunks > 0 ? `[... ${droppedHunks} hunks omitted]${eol}${body}` : body;
 }
 export async function compressForContext(text: string, toolName: string, workspaceRoot: string): Promise<CompressOutcome> {
@@ -204,7 +210,7 @@ export async function compressForContext(text: string, toolName: string, workspa
   const cached = cacheGet(key);
   if (cached) {
     const live = await loadBlob(workspaceRoot, cached.id).catch(() => undefined);
-    if (live && !live.truncated && live.content !== undefined) {
+    if (live && !live.truncated) {
       const out = withRetrievalNote(cached.compressed, cached.id);
       return { output: out, id: cached.id, kind: cached.kind, originalLength: text.length, saved: estimateSavedTokens(text, out) };
     }
@@ -214,14 +220,15 @@ export async function compressForContext(text: string, toolName: string, workspa
   const lossless = compactLossless(text, kind === "search" ? "search" : kind === "diff" ? "diff" : "auto");
   const base = lossless.length < text.length ? lossless : text;
   let compressed: string | undefined;
-  if (kind === "json-array") compressed = crushJsonArray(text, toolName) ?? crushLines(base, 25, 15);
-  else if (kind === "search") compressed = crushSearch(base, toolName, "front") ?? crushLines(base, 25, 15);
+  if (kind === "json-array") compressed = await crushJsonArrayAsync(text, toolName) ?? crushLines(base, 25, 15);
+  else if (kind === "search") compressed = await crushSearchAsync(base, toolName, "front") ?? crushLines(base, 25, 15);
   else if (kind === "diff") compressed = crushDiff(base) ?? crushLines(base, 25, 15);
-  else if (kind === "log") compressed = crushSearch(base, toolName, "back") ?? crushLines(base, 25, 15);
+  else if (kind === "log") compressed = await crushSearchAsync(base, toolName, "back") ?? crushLines(base, 25, 15);
   else if (kind === "json-object") compressed = crushJsonObject(text) ?? crushLines(base, 40, 20);
   else compressed = crushLines(base, 40, 20);
-  const savedTokens = compressed ? estimateTokenCount(text) - estimateTokenCount(compressed) : 0;
-  const needsRatio = estimateTokenCount(text) * MIN_SAVINGS_RATIO;
+  const beforeTokens = estimateTokenCount(text);
+  const savedTokens = compressed ? beforeTokens - estimateTokenCount(compressed) : 0;
+  const needsRatio = beforeTokens * MIN_SAVINGS_RATIO;
   if (!compressed || savedTokens <= 0 || savedTokens < needsRatio) {
     skipPut(key);
     return { output: text, kind: "none", originalLength: text.length, saved: 0 };
@@ -246,16 +253,16 @@ function fullRow(r: unknown): string {
   }
 }
 export function crushJsonArray(text: string, toolName = ""): string | undefined {
-  if (text.length > 256 * 1024) return undefined;
+  if (text.length > 256 * 1024) return;
   let rows: unknown[];
   try {
     const v = JSON.parse(text);
-    if (!Array.isArray(v)) return undefined;
+    if (!Array.isArray(v)) return;
     rows = v;
   } catch {
-    return undefined;
+    return;
   }
-  if (rows.length <= 40 || rows.length > 20_000) return undefined;
+  if (rows.length <= 40 || rows.length > 20_000) return;
   const keepHead = 3;
   const keepTail = 5;
   const maxKeep = 40;
@@ -285,11 +292,58 @@ export function crushJsonArray(text: string, toolName = ""): string | undefined 
     } catch {
     }
   }
+  return assembleJsonRows(text, rows, kept);
+}
+export async function crushJsonArrayAsync(text: string, toolName = ""): Promise<string | undefined> {
+  if (text.length > 256 * 1024) return;
+  let rows: unknown[];
+  try {
+    const v = JSON.parse(text);
+    if (!Array.isArray(v)) return;
+    rows = v;
+  } catch {
+    return;
+  }
+  if (rows.length <= 40 || rows.length > 20_000) return;
+  const keepHead = 3;
+  const keepTail = 5;
+  const maxKeep = 40;
+  const kept = new Set<number>();
+  for (let i = 0; i < Math.min(keepHead, rows.length); i++) kept.add(i);
+  for (let i = rows.length - 1; i >= rows.length - keepTail && i >= 0; i--) kept.add(i);
+  const rowTexts = rows.map((r) => {
+    try {
+      return (JSON.stringify(r) ?? "").slice(0, 2000);
+    } catch {
+      return "";
+    }
+  });
+  await yieldToEventLoop();
+  for (let i = 0; i < rows.length && kept.size < maxKeep; i++) {
+    if (kept.has(i)) continue;
+    const s = rowTexts[i];
+    if (s.length >= 12 && ERROR_MARKERS.test(s)) kept.add(i);
+  }
+  if (kept.size < maxKeep) {
+    try {
+      const query = buildRelevanceQuery("", toolName, "");
+      const plan = await planKeepAsync(rowTexts, query, maxKeep, "front");
+      for (const idx of plan.keep) {
+        if (kept.size >= maxKeep) break;
+        kept.add(idx);
+      }
+    } catch {
+    }
+  }
+  return assembleJsonRows(text, rows, kept);
+}
+function assembleJsonRows(text: string, rows: unknown[], kept: Set<number>): string | undefined {
+  const maxKeep = 40;
   for (let i = 0; i < rows.length && kept.size < maxKeep; i++) {
     if (!kept.has(i)) kept.add(i);
   }
   const omitted = rows.length - kept.size;
-  if (omitted <= 0) return undefined;
+  if (omitted <= 0) return;
   const parts: string[] = [];
   let prev = -1;
   let omittedRun = 0;
@@ -312,29 +366,81 @@ export function crushJsonArray(text: string, toolName = ""): string | undefined 
   const body = parts.join(" ");
   const summary = `[... ${omitted} of ${rows.length} rows omitted]`;
   const crushed = `${summary}\n${body}`;
-  if (crushed.length >= text.length) return undefined;
+  if (crushed.length >= text.length) return;
   return crushed;
 }
 export function crushJsonObject(text: string): string | undefined {
-  if (text.length > 256 * 1024) return undefined;
+  if (text.length > 256 * 1024) return;
   try {
     const v = JSON.parse(text);
-    if (v === null || typeof v !== "object" || Array.isArray(v)) return undefined;
+    if (v === null || typeof v !== "object" || Array.isArray(v)) return;
     const compact = JSON.stringify(v);
-    if (compact.length >= text.length * 0.7) return undefined;
+    if (compact.length >= text.length * 0.7) return;
     return compact;
   } catch {
-    return undefined;
+    return;
   }
 }
 export function crushLines(text: string, keepHead: number, keepTail: number): string | undefined {
+  if (keepTail <= 0) return;
   const eol = detectEol(text);
-  const lines = text.split(/\r?\n/);
-  if (lines.length <= keepHead + keepTail) return undefined;
-  const head = lines.slice(0, keepHead);
-  const tail = lines.slice(-keepTail);
-  const omitted = lines.length - head.length - tail.length;
+  const total = countLines(text);
+  if (total <= keepHead + keepTail) return;
+  const head = sliceHeadLines(text, keepHead);
+  const tail = sliceTailLines(text, keepTail);
+  const omitted = total - head.length - tail.length;
   const collapsed = [...head, `... (${omitted} lines omitted)`, ...tail].join(eol);
-  if (collapsed.length >= text.length) return undefined;
+  if (collapsed.length >= text.length) return;
   return collapsed;
+}
+function countLines(text: string): number {
+  if (text.length === 0) return 1;
+  let n = 1;
+  let idx = -1;
+  for (;;) {
+    idx = text.indexOf("\n", idx + 1);
+    if (idx === -1) return n;
+    n++;
+  }
+}
+function sliceHeadLines(text: string, n: number): string[] {
+  if (n <= 0) return [];
+  const out: string[] = [];
+  let start = 0;
+  for (let i = 0; i < n; i++) {
+    if (start >= text.length) {
+      out.push("");
+      continue;
+    }
+    const idx = text.indexOf("\n", start);
+    if (idx === -1) {
+      out.push(text.slice(start));
+      break;
+    }
+    out.push(chompSeparatorCr(text.slice(start, idx)));
+    start = idx + 1;
+  }
+  return out;
+}
+function sliceTailLines(text: string, n: number): string[] {
+  if (n <= 0) return [];
+  let start = 0;
+  let count = 0;
+  let idx = text.length;
+  while (count < n) {
+    const nl = text.lastIndexOf("\n", idx - 1);
+    if (nl === -1) {
+      start = 0;
+      break;
+    }
+    start = nl + 1;
+    idx = nl;
+    count++;
+  }
+  const pieces = text.slice(start).split("\n");
+  for (let i = 0; i + 1 < pieces.length; i++) pieces[i] = chompSeparatorCr(pieces[i]);
+  return pieces;
+}
+function chompSeparatorCr(line: string): string {
+  return line.endsWith("\r") ? line.slice(0, -1) : line;
 }

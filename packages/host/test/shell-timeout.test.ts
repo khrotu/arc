@@ -50,6 +50,23 @@ describe("runProcess timeout adoption", () => {
     });
     expect(adopted!.exitCode ?? adopted!.signalCode).not.toBeNull();
   });
+  it("keeps delivering output to listeners attached by the adopt hook", async () => {
+    const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "arc-sh-"));
+    let adoptedProc: ChildProcess | undefined;
+    let chunks = "";
+    await runProcess(process.execPath, ["-e", "const t=setInterval(()=>console.log('tick'),50); process.on('SIGTERM',()=>clearInterval(t));"], {
+      cwd: tmp,
+      timeoutMs: 500,
+      timeoutAdopt: (proc) => {
+        adoptedProc = proc;
+        proc.stdout?.on("data", (d: Buffer) => { chunks += d.toString(); });
+        return true;
+      },
+    });
+    await new Promise((r) => setTimeout(r, 400));
+    if (adoptedProc) terminateProcessTree(adoptedProc);
+    expect(chunks).toContain("tick");
+  });
 });
 describe("parseTimeoutSec", () => {
   it("accepts numbers, numeric strings, and suffixed strings without ever returning NaN", () => {

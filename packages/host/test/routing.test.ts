@@ -1,13 +1,13 @@
 import { describe, it, expect, beforeEach } from "vitest";
 import { ModelRegistry } from "../src/routing/registry";
-import { pickProvider, routeWithFailover, routeStream, recordFailure, recordSuccess, resetFailures, resetAffinity, StallError, withProviderOverrides, estimateCost } from "../src/routing/router";
+import { pickProvider, pickModel, modelPricing, routeWithFailover, routeStream, recordFailure, recordSuccess, resetFailures, resetAffinity, StallError, withProviderOverrides, estimateCost } from "../src/routing/router";
 import { perf } from "../src/routing/performance";
 import { AsyncEventQueue } from "../src/util/stream";
 import type { ModelDescriptor, ProviderConfig } from "../src/protocol/protocol";
 import type { StreamEvent, StreamHandle } from "../src/providers/transport";
 function makeModel(overrides: Partial<ModelDescriptor> = {}): ModelDescriptor {
   return {
-    id: "m1", label: "Test", tier: "default", contextWindow: 8000, costPer1mIn: 0, costPer1mOut: 0,
+    id: "m1", label: "Test", tier: "high", contextWindow: 8000, costPer1mIn: 0, costPer1mOut: 0,
     providers: [
       { id: "p1", kind: "openai-compatible", priority: 0 },
       { id: "p2", kind: "openai-compatible", priority: 1 },
@@ -31,13 +31,30 @@ beforeEach(() => { perf.resetAll(); resetAffinity(); });
 describe("ModelRegistry", () => {
   it("returns current model and falls back to a tier default", () => {
     const r = new ModelRegistry();
-    r.load({ models: [makeModel({ id: "a", tier: "light" })], providers: [makeProvider()] });
+    r.load({ models: [makeModel({ id: "a", tier: "medium" })], providers: [makeProvider()] });
     expect(r.getCurrent()?.id).toBe("a");
     r.load({
-      models: [makeModel({ id: "a", tier: "light" }), makeModel({ id: "b", tier: "default" })],
+      models: [makeModel({ id: "a", tier: "medium" }), makeModel({ id: "b", tier: "high" })],
       providers: [makeProvider()],
     });
     expect(r.getCurrent()?.id).toBe("b");
+  });
+  it("normalizes legacy tier names and selects models by tier and price caps", () => {
+    const r = new ModelRegistry();
+    r.load({
+      models: [
+        makeModel({ id: "legacy", tier: "heavy" as unknown as ModelDescriptor["tier"] }),
+        makeModel({ id: "pricey", tier: "high", costPer1mIn: 5, costPer1mOut: 20, providers: [{ id: "p1", kind: "openai-compatible", priority: 0 }] }),
+        makeModel({ id: "cheap", tier: "high", costPer1mIn: 1, costPer1mOut: 3, providers: [{ id: "p1", kind: "openai-compatible", priority: 0 }] }),
+        makeModel({ id: "override", tier: "high", costPer1mIn: 9, costPer1mOut: 30, providers: [{ id: "p1", kind: "openai-compatible", priority: 0, costPer1mIn: 0.2, costPer1mOut: 8 }] }),
+      ],
+      providers: [makeProvider({ id: "p1" })],
+    });
+    expect(r.get("legacy")?.tier).toBe("max");
+    expect(modelPricing(r, r.get("override")!)).toEqual({ input: 0.2, output: 8 });
+    expect(pickModel(r, { tier: "high", maxCostPer1mIn: 1, maxCostPer1mOut: 4 })?.id).toBe("cheap");
+    expect(pickModel(r, { tier: "high", maxCostPer1mIn: 0.3, maxCostPer1mOut: 10 })?.id).toBe("override");
+    expect(pickModel(r, { tier: "high", maxCostPer1mIn: 0.1 })).toBeUndefined();
   });
   it("removes provider refs from models when provider is removed", () => {
     const r = new ModelRegistry();
@@ -223,6 +240,18 @@ describe("provider affinity", () => {
     r.load({ models: [makeModel()], providers: [makeProvider({ id: "p1" }), makeProvider({ id: "p2" })] });
     const used = await routeWithFailover(r, r.get("m1")!, async (d) => d.provider.id, { preferProviderId: "p2" });
     expect(used).toBe("p2");
+  });
+  it("routeWithFailover falls back past a failing preferred provider", async () => {
+    const r = new ModelRegistry();
+    r.load({ models: [makeModel()], providers: [makeProvider({ id: "p1" }), makeProvider({ id: "p2" })] });
+    const order: string[] = [];
+    const out = await routeWithFailover(r, r.get("m1")!, async (d) => {
+      order.push(d.provider.id);
+      if (d.provider.id === "p2") throw new Error("p2 down");
+      return "recovered";
+    }, { preferProviderId: "p2" });
+    expect(out).toBe("recovered");
+    expect(order).toEqual(["p2", "p1"]);
   });
 });
 describe("recordFailure / recordSuccess", () => {

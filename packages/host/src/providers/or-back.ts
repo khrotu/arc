@@ -1,4 +1,4 @@
-import { fetchCatalog, lastCatalogFetchError, type CatalogOptions } from "./catalog-cache.js";
+import { fetchCatalog, lastCatalogFetchError } from "./catalog-cache.js";
 export interface OrBackEntry {
   id?: string;
   canonical_slug?: string;
@@ -25,17 +25,14 @@ export interface OrBackOptions {
 export function lastOrBackFetchError(): string | undefined {
   return lastCatalogFetchError("or-back") ?? lastCatalogFetchError("or-back-decisions");
 }
-function optsFor(opts: OrBackOptions): CatalogOptions {
-  return { proxyUrl: opts.proxyUrl, fetchImpl: opts.fetchImpl, cachePath: opts.cachePath, ttlMs: opts.ttlMs, force: opts.force };
-}
 export function parseOrBack(json: unknown): OrBackEntry[] {
   const data = (json as { data?: unknown } | undefined)?.data;
   const arr = Array.isArray(data) ? data : Array.isArray(json) ? (json as unknown[]) : [];
   return arr.filter((x): x is OrBackEntry => !!x && typeof x === "object" && !Array.isArray(x));
 }
 export async function getOrBackEntries(opts: OrBackOptions = {}): Promise<OrBackEntry[] | undefined> {
-  return fetchCatalog(optsFor(opts), { url: OR_BACK_URL, fileName: "or-back.json", label: "or-back", timeoutMs: TIMEOUT_MS, maxBytes: MAX_BYTES }, parseOrBack);
+  return fetchCatalog(opts, { url: OR_BACK_URL, fileName: "or-back.json", label: "or-back", timeoutMs: TIMEOUT_MS, maxBytes: MAX_BYTES }, parseOrBack);
 }
 export async function getOrBackDecisions(opts: OrBackOptions = {}): Promise<OrBackEntry[] | undefined> {
-  return fetchCatalog(optsFor(opts), { url: OR_BACK_DECISIONS_URL, fileName: "or-back-decisions.json", label: "or-back-decisions", timeoutMs: TIMEOUT_MS, maxBytes: MAX_BYTES }, parseOrBack);
+  return fetchCatalog(opts, { url: OR_BACK_DECISIONS_URL, fileName: "or-back-decisions.json", label: "or-back-decisions", timeoutMs: TIMEOUT_MS, maxBytes: MAX_BYTES }, parseOrBack);
 }

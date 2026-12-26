@@ -1,6 +1,6 @@
 {
   "name": "@arc/host",
-  "version": "0.7.6",
+  "version": "0.8.0",
   "private": true,
   "type": "commonjs",
   "main": "dist/index.js",
@@ -25,8 +25,14 @@
       "types": "./dist/util/index.d.ts",
       "import": "./dist/util/index.js",
       "require": "./dist/util/index.cjs"
+    },
+    "./*": {
+      "types": "./dist/*.d.ts",
+      "import": "./dist/*.js",
+      "default": "./dist/*.js"
     }
   },
+  "sideEffects": false,
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "watch": "tsc -p tsconfig.json --watch",

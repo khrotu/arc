@@ -182,7 +182,7 @@ function mapTool(name: string, args: Record<string, unknown>): { name: string; a
       const v = args[k];
       if (typeof v === "string" && v) return v;
     }
-    return undefined;
+    return;
   };
   let conv: Record<string, unknown> | undefined;
   if (arc === "file.read") {
@@ -230,29 +230,48 @@ function labelFor(provider: string, kind: ProviderKind): string {
   return spec?.label ?? provider.replace(/[-_]/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
 }
 function ts(v: unknown): number {
-  const n = typeof v === "number" ? v : typeof v === "string" ? (/^\d+$/.test(v) ? Number(v) : Date.parse(v)) : NaN;
+  let n = NaN;
+  if (typeof v === "number") n = v;
+  else if (typeof v === "string") n = /^\d+$/.test(v) ? Number(v) : Date.parse(v);
   if (!Number.isFinite(n) || n <= 0) return 0;
   return Math.floor(n < 1e12 ? n * 1000 : n);
 }
 function textBlocks(content: unknown): string {
   if (typeof content === "string") return content;
   if (Array.isArray(content)) {
-    return content.filter((b) => b && typeof b === "object" && (b as Record<string, unknown>).type === "text" && typeof (b as Record<string, unknown>).text === "string").map((b) => (b as Record<string, unknown>).text as string).join("\n");
+    const out: string[] = [];
+    for (const b of content) {
+      const block = b as { type?: unknown; text?: unknown } | null | undefined;
+      if (block && typeof block === "object" && block.type === "text" && typeof block.text === "string") out.push(block.text);
+    }
+    return out.join("\n");
   }
   return "";
 }
 function tryParse(v: unknown): Record<string, unknown> | undefined {
-  if (typeof v !== "string") return undefined;
-  try { const p = JSON.parse(v); return p && typeof p === "object" && !Array.isArray(p) ? p as Record<string, unknown> : undefined; } catch { return undefined; }
+  if (typeof v !== "string") return;
+  try { const p = JSON.parse(v); return p && typeof p === "object" && !Array.isArray(p) ? p as Record<string, unknown> : undefined; } catch { return; }
 }
 type SqliteDb = { prepare(sql: string): { all(...params: unknown[]): Record<string, unknown>[]; get(...params: unknown[]): Record<string, unknown> | undefined; iterate(...params: unknown[]): IterableIterator<Record<string, unknown>> }; close(): void };
+type SqliteHandle = { db: SqliteDb; dispose: () => Promise<void> };
+function countSqliteChats(opened: SqliteHandle | undefined): { chats: number; messages: number } {
+  if (!opened) return { chats: 0, messages: 0 };
+  try {
+    const row = opened.db.prepare("SELECT COUNT(DISTINCT session_id) chats, COUNT(*) messages FROM message").get();
+    return { chats: Number(row?.chats ?? 0), messages: Number(row?.messages ?? 0) };
+  } catch {
+    return { chats: 0, messages: 0 };
+  } finally {
+    void opened.dispose();
+  }
+}
 let sqliteLoader: (() => { DatabaseSync: new (p: string, opts?: { readOnly?: boolean }) => SqliteDb }) | undefined;
 function openSqlite(dbPath: string): { db: SqliteDb; dispose: () => Promise<void> } | undefined {
   if (!sqliteLoader) {
-    try { sqliteLoader = () => require("node:sqlite"); } catch { return undefined; }
+    try { sqliteLoader = () => require("node:sqlite"); } catch { return; }
   }
   let DatabaseSync: new (p: string, opts?: { readOnly?: boolean }) => SqliteDb;
-  try { ({ DatabaseSync } = sqliteLoader()); } catch { return undefined; }
+  try { ({ DatabaseSync } = sqliteLoader()); } catch { return; }
   try { const db = new DatabaseSync(dbPath, { readOnly: true }); return { db, dispose: async () => { try { db.close(); } catch { } } }; } catch { }
   const tmp = path.join(os.tmpdir(), `arc-import-${Date.now()}-${Math.random().toString(36).slice(2)}`);
   try {
@@ -261,7 +280,7 @@ function openSqlite(dbPath: string): { db: SqliteDb; dispose: () => Promise<void
       const src = dbPath + suffix;
       if (!fs.existsSync(src)) continue;
       totalBytes += fs.statSync(src).size;
-      if (totalBytes > 512 * 1024 * 1024) return undefined;
+      if (totalBytes > 512 * 1024 * 1024) return;
     }
     fs.mkdirSync(tmp, { recursive: true });
     for (const suffix of ["", "-wal", "-shm"]) {
@@ -271,7 +290,7 @@ function openSqlite(dbPath: string): { db: SqliteDb; dispose: () => Promise<void
     return { db: new DatabaseSync(path.join(tmp, path.basename(dbPath)), { readOnly: true }), dispose: async () => { await fsp.rm(tmp, { recursive: true, force: true }).catch(() => {}); } };
   } catch {
     void fsp.rm(tmp, { recursive: true, force: true }).catch(() => {});
-    return undefined;
+    return;
   }
 }
 function homePaths(home: string) {
@@ -326,9 +345,9 @@ function homePaths(home: string) {
 function readJson(p: string): unknown {
   try {
     const stat = fs.statSync(p);
-    if (stat.size > 64 * 1024 * 1024) return undefined;
+    if (stat.size > 64 * 1024 * 1024) return;
     return JSON.parse(fs.readFileSync(p, "utf8"));
-  } catch { return undefined; }
+  } catch { return; }
 }
 const MAX_SCAN_ENTRIES = 2000;
 function pushCredential(out: ImportCredential[], agent: string, rec: { provider: string; id?: string; baseUrl?: string; apiKey: unknown }) {
@@ -427,10 +446,10 @@ const MAX_EXTRA_BYTES = 256 * 1024;
 function readTextCapped(p: string, cap = MAX_EXTRA_BYTES): string | undefined {
   try {
     const stat = fs.statSync(p);
-    if (stat.size > cap * 4) return undefined;
+    if (stat.size > cap * 4) return;
     const raw = fs.readFileSync(p, "utf8");
     return raw.length > cap * 4 ? raw.slice(0, cap * 4) : raw;
-  } catch { return undefined; }
+  } catch { return; }
 }
 function parseSimpleFrontmatter(raw: string): { data: Record<string, string>; body: string } {
   const block = splitFrontmatter(raw, ["---", "..."]);
@@ -438,16 +457,17 @@ function parseSimpleFrontmatter(raw: string): { data: Record<string, string>; bo
 }
 function normalizeMcpServers(root: unknown, source: string): ImportMcpServer[] {
   const out: ImportMcpServer[] = [];
-  if (!root || typeof root !== "object") return out;
-  const rec = root as Record<string, unknown>;
+  const rec = root && typeof root === "object" ? root as Record<string, unknown> : undefined;
+  if (!rec) return out;
   const mcpObj = rec.mcp && typeof rec.mcp === "object" ? rec.mcp as Record<string, unknown> : undefined;
-  const container = (rec.mcpServers && typeof rec.mcpServers === "object" ? rec.mcpServers : mcpObj?.servers && typeof mcpObj.servers === "object" ? mcpObj.servers : mcpObj && Object.keys(mcpObj).length && Object.values(mcpObj).every((v) => v && typeof v === "object") ? mcpObj : undefined) as Record<string, unknown> | undefined;
-  const servers = container ?? (rec.servers && typeof rec.servers === "object" ? rec.servers as Record<string, unknown> : undefined);
-  if (!servers || typeof servers !== "object") return out;
+  const pick = (v: unknown): Record<string, unknown> | undefined => v && typeof v === "object" ? v as Record<string, unknown> : undefined;
+  const bareMcp = mcpObj && Object.keys(mcpObj).length > 0 && Object.values(mcpObj).every((v) => !!v && typeof v === "object") ? mcpObj : undefined;
+  const servers = pick(rec.mcpServers) ?? (mcpObj ? pick(mcpObj.servers) : undefined) ?? bareMcp ?? pick(rec.servers);
+  if (!servers) return out;
   for (const [name, v] of Object.entries(servers)) {
     if (!v || typeof v !== "object") continue;
     const o = v as Record<string, unknown>;
-    const enabled = o.disabled === true ? false : o.enabled === false ? false : true;
+    const enabled = o.disabled !== true && o.enabled !== false;
     const transportType = typeof o.type === "string" ? o.type.toLowerCase() : typeof o.transportType === "string" ? String(o.transportType).toLowerCase() : undefined;
     const nested = o.transport && typeof o.transport === "object" ? o.transport as Record<string, unknown> : undefined;
     const getStr = (k: string): string | undefined => typeof o[k] === "string" && (o[k] as string) ? o[k] as string : nested && typeof nested[k] === "string" ? nested[k] as string : undefined;
@@ -455,7 +475,7 @@ function normalizeMcpServers(root: unknown, source: string): ImportMcpServer[] {
       const direct = o.command ?? nested?.command;
       if (typeof direct === "string" && direct) return { command: direct };
       if (Array.isArray(direct) && direct.length) return { command: String(direct[0]), args: direct.slice(1).map(String) };
-      return undefined;
+      return;
     };
     const cmd = getCmd();
     const command = cmd?.command;
@@ -586,17 +606,17 @@ async function scanWorkflowsDir(dirs: string[], cap = 100): Promise<ImportPrompt
 }
 async function scanRulesDir(dirs: string[], cap = 100): Promise<ImportRule[]> {
   return scanMdFiles(dirs, cap, [".md"], (full, raw) => {
-    if (!raw.trim()) return undefined;
+    if (!raw.trim()) return;
     return { name: path.basename(full, ".md"), body: raw.slice(0, MAX_EXTRA_BYTES), source: full };
   }, (s) => s.name);
 }
 async function scanPromptsDir(dirs: string[], cap = 100): Promise<ImportPrompt[]> {
   return scanMdFiles(dirs, cap, [".md", ".prompt"], (full, raw) => {
-    if (!raw.trim()) return undefined;
+    if (!raw.trim()) return;
     const { data: promptFm } = parseSimpleFrontmatter(raw);
-    if (promptFm.invokable === "false") return undefined;
+    if (promptFm.invokable === "false") return;
     const name = (promptFm.name || path.basename(full).replace(/\.(md|prompt)$/, "")).trim();
-    if (!name) return undefined;
+    if (!name) return;
     return { name, content: raw.slice(0, MAX_EXTRA_BYTES), source: full };
   }, (s) => s.name);
 }
@@ -604,19 +624,19 @@ function parseCustomModesYaml(text: string): ImportMode[] {
   const out: ImportMode[] = [];
   try {
     const asJson = JSON.parse(text);
-    const list = Array.isArray(asJson) ? asJson : Array.isArray((asJson as Record<string, unknown>).customModes) ? (asJson as Record<string, unknown>).customModes as Record<string, unknown>[] : [];
+    const list = Array.isArray(asJson) ? asJson : Array.isArray((asJson as { customModes?: unknown }).customModes) ? (asJson as { customModes: unknown[] }).customModes : [];
     for (const m of list) {
       if (!m || typeof m !== "object") continue;
-      const slug = String((m as Record<string, unknown>).slug ?? "");
+      const o = m as Record<string, unknown>;
+      const slug = String(o.slug ?? "");
       if (!/^[A-Za-z0-9-]+$/.test(slug) || out.some((e) => e.slug === slug.toLowerCase())) continue;
-      const groupsRaw = (m as Record<string, unknown>).groups;
-      const groups = Array.isArray(groupsRaw) ? groupsRaw.map((g) => Array.isArray(g) ? String(g[0]) : String(g)) : [];
+      const groups = Array.isArray(o.groups) ? o.groups.map((g) => Array.isArray(g) ? String(g[0]) : String(g)) : [];
       out.push({
-        slug: slug.toLowerCase(), name: String((m as Record<string, unknown>).name ?? slug),
-        roleDefinition: String((m as Record<string, unknown>).roleDefinition ?? ""),
-        description: String((m as Record<string, unknown>).description ?? ""),
-        whenToUse: String((m as Record<string, unknown>).whenToUse ?? ""),
-        customInstructions: typeof (m as Record<string, unknown>).customInstructions === "string" ? (m as Record<string, unknown>).customInstructions as string : undefined,
+        slug: slug.toLowerCase(), name: String(o.name ?? slug),
+        roleDefinition: String(o.roleDefinition ?? ""),
+        description: String(o.description ?? ""),
+        whenToUse: String(o.whenToUse ?? ""),
+        customInstructions: typeof o.customInstructions === "string" ? o.customInstructions : undefined,
         groups, source: "custom_modes",
       });
     }
@@ -665,7 +685,6 @@ export function groupsToAllowedTools(groups: string[]): string[] {
   for (const g of groups) {
     const mapped = GROUP_TO_ARC_TOOLS[g] ?? GROUP_TO_ARC_TOOLS[g.toLowerCase()];
     if (mapped) for (const t of mapped) out.add(t);
-    else if (g.toLowerCase() === "read" || g.toLowerCase() === "edit") for (const t of GROUP_TO_ARC_TOOLS[g.toLowerCase()]!) out.add(t);
   }
   if (!out.size) for (const t of ["file.read", "file.glob", "file.grep"]) out.add(t);
   return [...out];
@@ -731,11 +750,12 @@ async function countApiHistories(tasksDirs: string[]): Promise<{ chats: number; 
   }
   return { chats, messages };
 }
+type AgentExtras = { mcpServers: ImportMcpServer[]; skills: ImportSkill[]; memories: ImportMemory[]; rules: ImportRule[]; modes: ImportMode[]; prompts: ImportPrompt[] };
+const emptyExtras = (): AgentExtras => ({ mcpServers: [], skills: [], memories: [], rules: [], modes: [], prompts: [] });
 export async function scanAgentImports(home: string = os.homedir()): Promise<ImportAgentSummary[]> {
   const p = homePaths(home);
   const out: ImportAgentSummary[] = [];
-  const exists = (f: string) => { try { return fs.existsSync(f); } catch { return false; } };
-  const emptyExtras = () => ({ mcpServers: [] as ImportMcpServer[], skills: [] as ImportSkill[], memories: [] as ImportMemory[], rules: [] as ImportRule[], modes: [] as ImportMode[], prompts: [] as ImportPrompt[] });
+  const exists = (f: string): boolean => { try { return fs.existsSync(f); } catch { return false; } };
   if (exists(p.clineSecrets) || p.clineTasks.some((t) => exists(t)) || p.clineMcp.some((f) => exists(f))) {
     const creds: ImportCredential[] = [];
     collectJsonCredentials(creds, "Cline", p.clineSecrets);
@@ -763,20 +783,12 @@ export async function scanAgentImports(home: string = os.homedir()): Promise<Imp
   if (exists(p.kiloDb) || p.kiloMcp.some((f) => exists(f)) || p.kiloModes.some((f) => exists(f))) {
     const creds: ImportCredential[] = [];
     collectSqliteCredentials(creds, "Kilo Code", p.kiloDb, "credential");
-    const opened = openSqlite(p.kiloDb);
-    let chats = 0, messages = 0;
-    if (opened) {
-      try {
-        const row = opened.db.prepare("SELECT COUNT(DISTINCT session_id) chats, COUNT(*) messages FROM message").get();
-        chats = Number(row?.chats ?? 0); messages = Number(row?.messages ?? 0);
-      } catch { } finally { void opened.dispose(); }
-    }
+    const { chats, messages } = countSqliteChats(openSqlite(p.kiloDb));
     const ex = emptyExtras();
     for (const f of p.kiloMcp) if (exists(f)) collectMcpFile(ex.mcpServers, f);
     collectCustomModes(ex.modes, p.kiloModes.filter((f) => exists(f)));
     ex.skills = await scanSkillsDir(p.kiloSkills);
-    const wf = await scanWorkflowsDir(p.kiloWorkflows);
-    ex.prompts = wf;
+    ex.prompts = await scanWorkflowsDir(p.kiloWorkflows);
     ex.rules = await scanRulesDir(p.kiloRules);
     ex.memories = await scanKiloMemory(p.kiloMemoryDir);
     out.push({ agent: "Kilo Code", via: p.kiloDb.replace(home, "~"), chats, messages, credentials: dedupeCredentials(creds), ...ex });
@@ -784,14 +796,7 @@ export async function scanAgentImports(home: string = os.homedir()): Promise<Imp
   if (exists(p.opencodeDb) || exists(p.opencodeAuth) || exists(p.opencodeConfig)) {
     const creds: ImportCredential[] = [];
     collectJsonCredentials(creds, "OpenCode", p.opencodeAuth);
-    const opened = exists(p.opencodeDb) ? openSqlite(p.opencodeDb) : undefined;
-    let chats = 0, messages = 0;
-    if (opened) {
-      try {
-        const row = opened.db.prepare("SELECT COUNT(DISTINCT session_id) chats, COUNT(*) messages FROM message").get();
-        chats = Number(row?.chats ?? 0); messages = Number(row?.messages ?? 0);
-      } catch { } finally { void opened.dispose(); }
-    }
+    const { chats, messages } = countSqliteChats(exists(p.opencodeDb) ? openSqlite(p.opencodeDb) : undefined);
     const ex = emptyExtras();
     const cfgExtras: { mcp: ImportMcpServer[]; rules: ImportRule[] } = { mcp: [], rules: [] };
     if (exists(p.opencodeConfig)) collectOpencodeConfigExtras(home, cfgExtras);
@@ -812,23 +817,16 @@ export async function scanAgentImports(home: string = os.homedir()): Promise<Imp
           for (const [pid, pv] of Object.entries(providers as Record<string, unknown>)) {
             if (!pv || typeof pv !== "object") continue;
             const o = pv as Record<string, unknown>;
-            const access = o.access && typeof o.access === "object" ? o.access as Record<string, unknown> : undefined;
-            const api = o.api && typeof o.api === "object" ? o.api as Record<string, unknown> : undefined;
-            const apiKey = typeof access?.apiKey === "string" ? access.apiKey : typeof o.apiKey === "string" ? o.apiKey as string : undefined;
-            const baseUrl = typeof api?.baseUrl === "string" ? api.baseUrl : typeof o.baseUrl === "string" ? o.baseUrl as string : undefined;
+            const access = (o.access && typeof o.access === "object" ? o.access : undefined) as Record<string, unknown> | undefined;
+            const api = (o.api && typeof o.api === "object" ? o.api : undefined) as Record<string, unknown> | undefined;
+            const apiKey = typeof access?.apiKey === "string" ? access.apiKey : typeof o.apiKey === "string" ? o.apiKey : undefined;
+            const baseUrl = typeof api?.baseUrl === "string" ? api.baseUrl : typeof o.baseUrl === "string" ? o.baseUrl : undefined;
             if (apiKey) pushCredential(creds, "ZCode", { provider: pid, baseUrl, apiKey });
           }
         }
       }
     } catch { }
-    const opened = exists(p.zcodeDb) ? openSqlite(p.zcodeDb) : undefined;
-    let chats = 0, messages = 0;
-    if (opened) {
-      try {
-        const row = opened.db.prepare("SELECT COUNT(DISTINCT session_id) chats, COUNT(*) messages FROM message").get();
-        chats = Number(row?.chats ?? 0); messages = Number(row?.messages ?? 0);
-      } catch { } finally { void opened.dispose(); }
-    }
+    const { chats, messages } = countSqliteChats(exists(p.zcodeDb) ? openSqlite(p.zcodeDb) : undefined);
     const ex = emptyExtras();
     collectZcodeConfigMcp(home, ex.mcpServers);
     ex.skills = await scanSkillsDir(p.zcodeSkills);
@@ -879,8 +877,7 @@ export function credentialTarget(providers: ImportProviderRef[], cred: ImportCre
   const existing = providers.find((p) => {
     if (p.kind !== cred.kind) return false;
     if (p.baseUrl && cred.baseUrl) return p.baseUrl === cred.baseUrl;
-    if (cred.kind === "openai-compatible") return false;
-    return true;
+    return cred.kind !== "openai-compatible";
   });
   if (!existing) return { action: "create" };
   const cur = existing.apiKeys?.length ? existing.apiKeys : existing.apiKey ? [existing.apiKey] : [];
@@ -1039,7 +1036,7 @@ export async function importAgentChats(agent: string, home: string, sink: (chat:
     const dbPath = agent === "Kilo Code" ? p.kiloDb : agent === "ZCode" ? p.zcodeDb : agent === "OpenCode" ? p.opencodeDb : undefined;
     if (!dbPath) throw new Error(`Unknown agent: ${agent}`);
     const opened = openSqlite(dbPath);
-    if (!opened) throw new Error(`SQLite is unavailable in this runtime; cannot import ${agent} chats.`);
+    if (!opened) throw new Error(`SQLite is unavailable in this runtime; cannot import ${agent} chats`);
     const { db, dispose } = opened;
     try {
       let sessions: { session_id: string; t: number }[] = [];
@@ -1135,9 +1132,10 @@ export async function importAgentExtras(summaries: ImportAgentSummary[], agent: 
   const empty = { mcp: [] as ImportMcpServer[], skills: [] as ImportSkill[], memories: [] as ImportMemory[], rules: [] as ImportRule[], modes: [] as ImportMode[], prompts: [] as ImportPrompt[] };
   if (!summary) return empty;
   const wanted = new Set(keys);
+  const wantedList = [...wanted];
   if (kind === "mcp") empty.mcp = summary.mcpServers.filter((s) => wanted.has(`mcp:${s.name}`) || wanted.has(s.name));
   else if (kind === "skill") empty.skills = summary.skills.filter((s) => wanted.has(`skill:${s.name}`) || wanted.has(s.name));
-  else if (kind === "memory") empty.memories = summary.memories.filter((_, i) => [...wanted].some((k) => k.startsWith("memory:") || k === String(i)));
+  else if (kind === "memory") empty.memories = summary.memories.filter((_, i) => wantedList.some((k) => k.startsWith("memory:") || k === String(i)));
   else if (kind === "rule") empty.rules = summary.rules.filter((r) => wanted.has(`rule:${r.name}`) || wanted.has(r.name));
   else if (kind === "mode") empty.modes = summary.modes.filter((m) => wanted.has(`mode:${m.slug}`) || wanted.has(m.slug));
   else if (kind === "prompt") empty.prompts = summary.prompts.filter((s) => wanted.has(`prompt:${s.name}`) || wanted.has(s.name));

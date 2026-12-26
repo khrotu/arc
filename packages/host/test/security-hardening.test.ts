@@ -55,6 +55,8 @@ describe("security hardening", () => {
     expect(resolveApproval(DEFAULT_APPROVALS, mk("all"), "subagent")).toBe("auto");
     expect(resolveApproval(DEFAULT_APPROVALS, mk("all"), "write.local-protected", { toolName: "file.edit", filePath: path.join(root, ".vscode", "settings.json"), workspaceRoot: root })).toBe("auto");
     expect(resolveApproval(DEFAULT_APPROVALS, mk("allowlist"), "write.local-protected", { toolName: "file.edit", filePath: path.join(root, ".vscode", "settings.json"), workspaceRoot: root })).toBe("ask");
+    expect(resolveApproval(DEFAULT_APPROVALS, mk("allowlist"), "write.local", { toolName: "file.edit", filePath: path.join(".vscode", "settings.json"), workspaceRoot: root })).toBe("ask");
+    expect(resolveApproval(DEFAULT_APPROVALS, mk("allowlist"), "write.local", { toolName: "file.edit", filePath: "AGENTS.md", workspaceRoot: root })).toBe("ask");
     expect(resolveApproval(DEFAULT_APPROVALS, mk("all"), "none")).toBe("auto");
   });
   it("blocks built-in secret patterns without hook configuration", async () => {

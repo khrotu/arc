@@ -1,5 +1,0 @@
-fastapi>=0.115
-uvicorn>=0.32
-requests>=2.32
-pydantic>=2.9
-anyio>=4.6

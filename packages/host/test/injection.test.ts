@@ -119,7 +119,7 @@ describe("agent guardToolOutput", () => {
   function makeAgent(workspaceRoot: string): Agent {
     const registry = new ModelRegistry();
     registry.load({
-      models: [{ id: "m1", label: "Test", tier: "default", contextWindow: 8000, costPer1mIn: 0, costPer1mOut: 0, providers: [{ id: "p1", kind: "openai-compatible", priority: 0, remoteModel: "m" }] }],
+      models: [{ id: "m1", label: "Test", tier: "high", contextWindow: 8000, costPer1mIn: 0, costPer1mOut: 0, providers: [{ id: "p1", kind: "openai-compatible", priority: 0, remoteModel: "m" }] }],
       providers: [{ id: "p1", kind: "openai-compatible", label: "t", enabled: true, baseUrl: "http://localhost:1" }],
     });
     const sink: AgentEventSink = {

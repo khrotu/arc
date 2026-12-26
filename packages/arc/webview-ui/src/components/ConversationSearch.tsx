@@ -38,6 +38,11 @@ export default function ConversationSearch({ client, onClose }: Props) {
     return () => window.removeEventListener("message", handler);
   }, []);
   useEffect(() => {
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") onClose(); };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
+  useEffect(() => {
     const t = setTimeout(() => {
       if (!query.trim()) { setResults([]); setLoading(false); return; }
       setLoading(true);
@@ -57,15 +62,15 @@ export default function ConversationSearch({ client, onClose }: Props) {
     else if (e.key === "Escape") onClose();
   };
   const resume = (id: string) => {
-    client.send({ type: "chat/resume", id } as any);
+    client.send({ type: "chat/resume", id });
     onClose();
   };
   return (
     <div className="arc-modal-overlay" onClick={onClose}>
-      <div className="arc-modal" onClick={(e) => e.stopPropagation()}>
+      <div className="arc-modal" role="dialog" aria-modal="true" aria-label="Search conversations" onClick={(e) => e.stopPropagation()}>
         <header className="arc-modal-head">
           <Search size={16} />
-          <h2>Search Conversations</h2>
+          <h2>Search conversations</h2>
           <div className="arc-search-input-wrap">
             <input
               ref={inputRef}
@@ -77,7 +82,7 @@ export default function ConversationSearch({ client, onClose }: Props) {
               onKeyDown={handleKey}
             />
           </div>
-          <button className="arc-iconbtn" onClick={onClose}><X size={15} /></button>
+          <button className="arc-iconbtn" onClick={onClose} title="Close" aria-label="Close"><X size={15} /></button>
         </header>
         <div className="arc-modal-body">
           {loading && <div className="arc-search-loading">Searching...</div>}
@@ -93,7 +98,7 @@ export default function ConversationSearch({ client, onClose }: Props) {
               <p className="arc-empty-text">No results for "{query}"</p>
             </div>
           )}
-          {results.length > 0 && (
+          {!loading && results.length > 0 && (
             <div className="arc-search-results" ref={listRef}>
               {results.map((r, i) => (
                 <div
@@ -103,7 +108,7 @@ export default function ConversationSearch({ client, onClose }: Props) {
                   onMouseEnter={() => setSelectedIdx(i)}
                   role="button"
                   tabIndex={0}
-                  onKeyDown={(e) => { if (e.key === "Enter") resume(r.id); }}
+                  onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); resume(r.id); } }}
                 >
                   <div className="arc-search-result-header">
                     <History size={13} className="arc-search-result-icon" />

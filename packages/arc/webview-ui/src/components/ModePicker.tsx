@@ -77,16 +77,32 @@ export default function ModePicker({ modes, currentMode, onSelect, compact }: Pr
       {compact ? (
         <button
           className={`arc-mode-trigger arc-mode-trigger-compact ${open ? "is-open" : ""}`}
-          onClick={() => setOpen((o) => !o)}
+          onClick={() => {
+            if (!open) {
+              const idx = visible.findIndex((m) => m.slug === currentMode);
+              setActiveIdx(idx >= 0 ? idx : 0);
+            }
+            setOpen((o) => !o);
+          }}
           title={currentLabel + " mode"}
+          aria-expanded={open}
+          aria-haspopup="menu"
         >
           <span className="arc-mode-trigger-icon">{currentIcon}</span>
         </button>
       ) : (
         <button
           className={`arc-mode-trigger ${open ? "is-open" : ""}`}
-          onClick={() => setOpen((o) => !o)}
+          onClick={() => {
+            if (!open) {
+              const idx = visible.findIndex((m) => m.slug === currentMode);
+              setActiveIdx(idx >= 0 ? idx : 0);
+            }
+            setOpen((o) => !o);
+          }}
           title={currentLabel + " mode"}
+          aria-expanded={open}
+          aria-haspopup="menu"
         >
           <span className="arc-mode-trigger-icon">{currentIcon}</span>
           <span className="arc-mode-trigger-label">{currentLabel}</span>

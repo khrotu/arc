@@ -9,7 +9,7 @@ import * as path from "node:path";
 import * as fs from "node:fs/promises";
 function makeSink() {
   const stepSnapshots: { output: string; pending: boolean | undefined }[] = [];
-  let lastSteps: any[] = [];
+  let lastSteps: ProcessStep[] = [];
   const sink: AgentEventSink & { stepSnapshots: typeof stepSnapshots } = {
     message: () => {},
     steps: (s) => {
@@ -34,7 +34,7 @@ describe("Agent streaming tool output", () => {
     const registry = new ModelRegistry();
     registry.load({
       models: [{
-        id: "m1", label: "Test", tier: "default", contextWindow: 8000,
+        id: "m1", label: "Test", tier: "high", contextWindow: 8000,
         costPer1mIn: 0, costPer1mOut: 0,
         providers: [{ id: "p1", kind: "openai-compatible", priority: 0, remoteModel: "test" }],
       }],
@@ -48,10 +48,10 @@ describe("Agent streaming tool output", () => {
       enabledTools: new Set(["shell.run"]),
       mode: "code",
       modeRegistry: new ModeRegistry(),
-      toolContext: {} as any,
+      toolContext: {},
     });
     const tc = { id: "call-1", name: "shell.run", args: { command: "node -e \"console.log('chunk-1'); console.log('chunk-2');\"" } };
-    (agent as any).steps.push({ id: tc.id, type: "tool", title: "test", ts: Date.now(), output: "" });
+    (agent as unknown as { steps: ProcessStep[] }).steps.push({ id: tc.id, type: "tool", title: "test", ts: Date.now(), output: "" });
     const internal = agent as unknown as { makeChunkHandler: (t: typeof tc) => (s: "stdout" | "stderr", t: string) => void };
     const handler = internal.makeChunkHandler(tc);
     handler("stdout", "partial-1");
@@ -66,7 +66,7 @@ describe("Agent streaming tool output", () => {
     const registry = new ModelRegistry();
     registry.load({
       models: [{
-        id: "m1", label: "Test", tier: "default", contextWindow: 8000,
+        id: "m1", label: "Test", tier: "high", contextWindow: 8000,
         costPer1mIn: 0, costPer1mOut: 0,
         providers: [{ id: "p1", kind: "openai-compatible", priority: 0, remoteModel: "test" }],
       }],
@@ -80,10 +80,10 @@ describe("Agent streaming tool output", () => {
       enabledTools: new Set(),
       mode: "code",
       modeRegistry: new ModeRegistry(),
-      toolContext: {} as any,
+      toolContext: {},
     });
     const tc = { id: "call-2", name: "shell.run", args: { command: "" } };
-    (agent as any).steps.push({ id: tc.id, type: "tool", title: "test", ts: Date.now(), output: "" });
+    (agent as unknown as { steps: ProcessStep[] }).steps.push({ id: tc.id, type: "tool", title: "test", ts: Date.now(), output: "" });
     const internal = agent as unknown as { makeChunkHandler: (t: typeof tc) => (s: "stdout" | "stderr", t: string) => void };
     const handler = internal.makeChunkHandler(tc);
     handler("stdout", "a");
@@ -107,7 +107,7 @@ describe("shell.run streams stdout", () => {
         approvalsConfig: DEFAULT_APPROVALS,
         sessionApprovals: initSession(),
         onChunk: (_s, t) => chunks.push(t),
-      } as any,
+      },
     );
     expect(result.ok, result.output).toBe(true);
     expect(chunks.length).toBeGreaterThan(0);
