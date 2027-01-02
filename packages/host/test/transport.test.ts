@@ -294,7 +294,7 @@ describe("transports end the stream cleanly", () => {
       '',
       'data: {"type":"content_block_stop","index":0}',
       '',
-      'data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"message":{"usage":{"input_tokens":5,"output_tokens":2}}}',
+      'data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":2}}',
       '',
       'data: {"type":"message_stop"}',
       '',
@@ -310,6 +310,9 @@ describe("transports end the stream cleanly", () => {
         timeout,
       ]);
       expect(events.filter((e) => e.type === "text").map((e) => e.delta).join("")).toBe("hi");
+      const usage = events.find((e) => e.type === "usage") as { usage: { prompt: number; completion: number } } | undefined;
+      expect(usage?.usage.prompt).toBe(5);
+      expect(usage?.usage.completion).toBe(2);
       expect(events.at(-1)?.type).toBe("done");
     } finally {
       globalThis.fetch = real;

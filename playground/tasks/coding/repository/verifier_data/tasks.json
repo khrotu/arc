@@ -1,0 +1,88 @@
+{
+  "dateutil-rfc5545-tz": {
+    "type": "script"
+  },
+  "tomlkit-table-converters": {
+    "type": "script"
+  },
+  "vulture-cache": {
+    "type": "script"
+  },
+  "cattrs-partial-structure": {
+    "type": "script"
+  },
+  "markdown-1426": {
+    "type": "command",
+    "test_cmd": [
+      "python",
+      "-m",
+      "pytest",
+      "--no-header",
+      "-rA",
+      "--tb=line",
+      "--color=no",
+      "-p",
+      "no:cacheprovider",
+      "-W",
+      "ignore::DeprecationWarning",
+      "tests/test_syntax/blocks/test_html_blocks.py"
+    ]
+  },
+  "wtforms-614": {
+    "type": "command",
+    "test_cmd": [
+      "python",
+      "-m",
+      "pytest",
+      "--no-header",
+      "-rA",
+      "--tb=line",
+      "--color=no",
+      "-p",
+      "no:cacheprovider",
+      "-W",
+      "ignore::DeprecationWarning",
+      "tests/test_fields.py",
+      "tests/test_validators.py",
+      "tests/test_widgets.py"
+    ]
+  },
+  "click-2796": {
+    "type": "command",
+    "test_cmd": [
+      "python",
+      "-m",
+      "pytest",
+      "--no-header",
+      "-rA",
+      "--tb=line",
+      "--color=no",
+      "-p",
+      "no:cacheprovider",
+      "-W",
+      "ignore::DeprecationWarning",
+      "tests/test_basic.py",
+      "tests/test_formatting.py",
+      "tests/test_info_dict.py",
+      "tests/test_normalization.py",
+      "tests/test_types.py"
+    ]
+  },
+  "pluggy-545": {
+    "type": "command",
+    "test_cmd": [
+      "python",
+      "-m",
+      "pytest",
+      "--no-header",
+      "-rA",
+      "--tb=line",
+      "--color=no",
+      "-p",
+      "no:cacheprovider",
+      "-W",
+      "ignore::DeprecationWarning",
+      "testing/test_multicall.py"
+    ]
+  }
+}

@@ -1,4 +1,4 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, afterEach } from "vitest";
 import * as os from "node:os";
 import * as path from "node:path";
 import * as fs from "node:fs/promises";
@@ -8,7 +8,15 @@ import { CheckpointStore } from "../src/checkpoint/store";
 import { ModeRegistry } from "../src/modes/index";
 import { initSession } from "../src/approvals/engine";
 import { caps } from "../src/providers/capability-tracker";
+import { getWorkspaceArcDir } from "../src/arc-dir";
 import type { ChatMessage } from "../src/protocol/protocol";
+const roots: string[] = [];
+afterEach(async () => {
+  for (const root of roots.splice(0)) {
+    await fs.rm(root, { recursive: true, force: true });
+    await fs.rm(getWorkspaceArcDir(root), { recursive: true, force: true });
+  }
+});
 function makeSink() {
   const messages: ChatMessage[] = [];
   const sink: AgentEventSink = {
@@ -45,6 +53,7 @@ const toolCallSse = (name: string, args: string): string => {
 describe("Agent context compression", () => {
   it("compresses oversized tool output with a retrievable marker", async () => {
     const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "arc-agent-compress-"));
+    roots.push(tmp);
     caps.markUnsupported("p1:m", "responses");
     const registry = new ModelRegistry();
     registry.load({

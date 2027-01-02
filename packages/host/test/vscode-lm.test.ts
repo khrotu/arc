@@ -5,7 +5,6 @@ import {
   selectorForVscodeLm,
   findVscodeLmModel,
   classifyVscodeLmError,
-  VSCODE_LM_JUSTIFICATION,
 } from "../src/providers/vscode-lm";
 import type { ChatMessage } from "../src/protocol/protocol";
 function msg(role: ChatMessage["role"], content: string, extra?: Partial<ChatMessage>): ChatMessage {
@@ -121,6 +120,13 @@ describe("findVscodeLmModel", () => {
   it("falls back to family matching", () => {
     expect(findVscodeLmModel(models, "krill-code-1")?.id).toBe("copilot/krill-code-1");
   });
+  it("matches vendor/family slugs when the full id differs", () => {
+    const aliased = [
+      { id: "copilot/alias-for-code", vendor: "copilot", family: "krill-code-1" },
+      { id: "copilot/alias-for-write", vendor: "copilot", family: "krill-write-1" },
+    ];
+    expect(findVscodeLmModel(aliased, "copilot/krill-write-1")?.id).toBe("copilot/alias-for-write");
+  });
   it("returns the first model without a slug and undefined when empty", () => {
     expect(findVscodeLmModel(models)?.id).toBe("copilot/krill-code-1");
     expect(findVscodeLmModel([], "copilot/krill-code-1")).toBeUndefined();
@@ -135,8 +141,6 @@ describe("classifyVscodeLmError", () => {
   });
   it("passes unknown errors through", () => {
     expect(classifyVscodeLmError(new Error("boom"))).toEqual({ code: "Unknown", message: "boom" });
-  });
-  it("exposes a justification string for the consent prompt", () => {
-    expect(VSCODE_LM_JUSTIFICATION.length).toBeGreaterThan(0);
+    expect(classifyVscodeLmError("raw failure")).toEqual({ code: "Unknown", message: "raw failure" });
   });
 });

@@ -1,7 +1,7 @@
 import * as vscode from "vscode";
 import { createHash } from "node:crypto";
 import {
-  type Agent, type ChatMessage, type HostMsg, type McpAggregator, type ProcessStep,
+  type Agent, type ChatMessage, type HostMsg, type LiveChat, type McpAggregator, type ProcessStep, type TurnStatRecord,
 } from "@arc/host";
 interface McpScoreInput {
   server?: unknown;
@@ -13,7 +13,21 @@ interface McpScoreInput {
   remotes?: readonly unknown[];
   _meta?: Record<string, { status?: unknown } | undefined>;
 }
-export type Session = { id: string; panel?: vscode.WebviewPanel; view?: vscode.WebviewView; agent: Agent; agentReady?: Promise<Agent | undefined>; steps: ProcessStep[]; messages: import("@arc/host").ChatMessage[]; gen?: number; liveTurn?: { userMsgId: string | null; startTs: number; turnStarted: boolean; firstTokenTs?: number; endTs?: number; prompt: number; completion: number; thinking: number; cost: number; costIn: number; costOut: number } };
+export type Session = {
+  id: string;
+  panel?: vscode.WebviewPanel;
+  view?: vscode.WebviewView;
+  agent: Agent;
+  agentReady?: Promise<Agent | undefined>;
+  steps: ProcessStep[];
+  messages: ChatMessage[];
+  gen?: number;
+  panelReady?: boolean;
+  pendingUi?: Extract<HostMsg, { type: "ui/showSettings" | "ui/showSearch" }>;
+  live: LiveChat;
+  reviewing: Set<string>;
+  liveTurn?: { userMsgId: string | null; startTs: number; turnStarted: boolean; firstTokenTs?: number; endTs?: number; prompt: number; completion: number; thinking: number; cost: number; costIn: number; costOut: number };
+};
 export function releaseNotesUrl(version: string): string {
   return `http://khrotu.org/arc/changelog#v${version.replace(/\./g, "-")}`;
 }
@@ -171,28 +185,73 @@ export function providerIdentityKey(p: { kind: string; baseUrl?: string }): stri
   if (!base) return;
   return `${p.kind}|${base}`;
 }
+export function sessionSnapshot(session: Session, turnStats: Record<string, TurnStatRecord>): HostMsg {
+  const { id, messages, steps, live, liveTurn } = session;
+  if (live.turnId && liveTurn?.userMsgId) {
+    const { userMsgId, turnStarted, ...stats } = liveTurn;
+    if (turnStarted) turnStats = { ...turnStats, [userMsgId]: stats };
+  }
+  return { type: "session/replaceState", sessionId: id, messages, steps, turnStats, live };
+}
 export function broadcast(session: Session, msg: HostMsg) {
-  if (session.view) session.view.webview.postMessage(msg);
-  if (session.panel) session.panel.webview.postMessage(msg);
+  const { live, view, panel } = session;
+  switch (msg.type) {
+    case "session/preparing": live.preparing = msg.text; break;
+    case "session/turnStart":
+      live.preparing = undefined;
+      live.turnId = msg.turnId;
+      live.partial = undefined;
+      live.stopped = false;
+      live.error = undefined;
+      break;
+    case "session/turnEnd":
+      live.preparing = undefined;
+      live.turnId = undefined;
+      live.partial = undefined;
+      live.stopped = msg.stopped;
+      if (msg.stopped) live.question = undefined;
+      break;
+    case "session/message":
+      if (msg.message.role === "user") live.preparing = undefined;
+      if (msg.message.id === live.partial?.id) live.partial = undefined;
+      break;
+    case "session/queue": live.queued = msg.queued; break;
+    case "todo/update": live.todos = msg.items; break;
+    case "session/clarification": live.question = msg; break;
+    case "session/answered": live.question = undefined; break;
+    case "approval/request": live.approvals.push(msg); break;
+    case "approval/resolved": live.approvals = live.approvals.filter((a) => a.id !== msg.id); break;
+    case "error": live.error = msg; break;
+  }
+  const alert = msg.type === "approval/request" || msg.type === "session/turnEnd" || msg.type === "error";
+  const panelFirst = panel?.active || !view?.visible;
+  view?.webview.postMessage(alert && panel && panelFirst ? { ...msg, silent: true } : msg);
+  panel?.webview.postMessage(alert && view && !panelFirst ? { ...msg, silent: true } : msg);
 }
 export function sendMcpList(mcp: McpAggregator, webview: vscode.Webview): void {
   const list = mcp.listServers().map((s) => ({ name: s.name, enabled: s.enabled, transport: s.transport.type, toolCount: s.tools.length, status: s.status, oauth: s.transport.type !== "stdio" && s.transport.auth === "oauth" }));
   webview.postMessage({ type: "mcp/list", servers: list });
 }
 export function roughMessageSize(v: unknown): number {
-  if (typeof v === "string") return v.length;
-  if (typeof v === "number" || typeof v === "boolean") return 8;
-  if (Array.isArray(v)) {
-    let n = 0;
-    for (const x of v) n += roughMessageSize(x);
-    return n;
-  }
-  if (v && typeof v === "object") {
-    let n = 0;
-    for (const k in v as Record<string, unknown>) n += k.length + roughMessageSize((v as Record<string, unknown>)[k]);
-    return n;
-  }
-  return 0;
+  const seen = new WeakSet<object>();
+  const size = (value: unknown): number => {
+    if (typeof value === "string") return value.length;
+    if (typeof value === "number" || typeof value === "boolean") return 8;
+    if (value && typeof value === "object") {
+      if (seen.has(value)) return 0;
+      seen.add(value);
+      if (Array.isArray(value)) {
+        let n = 0;
+        for (const x of value) n += size(x);
+        return n;
+      }
+      let n = 0;
+      for (const k in value as Record<string, unknown>) n += k.length + size((value as Record<string, unknown>)[k]);
+      return n;
+    }
+    return 0;
+  };
+  return size(v);
 }
 export function safeTransportSummary(t: import("@arc/host").McpTransport): Record<string, unknown> {
   if (t.type === "http" || t.type === "sse") {
@@ -211,6 +270,7 @@ export function interpolateMcpEnv(t: import("@arc/host").McpTransport): import("
     command: sub(t.command),
     args: t.args?.map(sub),
     env: t.env ? Object.fromEntries(Object.entries(t.env).map(([k, v]) => [k, sub(v)])) : undefined,
+    ...(t.cwd ? { cwd: sub(t.cwd) } : {}),
   };
 }
 export function parseDirectProcessCommand(command: string): { executable: string; args: string[] } | undefined {
@@ -221,6 +281,7 @@ export function parseDirectProcessCommand(command: string): { executable: string
     if (index >= command.length) break;
     let quote = "";
     let token = "";
+    let quoted = false;
     while (index < command.length) {
       const character = command[index++];
       if (quote) {
@@ -229,12 +290,12 @@ export function parseDirectProcessCommand(command: string): { executable: string
         else token += character;
         continue;
       }
-      if (character === "\"" || character === "'") { quote = character; continue; }
+      if (character === "\"" || character === "'") { quote = character; quoted = true; continue; }
       if (/\s/.test(character)) break;
       if ("|&;<>()`$".includes(character)) return;
       token += character;
     }
-    if (quote || !token) return;
+    if (quote || (!token && !quoted)) return;
     tokens.push(token);
   }
   return tokens.length ? { executable: tokens[0], args: tokens.slice(1) } : undefined;
@@ -242,11 +303,16 @@ export function parseDirectProcessCommand(command: string): { executable: string
 export function extractTitle(raw: string): string | null {
   const text = raw.trim();
   if (!text) return null;
-  const boldMatch = text.match(/\*\s+\*?\*?([^*\n]+)\*?\*?/);
+  const boldLine = text.match(/^(?:\*\*|__)([^\n]+?)(?:\*\*|__)\s*$/m);
+  if (boldLine) {
+    const t = boldLine[1].trim();
+    if (t && !/^here are/i.test(t)) return t;
+  }
+  const boldMatch = text.match(/\*[ \t]+\*?\*?([^*\n]+)\*?\*?/);
   if (boldMatch) return boldMatch[1].replace(/\*+$/, "").trim() || null;
   const lineMatch = text.match(/^([^\n*]+)/m);
   if (lineMatch && !/^here are/i.test(lineMatch[1])) {
-    return lineMatch[1].trim() || null;
+    return lineMatch[1].replace(/^#+\s*/, "").trim() || null;
   }
   return null;
 }

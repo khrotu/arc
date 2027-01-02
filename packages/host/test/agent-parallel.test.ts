@@ -1,13 +1,26 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, afterEach } from "vitest";
 import { Agent, type AgentEventSink, type AgentOptions } from "../src/agent/agent";
 import { ModelRegistry } from "../src/routing/registry";
 import { CheckpointStore } from "../src/checkpoint/store";
 import { ModeRegistry } from "../src/modes/index";
+import { getWorkspaceArcDir } from "../src/arc-dir";
 import type { ChatMessage } from "../src/protocol/protocol";
 import type { ProcessStep } from "../src/protocol/process";
 import * as os from "node:os";
 import * as path from "node:path";
 import * as fs from "node:fs/promises";
+const roots: string[] = [];
+async function makeTmp(prefix = "arc-agent-parallel-"): Promise<string> {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), prefix));
+  roots.push(dir);
+  return dir;
+}
+afterEach(async () => {
+  for (const root of roots.splice(0)) {
+    await fs.rm(root, { recursive: true, force: true });
+    await fs.rm(getWorkspaceArcDir(root), { recursive: true, force: true });
+  }
+});
 function makeSink() {
   const messages: ChatMessage[] = [];
   const events: string[] = [];
@@ -28,7 +41,7 @@ function makeSink() {
 }
 describe("Agent mode gate", () => {
   async function makePlanAgent() {
-    const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "arc-agent-modegate-"));
+    const tmp = await makeTmp("arc-agent-modegate-");
     const registry = new ModelRegistry();
     registry.load({
       models: [{
@@ -74,7 +87,7 @@ describe("Agent mode gate", () => {
 });
 describe("Agent parallel tool execution", () => {
   it("serializes mutating tool calls into solo phases", async () => {
-    const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "arc-agent-parallel-"));
+    const tmp = await makeTmp();
     const registry = new ModelRegistry();
     registry.load({
       models: [{
@@ -105,7 +118,7 @@ describe("Agent parallel tool execution", () => {
     expect(phases.every((p) => p.length === 1)).toBe(true);
   });
   it("runs consecutive read-only calls in one phase", async () => {
-    const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "arc-agent-parallel-"));
+    const tmp = await makeTmp();
     const registry = new ModelRegistry();
     registry.load({
       models: [{
@@ -139,7 +152,7 @@ describe("Agent parallel tool execution", () => {
     expect(phases[2].map((c) => c.name)).toEqual(["file.glob"]);
   });
   it("separates handoff/subagent calls into their own phase", async () => {
-    const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "arc-agent-parallel-"));
+    const tmp = await makeTmp();
     const registry = new ModelRegistry();
     registry.load({
       models: [{
@@ -172,8 +185,8 @@ describe("Agent parallel tool execution", () => {
     expect(phases[1][0].name).toBe("handoff");
     expect(phases[2]).toHaveLength(1);
   });
-  it("groups all handoff/subagent calls together so they don't run in parallel with each other either", async () => {
-    const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "arc-agent-parallel-"));
+  it("separates handoff and subagent calls into distinct solo phases", async () => {
+    const tmp = await makeTmp();
     const registry = new ModelRegistry();
     registry.load({
       models: [{

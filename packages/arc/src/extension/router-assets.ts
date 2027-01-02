@@ -13,18 +13,18 @@ import { filterDecisionsModels, type DecisionsModelEntry } from "@arc/host/model
 import type { ModelRegistry } from "@arc/host/routing/registry";
 import { perf } from "@arc/host/routing/performance";
 import { getLogger, errText } from "@arc/host/log/logger";
-const LOG = getLogger("arc.router");
+const LOG = getLogger("arc.extension.router-assets");
 let routerState: vscode.Memento;
 export function initRouterAssets(deps: { log: vscode.OutputChannel; globalState: vscode.Memento }): void {
   void deps.log;
   routerState = deps.globalState;
 }
-export const ROUTER_ASSET_VERSION = 4;
+export const ROUTER_ASSET_VERSION = 7;
 export const ROUTER_ASSETS: Record<string, { file: string; url: string; version: number }> = {
   difficulty: {
     file: "difficulty.json",
     url: "https://raw.githubusercontent.com/khrotu/arc/main/packages/arc/resources/router/difficulty.json",
-    version: 3,
+    version: 6,
   },
   calibration: {
     file: "calibration.json",
@@ -39,7 +39,7 @@ export const ROUTER_ASSETS: Record<string, { file: string; url: string; version:
   domain: {
     file: "domain.json",
     url: "https://raw.githubusercontent.com/khrotu/arc/main/packages/arc/resources/router/domain.json",
-    version: ROUTER_ASSET_VERSION,
+    version: 5,
   },
 };
 export interface RouterAssets {
@@ -90,16 +90,17 @@ export async function cachedRouterAsset(name: RouterAssetName): Promise<boolean>
   let raw: string;
   try {
     raw = await fs.readFile(routerCachePath(name), "utf8");
-  } catch {
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== "ENOENT") LOG.debug("Router cache read failed for %s: %s", name, errText(e));
     return false;
   }
-  if ((JSON.parse(raw) as { v?: number }).v !== ROUTER_ASSETS[name].version) return false;
   try {
+    if ((JSON.parse(raw) as { v?: number }).v !== ROUTER_ASSETS[name].version) return false;
     if (!routerAssetsCache) routerAssetsCache = { difficulty: null, calibration: null, capability: null, domain: null };
     parseRouterAsset(name, raw);
     return true;
   } catch (e) {
-    LOG.warning("Router cache parse failed: %s", name);
+    LOG.warning("Router cache parse failed for %s: %s", name, errText(e));
     return false;
   }
 }
@@ -120,7 +121,7 @@ export async function downloadRouterAsset(name: RouterAssetName): Promise<boolea
     LOG.info("Router asset cached: %s", name);
     return true;
   } catch (e) {
-    LOG.warning("Router download failed: %s", name);
+    LOG.warning("Router download failed for %s: %s", name, errText(e));
     return false;
   }
 }
@@ -148,7 +149,7 @@ export function awaitRouterAsset(name: RouterAssetName, ms: number): Promise<boo
       if (routerAssetResolvers.get(name) === done) routerAssetResolvers.delete(name);
       resolve(ok);
     };
-    const timer = setTimeout(() => done(routerAssetsCache?.[name] !== null), ms);
+    const timer = setTimeout(() => done(routerAssetsCache?.[name] != null), ms);
     routerAssetResolvers.set(name, done);
   });
 }
@@ -198,7 +199,7 @@ export async function fetchDecisionsModels(): Promise<{ models: DecisionsModelEn
   const entries = await getOrBackDecisions({ proxyUrl: resolveProxy("providerUrl") ?? resolveProxy("url") });
   if (!entries) {
     const err = lastOrBackFetchError() ?? "fetch failed";
-    LOG.warning("Decisions models fetch failed");
+    LOG.warning("Decisions models fetch failed: %s", err);
     return { models: decisionsModelsCache ?? [], error: err };
   }
   const models = filterDecisionsModels(entries);

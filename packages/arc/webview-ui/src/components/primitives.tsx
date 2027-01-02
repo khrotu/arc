@@ -23,20 +23,22 @@ export function Section({ title, description, action, titleExtra, children, coll
   return (
     <section className={`arc-section${nested ? " arc-section-nested" : ""}`} data-section-slug={computedSlug}>
       <div className="arc-section-head">
-        <button className="arc-cat-toggle" onClick={() => setOpen(!open)} aria-expanded={open} title={open ? "Collapse" : "Expand"}><RotateArrow open={open} size={12} /></button>
         <div>
-          <h2>{title}{titleExtra}</h2>
-          {description && <p className="arc-section-desc">{description}</p>}
+          <h2>
+            <button className="arc-section-toggle" onClick={() => setOpen(!open)} aria-expanded={open}><RotateArrow open={open} size={13} />{title}</button>
+            {open && titleExtra}
+          </h2>
+          {open && description && <p className="arc-section-desc">{description}</p>}
         </div>
-        {action}
+        {open && action}
       </div>
-      <Expand open={open} style={{ paddingLeft: 32 }}>{children}</Expand>
+      <Expand open={open}>{children}</Expand>
     </section>
   );
 }
-export function Toggle({ checked, onChange }: { checked: boolean; onChange: (v: boolean) => void }) {
+export function Toggle({ label, checked, onChange }: { label: string; checked: boolean; onChange: (v: boolean) => void }) {
   return (
-    <button className={`arc-toggle ${checked ? "is-on" : ""}`} role="switch" aria-checked={checked} onClick={() => onChange(!checked)}>
+    <button className={`arc-toggle ${checked ? "is-on" : ""}`} role="switch" aria-label={label} aria-checked={checked} onClick={() => onChange(!checked)}>
       <span className="arc-toggle-knob" />
     </button>
   );

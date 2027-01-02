@@ -1,5 +1,13 @@
 import { describe, it, expect } from "vitest";
-import { estimateDifficulty, loadDifficultyModel, prepareDifficulty, clearDifficultyCache, type DifficultyModel } from "../src/model-router/tfidf";
+import {
+  estimateDifficulty,
+  loadDifficultyModel,
+  loadDifficultyModelCached,
+  parseDifficultyJsonCached,
+  prepareDifficulty,
+  clearDifficultyCache,
+  type DifficultyModel,
+} from "../src/model-router/tfidf";
 function referenceEstimateDifficulty(text: string, model: DifficultyModel): number {
   const tokens = text.toLowerCase().match(/\b\w\w+\b/g) ?? [];
   const bigrams = [...tokens];
@@ -60,5 +68,37 @@ describe("difficulty compact path", () => {
     const b = estimateDifficulty("fix the error", model);
     expect(a).toBe(b);
     expect(a).toBe(referenceEstimateDifficulty("fix the error", model));
+  });
+});
+describe("difficulty model caching and validation", () => {
+  it("caches parsed JSON by text and reparses when the text changes", () => {
+    clearDifficultyCache();
+    const model = toyModel();
+    const text = JSON.stringify(model);
+    const a = parseDifficultyJsonCached(text);
+    const b = parseDifficultyJsonCached(text);
+    expect(a).toBe(b);
+    const other = parseDifficultyJsonCached(JSON.stringify({ ...model, weakScore: 11 }));
+    expect(other).not.toBe(a);
+    expect(other.weakScore).toBe(11);
+  });
+  it("returns the cached model for repeated object inputs", () => {
+    clearDifficultyCache();
+    const model = toyModel();
+    const a = loadDifficultyModelCached(model);
+    expect(loadDifficultyModelCached(model)).toBe(a);
+    expect(loadDifficultyModelCached(toyModel())).not.toBe(a);
+  });
+  it("rejects malformed model payloads", () => {
+    const model = toyModel();
+    expect(() => loadDifficultyModel(null as never)).toThrow(/not an object/);
+    expect(() => loadDifficultyModel({ ...model, idf: [] })).toThrow(/bad idf/);
+    expect(() => loadDifficultyModel({ ...model, vocab: { ...model.vocab, error: 999 } })).toThrow(/out of range/);
+    expect(() => loadDifficultyModel({ ...model, vocab: { ...model.vocab, broken: 0 } })).toThrow(/size mismatch/);
+    const shortCoef = model.folds.map((f, i) => (i === 0 ? { ...f, coef: f.coef.slice(1) } : f));
+    expect(() => loadDifficultyModel({ ...model, folds: shortCoef })).toThrow(/bad fold coefficients/);
+    const nanFold = model.folds.map((f, i) => (i === 0 ? { ...f, sigmoidA: Number.NaN } : f));
+    expect(() => loadDifficultyModel({ ...model, folds: nanFold })).toThrow(/bad fold parameters/);
+    expect(() => loadDifficultyModel({ ...model, strongScore: Number.NaN })).toThrow(/bad scores/);
   });
 });

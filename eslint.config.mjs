@@ -19,6 +19,7 @@ export default [
       "@stylistic/indent": ["error", 2],
       "@typescript-eslint/no-explicit-any": "error",
       "@typescript-eslint/ban-ts-comment": "error",
+      "no-console": "error",
     },
   },
 ];

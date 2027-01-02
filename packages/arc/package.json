@@ -1,8 +1,8 @@
 {
   "name": "arc-code",
   "displayName": "Arc",
-  "description": "0.27 MB provider-agnostic agentic harness. 453 providers with tiered model routing, multi-provider failover, and first-class security.",
-  "version": "0.8.0",
+  "description": "0.29 MB provider-agnostic agentic harness. 453 providers with tiered model routing, multi-provider failover, and first-class security.",
+  "version": "0.8.1",
   "publisher": "khrotu",
   "license": "Apache-2.0",
   "repository": {
@@ -320,6 +320,42 @@
     "configuration": {
       "title": "Arc",
       "properties": {
+        "arc.logLevel": {
+          "type": "string",
+          "enum": [
+            "DEBUG",
+            "INFO",
+            "WARNING",
+            "ERROR",
+            "CRITICAL"
+          ],
+          "default": "INFO",
+          "description": "Minimum application log level (OpenStack Oslo default: INFO)."
+        },
+        "arc.logFormat": {
+          "type": "string",
+          "enum": [
+            "text",
+            "json"
+          ],
+          "default": "text",
+          "description": "Format for Arc application logs in the Arc output channel."
+        },
+        "arc.loggerLevels": {
+          "type": "object",
+          "default": {},
+          "additionalProperties": {
+            "type": "string",
+            "enum": [
+              "DEBUG",
+              "INFO",
+              "WARNING",
+              "ERROR",
+              "CRITICAL"
+            ]
+          },
+          "description": "Per-logger level overrides keyed by dotted logger name (for example {\"arc.host.provider\": \"WARNING\"})."
+        },
         "arc.notifications.enabled": {
           "type": "boolean",
           "default": true,

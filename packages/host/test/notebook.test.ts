@@ -30,6 +30,14 @@ describe("parseNotebook / serializeNotebook", () => {
   it("throws on invalid notebook JSON", () => {
     expect(() => parseNotebook(JSON.stringify({ foo: "bar" }))).toThrow(/missing 'cells'/);
   });
+  it("enforces the notebook size limit in UTF-8 bytes", () => {
+    const raw = JSON.stringify({ cells: [{ cell_type: "code", source: "é".repeat(4_300_000) }] });
+    expect(raw.length).toBeLessThan(8 * 1024 * 1024);
+    expect(Buffer.byteLength(raw, "utf8")).toBeGreaterThan(8 * 1024 * 1024);
+    expect(() => parseNotebook(raw)).toThrow(/Notebook too large/);
+    const small = JSON.stringify({ cells: [{ cell_type: "markdown", source: "héllo" }] });
+    expect(parseNotebook(small).cells).toHaveLength(1);
+  });
   it("serializes back to valid JSON parseable by parseNotebook", () => {
     const doc = sampleNotebook();
     const raw = serializeNotebook(doc);
@@ -91,6 +99,14 @@ describe("summarizeOutputs", () => {
     const s = summarizeOutputs(undefined);
     expect(s).toEqual({ text: "", images: [] });
   });
+  it("truncates large text output and caps embedded images", () => {
+    const images = Array.from({ length: 10 }, (_, i) => ({ output_type: "display_data", data: { "image/png": `img${i}` } }));
+    const text = "x".repeat(24 * 1024 + 50);
+    const s = summarizeOutputs([...images, { output_type: "stream", text }]);
+    expect(s.images).toHaveLength(8);
+    expect(s.images[0]).toBe("data:image/png;base64,img0");
+    expect(s.text).toContain("(output truncated, 50 more chars)");
+  });
 });
 describe("editCellSource / addCell / deleteCell (pure, immutable)", () => {
   it("editCellSource replaces a cell's source without mutating the original doc", () => {
@@ -98,6 +114,21 @@ describe("editCellSource / addCell / deleteCell (pure, immutable)", () => {
     const updated = editCellSource(doc, 1, "print('bye')");
     expect(readCell(updated, 1).source).toBe("print('bye')");
     expect(readCell(doc, 1).source).toBe("print('hi')");
+  });
+  it("clears code cell outputs when source changes and preserves them when unchanged", () => {
+    const original = sampleNotebook();
+    const changed = editCellSource(original, 1, "print('bye')");
+    expect(changed.cells[1].outputs).toEqual([]);
+    expect(changed.cells[1].execution_count).toBeNull();
+    expect(original.cells[1].outputs).toHaveLength(1);
+    expect(original.cells[1].execution_count).toBe(1);
+    const same = editCellSource(original, 1, "print('hi')");
+    expect(same.cells[1].outputs).toHaveLength(1);
+    expect(same.cells[1].execution_count).toBe(1);
+    const markdown = editCellSource(original, 0, "# Changed");
+    expect(markdown.cells[0].source).toEqual(["# Changed"]);
+    expect("outputs" in markdown.cells[0]).toBe(false);
+    expect("execution_count" in markdown.cells[0]).toBe(false);
   });
   it("addCell inserts a new cell at the given index", () => {
     const doc = sampleNotebook();

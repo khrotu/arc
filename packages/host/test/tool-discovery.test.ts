@@ -18,6 +18,16 @@ describe("scoreDiscoveryPool", () => {
     expect(scoreDiscoveryPool("", POOL)).toEqual([]);
     expect(scoreDiscoveryPool("zzz-no-such-capability", POOL)).toEqual([]);
   });
+  it("caps results at eight even when a larger limit is requested", () => {
+    const big = Array.from({ length: 50 }, (_, i) => ({
+      name: `tool.${i}`,
+      description: "does things",
+      params: { names: [], text: "does things" },
+    }));
+    const results = scoreDiscoveryPool("does", big, 99);
+    expect(results).toHaveLength(8);
+    expect(results.map((r) => r.name)).toEqual([...results.map((r) => r.name)].sort((a, b) => a.localeCompare(b)));
+  });
 });
 describe("coreToolNames", () => {
   it("is the balanced preset set", () => {

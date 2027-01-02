@@ -62,7 +62,6 @@ export function foldRepeatedBlocks(text: string, maxBlock = 64, maxLines = 20_00
     let best: { k: number } | undefined;
     const maxK = Math.min(maxBlock, lines.length - i, i);
     for (let k = maxK; k >= 3; k--) {
-      if (k > i) continue;
       let match = true;
       for (let o = 0; o < k; o++) {
         if (lines[i + o] !== lines[i - k + o]) {

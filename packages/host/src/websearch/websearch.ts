@@ -25,7 +25,8 @@ function asString(v: unknown): string {
 }
 function clipSnippet(s: string, max = 1200): string {
   const t = s.replace(/\s+/g, " ").trim();
-  return t.length > max ? t.slice(0, max - 1) + "..." : t;
+  if (t.length <= max) return t;
+  return max <= 3 ? t.slice(0, max) : t.slice(0, max - 3) + "...";
 }
 function validResult(item: unknown): { r: Record<string, unknown>; title: string; url: string } | undefined {
   const r = asRecord(item);

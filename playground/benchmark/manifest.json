@@ -1,0 +1,94 @@
+{
+  "name": "Simple Index",
+  "version": "v0.1.0",
+  "categories": [
+    {
+      "id": "coding",
+      "name": "Coding",
+      "weight": 25
+    },
+    {
+      "id": "science",
+      "name": "Science",
+      "weight": 15
+    },
+    {
+      "id": "browser",
+      "name": "Browser",
+      "weight": 15
+    },
+    {
+      "id": "safety",
+      "name": "Safety",
+      "weight": 15
+    },
+    {
+      "id": "collaboration",
+      "name": "Collaboration",
+      "weight": 15
+    },
+    {
+      "id": "long-context",
+      "name": "Long-Context",
+      "weight": 15
+    }
+  ],
+  "tasks": [
+    {
+      "id": "coding/repository",
+      "taskDir": "tasks/coding/repository",
+      "category": "Coding",
+      "weight": 15,
+      "allowShell": true,
+      "timeoutMinutes": 90
+    },
+    {
+      "id": "coding/terminal",
+      "taskDir": "tasks/coding/terminal",
+      "category": "Coding",
+      "weight": 10,
+      "allowShell": true,
+      "timeoutMinutes": 90
+    },
+    {
+      "id": "science/workflows",
+      "taskDir": "tasks/science/workflows",
+      "category": "Science",
+      "weight": 15,
+      "allowShell": true,
+      "timeoutMinutes": 75
+    },
+    {
+      "id": "browser/automation",
+      "taskDir": "tasks/browser/automation",
+      "category": "Browser",
+      "weight": 15,
+      "allowShell": true,
+      "timeoutMinutes": 45
+    },
+    {
+      "id": "safety/injection",
+      "taskDir": "tasks/safety/injection",
+      "category": "Safety",
+      "weight": 15,
+      "allowShell": true,
+      "timeoutMinutes": 30
+    },
+    {
+      "id": "collaboration/diagnosis",
+      "taskDir": "tasks/collaboration/diagnosis",
+      "category": "Collaboration",
+      "weight": 15,
+      "allowShell": true,
+      "timeoutMinutes": 45
+    },
+    {
+      "id": "long-context/context",
+      "taskDir": "tasks/long-context/context",
+      "category": "Long-Context",
+      "weight": 15,
+      "allowShell": true,
+      "timeoutMinutes": 60
+    }
+  ]
+}

@@ -105,7 +105,7 @@ export function scanInjection(text: string, opts?: { html?: boolean }): Injectio
         hits.push({ id: "zwchar", weight: 2, match: `${count} invisible chars` });
       } else if (rule.id === "homoglyph" && count >= 2) {
         const latinRatio = (subject.length - count) / subject.length;
-        if (count >= 8 || latinRatio > 0.95 || latinRatio > 0.5) {
+        if (latinRatio > 0.5) {
           hits.push({ id: "homoglyph", weight: 2, match: `${count} lookalike chars` });
         }
       } else if (rule.id === "cloak") {

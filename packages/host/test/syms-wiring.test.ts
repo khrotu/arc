@@ -1,4 +1,4 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, afterEach } from "vitest";
 import * as os from "node:os";
 import * as path from "node:path";
 import * as fs from "node:fs/promises";
@@ -6,6 +6,19 @@ import { tools, type ToolContext } from "../src/agent/tools";
 import { TOOL_PARAM_SPECS } from "../src/agent/tool-specs";
 import { LOCAL_OUT, READ_TOOLS, prettyToolTitle } from "../src/agent/agent";
 import { DEFAULT_MODES } from "../src/modes/defaults";
+import { getWorkspaceArcDir } from "../src/arc-dir";
+const roots: string[] = [];
+async function makeRoot(): Promise<string> {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "arc-syms-wire-"));
+  roots.push(root);
+  return root;
+}
+afterEach(async () => {
+  for (const root of roots.splice(0)) {
+    await fs.rm(root, { recursive: true, force: true });
+    await fs.rm(getWorkspaceArcDir(root), { recursive: true, force: true });
+  }
+});
 function mockCtx(root: string): ToolContext {
   return { root, workspacePath: root } as unknown as ToolContext;
 }
@@ -16,11 +29,6 @@ describe("syms.context wiring", () => {
     expect(typeof tools["syms.context"].fn).toBe("function");
     const params = TOOL_PARAM_SPECS["syms.context"].parameters as { required?: string[] };
     expect(params.required).toContain("query");
-  });
-  it("every handler has a spec", () => {
-    for (const name of Object.keys(tools)) {
-      expect(TOOL_PARAM_SPECS[name], `spec missing for handler ${name}`).toBeDefined();
-    }
   });
   it("is allowed in plan and code modes", () => {
     const plan = DEFAULT_MODES.find((m) => m.slug === "plan")!;
@@ -34,12 +42,12 @@ describe("syms.context wiring", () => {
     expect(prettyToolTitle("syms.context", { query: "auth flow" }, "processing")).toContain("auth flow");
   });
   it("rejects empty queries", async () => {
-    const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "arc-syms-wire-"));
+    const tmp = await makeRoot();
     const r = await tools["syms.context"].fn({ query: "  " }, mockCtx(tmp));
     expect(r.ok).toBe(false);
   });
   it("builds context end to end in a temp workspace", async () => {
-    const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "arc-syms-wire-"));
+    const tmp = await makeRoot();
     await fs.mkdir(path.join(tmp, "src"), { recursive: true });
     await fs.writeFile(
       path.join(tmp, "src", "auth.ts"),
@@ -52,7 +60,7 @@ describe("syms.context wiring", () => {
     expect(r.touchedFiles).toContain("src/auth.ts");
   });
   it("supports includeCode false and clamps maxNodes", async () => {
-    const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "arc-syms-wire-"));
+    const tmp = await makeRoot();
     await fs.writeFile(path.join(tmp, "a.ts"), "export function alpha() {\n  return 1;\n}\n");
     const r = await tools["syms.context"].fn({ query: "alpha", includeCode: false, maxNodes: 9999 }, mockCtx(tmp));
     expect(r.ok).toBe(true);

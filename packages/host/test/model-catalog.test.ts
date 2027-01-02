@@ -1,5 +1,40 @@
 import { describe, it, expect, vi, afterEach, beforeEach } from "vitest";
-import { parseOpenRouterCatalogue, matchModelInfo, groupProviderModels, stripVariantCandidates, formatFallbackName, aliasKeyForSlug, listProviderModelSlugs, clearProviderSlugCache, type OpenRouterModelInfo } from "../src/providers/model-catalog";
+import {
+  parseOpenRouterCatalogue,
+  matchModelInfo,
+  matchModelInfoAsync,
+  groupProviderModels,
+  stripVariantCandidates,
+  formatFallbackName,
+  aliasKeyForSlug,
+  listProviderModelSlugs,
+  listOpenAICompatibleModels,
+  clearProviderSlugCache,
+  getModelCatalogue,
+  clearModelCatalogueCache,
+  type OpenRouterModelInfo,
+} from "../src/providers/model-catalog";
+import { clearCopilotTokenCache } from "../src/providers/github-copilot";
+const orBackMock = vi.hoisted(() => ({
+  impl: async (_opts?: { force?: boolean }): Promise<unknown[] | undefined> => undefined,
+}));
+vi.mock("../src/providers/or-back", () => ({
+  getOrBackEntries: (opts?: { force?: boolean }) => orBackMock.impl(opts),
+}));
+async function waitFor(cond: () => boolean, timeoutMs = 2000): Promise<void> {
+  const start = Date.now();
+  while (!cond()) {
+    if (Date.now() - start > timeoutMs) throw new Error("timed out waiting for condition");
+    await new Promise((r) => setTimeout(r, 5));
+  }
+}
+afterEach(() => {
+  vi.unstubAllGlobals();
+  clearModelCatalogueCache();
+  clearProviderSlugCache();
+  clearCopilotTokenCache();
+  orBackMock.impl = async () => undefined;
+});
 function catalogueFrom(entries: { id: string; name?: string; context_length?: number; max_completion_tokens?: number; prompt?: string; completion?: string; input_modalities?: string[] }[]): Map<string, OpenRouterModelInfo> {
   return parseOpenRouterCatalogue({
     data: entries.map((e) => ({
@@ -59,6 +94,22 @@ describe("parseOpenRouterCatalogue", () => {
     expect(info?.priceCacheReadPer1m).toBe(0.2);
     expect(info?.priceCacheWritePer1m).toBe(2.5);
   });
+  it("records canonical aliases and thinking flags, ignores invalid prices, and skips malformed rows", () => {
+    const map = parseOpenRouterCatalogue({
+      data: [
+        { id: "vendor/model-a", canonical_slug: "vendor/canonical-a", name: "Vendor: Model A", reasoning: {}, pricing: { prompt: "-1", completion: "abc" } },
+        null,
+        { id: "", name: "No id" },
+        { id: "vendor/model-b", name: "", pricing: { prompt: "0.000001" } },
+      ],
+    });
+    expect([...map.keys()]).toEqual(["vendor/model-a", "vendor/canonical-a", "vendor/model-b"]);
+    expect(map.get("vendor/model-a")?.thinking).toBe(true);
+    expect(map.get("vendor/model-a")?.priceInPer1m).toBeUndefined();
+    expect(map.get("vendor/canonical-a")?.displayName).toBe("Model A");
+    expect(map.get("vendor/model-b")?.displayName).toBeUndefined();
+    expect(map.get("vendor/model-b")?.priceInPer1m).toBeCloseTo(1);
+  });
 });
 describe("matchModelInfo", () => {
   const map = catalogueFrom([{ id: "krill-lm/krill-code-1", name: "Krill LM: Krill Code 1" }]);
@@ -83,6 +134,30 @@ describe("matchModelInfo", () => {
     expect(formatFallbackName("krill-code-1")).toBe("Krill Code 1");
     expect(formatFallbackName("krill-lm/krill-write-1")).toBe("Krill Write 1");
     expect(formatFallbackName("krill-lm/krill-decision-1")).toBe("Krill Decision 1");
+  });
+  it("formats known acronyms, version pairs, and size suffixes", () => {
+    expect(formatFallbackName("z-ai/glm-4.6")).toBe("GLM 4.6");
+    expect(formatFallbackName("openai/gpt-4")).toBe("GPT 4");
+    expect(formatFallbackName("meta-llama/llama-3.1-8b")).toBe("Llama 3.1 8B");
+  });
+  it("async matcher agrees with the sync matcher across exact, segment, case, and variant ids", async () => {
+    const map = catalogueFrom([
+      { id: "openai/gpt-4o", name: "OpenAI: GPT-4o" },
+      { id: "anthropic/claude-sonnet-4", name: "Anthropic: Claude Sonnet 4" },
+      { id: "google/gemini-2.5-pro", name: "Google: Gemini 2.5 Pro" },
+      { id: "openai/gpt-4o-mini", name: "OpenAI: GPT-4o mini" },
+      { id: "x-ai/grok-3", name: "xAI: Grok 3" },
+    ]);
+    const ids = [
+      "openai/gpt-4o", "gpt-4o-mini", "claude-sonnet-4", "GEMINI-2.5-pro", "grok-3",
+      "no-such-model-zzz", "openai/gpt-4o-instruct", "anthropic/claude-sonnet-4:thinking",
+    ];
+    for (const id of ids) {
+      const sync = matchModelInfo(map, id)?.displayName;
+      const async = (await matchModelInfoAsync(map, id))?.displayName;
+      expect(async).toBe(sync);
+    }
+    expect(matchModelInfo(map, "OpenAI/GPT-4O")?.displayName).toBe("GPT-4o");
   });
 });
 describe("aliasKeyForSlug", () => {
@@ -198,5 +273,118 @@ describe("listProviderModelSlugs caching", () => {
     expect(await a).toEqual(["m1"]);
     expect(await b).toEqual(["m1"]);
     expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+  it("separates cached slug lists by API key", async () => {
+    const fetchMock = vi.fn(() => Promise.resolve(modelsResponse(["m"])));
+    vi.stubGlobal("fetch", fetchMock);
+    const base = { providerId: "p-key", kind: "openai-compatible", baseUrl: "https://models.example.com/v1" };
+    await listProviderModelSlugs({ ...base, apiKey: "key-a" });
+    await listProviderModelSlugs({ ...base, apiKey: "key-b" });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+  it("does not let a stale slug-list fetch overwrite a forced refresh", async () => {
+    const gates: Array<(r: Response) => void> = [];
+    let calls = 0;
+    vi.stubGlobal("fetch", vi.fn(() => {
+      calls++;
+      return new Promise<Response>((resolve) => { gates.push(resolve); });
+    }));
+    const response = (ids: string[]) =>
+      new Response(JSON.stringify({ data: ids.map((id) => ({ id })) }), { status: 200, headers: { "content-type": "application/json" } });
+    const source = { providerId: `slug-race-${Date.now()}`, kind: "openai-compatible", baseUrl: "https://models.example.test/v1", apiKey: "k" };
+    const first = listProviderModelSlugs(source);
+    const second = listProviderModelSlugs(source, undefined, { force: true });
+    await waitFor(() => gates.length >= 2);
+    expect(calls).toBe(2);
+    gates[1](response(["new"]));
+    expect(await second).toEqual(["new"]);
+    gates[0](response(["old"]));
+    expect(await first).toEqual(["old"]);
+    expect(await listProviderModelSlugs(source)).toEqual(["new"]);
+    expect(calls).toBe(2);
+  });
+});
+describe("getModelCatalogue refresh", () => {
+  const entry = (id: string, name: string, context_length: number) => ({ id, name, context_length });
+  it("guards cached data against stale in-flight normal and forced refreshes", async () => {
+    const calls: string[] = [];
+    let resolveFirst: ((v: unknown[] | undefined) => void) | undefined;
+    let resolveSecond: ((v: unknown[] | undefined) => void) | undefined;
+    orBackMock.impl = (opts) => {
+      calls.push(opts?.force ? "force" : "normal");
+      if (calls.length === 1) return new Promise((r) => { resolveFirst = r; });
+      if (calls.length === 2) return new Promise((r) => { resolveSecond = r; });
+      return Promise.resolve(undefined);
+    };
+    clearModelCatalogueCache();
+    const first = getModelCatalogue();
+    const second = getModelCatalogue({ force: true });
+    expect(calls).toEqual(["normal", "force"]);
+    resolveFirst?.(undefined);
+    expect(await first).toBeUndefined();
+    const third = getModelCatalogue();
+    resolveSecond?.([entry("new-vendor/new-model", "New", 2048)]);
+    expect((await second)?.has("new-vendor/new-model")).toBe(true);
+    expect((await third)?.has("new-vendor/new-model")).toBe(true);
+    expect(calls).toEqual(["normal", "force"]);
+    clearModelCatalogueCache();
+    calls.length = 0;
+    resolveFirst = undefined;
+    resolveSecond = undefined;
+    const older = getModelCatalogue();
+    const forced = getModelCatalogue({ force: true });
+    expect(calls).toEqual(["normal", "force"]);
+    resolveSecond?.([entry("v2/fresh-model", "Fresh", 4096)]);
+    expect((await forced)?.has("v2/fresh-model")).toBe(true);
+    resolveFirst?.([entry("v1/stale-model", "Stale", 1024)]);
+    expect((await older)?.has("v1/stale-model")).toBe(true);
+    const cached = await getModelCatalogue();
+    expect(cached?.has("v2/fresh-model")).toBe(true);
+    expect(cached?.has("v1/stale-model")).toBe(false);
+    expect(calls).toEqual(["normal", "force"]);
+  });
+});
+describe("listOpenAICompatibleModels provider dialects", () => {
+  it("uses Anthropic headers and endpoint for anthropic providers", async () => {
+    const requests: { url: string; init?: RequestInit }[] = [];
+    vi.stubGlobal("fetch", vi.fn((url: string | URL | RequestInfo, init?: RequestInit) => {
+      requests.push({ url: String(url), init });
+      return Promise.resolve(new Response(JSON.stringify({ data: [{ id: "claude-x" }] }), { status: 200 }));
+    }));
+    const slugs = await listOpenAICompatibleModels("https://api.anthropic.com", "anthropic", "ant-key");
+    expect(slugs).toEqual(["claude-x"]);
+    expect(requests[0].url).toBe("https://api.anthropic.com/v1/models");
+    const headers = requests[0].init?.headers as Record<string, string>;
+    expect(headers["x-api-key"]).toBe("ant-key");
+    expect(headers["anthropic-version"]).toBe("2023-06-01");
+    expect(headers.authorization).toBeUndefined();
+  });
+  it("lists Ollama models from /api/tags without authorization", async () => {
+    const requests: { url: string; init?: RequestInit }[] = [];
+    vi.stubGlobal("fetch", vi.fn((url: string | URL | RequestInfo, init?: RequestInit) => {
+      requests.push({ url: String(url), init });
+      return Promise.resolve(new Response(JSON.stringify({ models: [{ name: "llama3:latest" }] }), { status: 200 }));
+    }));
+    const slugs = await listOpenAICompatibleModels("http://127.0.0.1:11434", "ollama", "ignored-key");
+    expect(slugs).toEqual(["llama3:latest"]);
+    expect(requests[0].url).toBe("http://127.0.0.1:11434/api/tags");
+    expect((requests[0].init?.headers as Record<string, string>).authorization).toBeUndefined();
+  });
+  it("exchanges a GitHub token before listing Copilot models", async () => {
+    const requests: { url: string; init?: RequestInit }[] = [];
+    vi.stubGlobal("fetch", vi.fn((url: string | URL | RequestInfo, init?: RequestInit) => {
+      const target = String(url);
+      requests.push({ url: target, init });
+      if (target.includes("copilot_internal")) {
+        return Promise.resolve(new Response(JSON.stringify({ token: "copilot-bearer-1", expires_at: 9999999999 }), { status: 200 }));
+      }
+      return Promise.resolve(new Response(JSON.stringify({ data: [{ id: "copilot-model" }] }), { status: 200 }));
+    }));
+    const slugs = await listOpenAICompatibleModels("https://api.githubcopilot.com", "github-copilot", "gho_testtoken123");
+    expect(slugs).toEqual(["copilot-model"]);
+    expect(requests).toHaveLength(2);
+    expect(requests[0].url).toContain("copilot_internal/v2/token");
+    expect(requests[1].url).toBe("https://api.githubcopilot.com/models");
+    expect((requests[1].init?.headers as Record<string, string>).authorization).toBe("Bearer copilot-bearer-1");
   });
 });

@@ -3,6 +3,8 @@ import * as path from "node:path";
 import { createHash, createHmac } from "node:crypto";
 import { getWorkspaceArcDir } from "../arc-dir.js";
 import { settled } from "../util/error.js";
+import { getLogger, errText } from "../log/logger.js";
+const LOG = getLogger("arc.host.audit");
 export interface AuditEntry {
   seq: number;
   ts: string;
@@ -73,7 +75,12 @@ function scheduleHeadFlush(workspaceRoot: string, hash: string): void {
   const timer = setTimeout(() => {
     const cur = pendingHeadFlush.get(workspaceRoot);
     pendingHeadFlush.delete(workspaceRoot);
-    void settled(security.setHead?.(workspaceRoot, cur?.hash ?? hash));
+    try {
+      const task = security.setHead?.(workspaceRoot, cur?.hash ?? hash);
+      if (task) void task.catch((e) => LOG.exception(e, "Audit head anchor update failed for %s", workspaceRoot));
+    } catch (e) {
+      LOG.exception(e, "Audit head anchor update failed for %s", workspaceRoot);
+    }
   }, HEAD_BATCH_MS);
   try {
     timer.unref?.();
@@ -141,8 +148,6 @@ async function flushHeadNow(workspaceRoot: string, hash: string): Promise<void> 
   if (pending) {
     clearTimeout(pending.timer);
     pendingHeadFlush.delete(workspaceRoot);
-    await security.setHead?.(workspaceRoot, pending.hash);
-    return;
   }
   await security.setHead?.(workspaceRoot, hash);
 }
@@ -171,8 +176,9 @@ function noteAppended(filePath: string, entry: AuditEntry): void {
   headCache.delete(filePath);
   fs.stat(filePath).then((st) => {
     headCache.set(filePath, { seq: entry.seq, hash: entry.hash, size: st.size, mtimeMs: st.mtimeMs });
-  }).catch(() => {
+  }).catch((e) => {
     headCache.delete(filePath);
+    LOG.debug("Audit cache stat failed for %s: %s", filePath, errText(e));
   });
 }
 export async function appendAuditEntry(workspaceRoot: string, type: string, data: unknown): Promise<AuditEntry> {
@@ -231,11 +237,24 @@ export async function appendAuditEntry(workspaceRoot: string, type: string, data
   chains.set(filePath, tracked);
   return task;
 }
+function sliceUtf8Bytes(s: string, maxBytes: number): string {
+  if (Buffer.byteLength(s, "utf-8") <= maxBytes) return s;
+  let lo = 0;
+  let hi = s.length;
+  while (lo < hi) {
+    const mid = Math.ceil((lo + hi) / 2);
+    if (Buffer.byteLength(s.slice(0, mid), "utf-8") <= maxBytes) lo = mid;
+    else hi = mid - 1;
+  }
+  let out = s.slice(0, lo);
+  if (/[\uD800-\uDBFF]$/.test(out)) out = out.slice(0, -1);
+  return out;
+}
 function truncateEntryData(data: unknown): unknown {
   try {
     const json = JSON.stringify(data);
-    if (json.length <= MAX_ENTRY_DATA_BYTES) return data;
-    return { truncated: true, preview: json.slice(0, MAX_ENTRY_DATA_BYTES) };
+    if (Buffer.byteLength(json, "utf-8") <= MAX_ENTRY_DATA_BYTES) return data;
+    return { truncated: true, preview: sliceUtf8Bytes(json, MAX_ENTRY_DATA_BYTES) };
   } catch {
     return { truncated: true, preview: String(data).slice(0, 1024) };
   }
@@ -250,7 +269,10 @@ export function verifyAuditChain(entries: AuditEntry[], key?: string): AuditVeri
     if (e.prevHash !== prevHash) {
       return { ok: false, entries: entries.length, brokenAtSeq: e.seq, reason: "prevHash does not match the preceding entry's hash" };
     }
-    const expectedHash = entryHash(e.algorithm === "hmac-sha256" ? key : undefined, e.prevHash, e.seq, e.ts, e.type, e.data);
+    if (key && e.algorithm !== "hmac-sha256") {
+      return { ok: false, entries: entries.length, brokenAtSeq: e.seq, reason: "hash algorithm downgrade detected" };
+    }
+    const expectedHash = entryHash(key, e.prevHash, e.seq, e.ts, e.type, e.data);
     if (expectedHash !== e.hash) {
       return { ok: false, entries: entries.length, brokenAtSeq: e.seq, reason: "hash mismatch - entry has been tampered with" };
     }

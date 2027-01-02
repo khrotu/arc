@@ -1,0 +1,54 @@
+OCF-21 - Version B - page 2 
+Version B - pages 2 and 3 are used together for billing goods and services that have not been previously approved by the insurer through an OCF-18. 
+They may be used, at the discretion of the provider, for billing any goods or services except for Minor Injury Guideline (use Version C - pages 2 and 3). 
+Injuries and Sequelae 
+Description 
++Code 
+Providers 
+Ref 
+First Name 
+Regulated 
+(College Registration 
+Number) 
+Unregulated 
+(If applicable, or 
+blank) 
+Injury details are not required if they are the same as those on a previously 
+approved plan. 
+*Refer to the User Manual at www.hcaiinfo.ca for coding. 
+*Type 
+Last Name 
+A 
+B 
+C 
+D 
+E 
+F 
+Provider details are not required if they are the same as those on a previously approved plan. 
++ Refer to the User Manual at www.hcaiinfo.ca for coding. 
+Date of Service 
+YYYY 
+MM 
+DD 
+Description 
++Code 
++Attribute 
+Provider 
+Reference 
+Quantity 
++Measure 
+Hourly Rate 
+For Insurer's Use 
++ Refer to the User Manual at www.hcaiinfo.ca for coding. 
+Sub-Total 
+PRINT 
+RESET 
+SAVE 
+Tax 
+(v) 
+Cost 
+Send any attachments directly to insurer 
+AF-134E (2026) 
+King's Printer for Ontario 
+OCF-21 
+Page 4 of 7

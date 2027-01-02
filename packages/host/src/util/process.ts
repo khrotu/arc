@@ -164,6 +164,7 @@ export function runProcess(executable: string, args: string[], opts: ProcessOpti
     let truncated = false;
     let settled = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let closeGraceTimer: ReturnType<typeof setTimeout> | undefined;
     const outDec = new StringDecoder("utf-8");
     const errDec = new StringDecoder("utf-8");
     let liveTimer: ReturnType<typeof setTimeout> | undefined;
@@ -217,6 +218,7 @@ export function runProcess(executable: string, args: string[], opts: ProcessOpti
       if (settled) return;
       settled = true;
       if (timer) clearTimeout(timer);
+      if (closeGraceTimer) clearTimeout(closeGraceTimer);
       flushLive();
       stdout += outDec.end();
       stderr += errDec.end();
@@ -225,15 +227,18 @@ export function runProcess(executable: string, args: string[], opts: ProcessOpti
     const append = (stream: "stdout" | "stderr", chunk: Buffer) => {
       if (truncated) return;
       const remaining = Math.max(0, max - bytes);
-      const accepted = remaining > 0 ? chunk.subarray(0, remaining) : Buffer.alloc(0);
+      if (remaining === 0) {
+        truncated = true;
+        return;
+      }
+      const accepted = chunk.subarray(0, remaining);
       bytes += accepted.length;
       const text = (stream === "stdout" ? outDec : errDec).write(accepted);
       if (stream === "stdout") stdout += text;
       else stderr += text;
       if (text) emitLive(stream, text);
-      if (accepted.length < chunk.length || bytes >= max) {
+      if (accepted.length < chunk.length) {
         truncated = true;
-        terminateProcessTree(proc);
       }
     };
     proc.stdout?.on("data", (d: Buffer) => append("stdout", d));
@@ -242,7 +247,15 @@ export function runProcess(executable: string, args: string[], opts: ProcessOpti
       stderr += `${stderr ? "\n" : ""}${error.message}`;
       finish(false);
     });
-    proc.on("exit", (code) => finish(code === 0 && !truncated, code ?? undefined));
+    proc.on("close", (code) => finish(code === 0, code ?? undefined));
+    proc.on("exit", (code) => {
+      if (settled) return;
+      closeGraceTimer = setTimeout(() => finish(code === 0, code ?? undefined), 1000);
+      try {
+        closeGraceTimer.unref?.();
+      } catch { }
+    });
+    proc.stdin?.on("error", () => { });
     proc.stdin?.end(opts.input);
     if (opts.timeoutMs && opts.timeoutMs > 0) {
       timer = setTimeout(() => {

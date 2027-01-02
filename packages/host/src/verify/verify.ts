@@ -4,8 +4,7 @@ import { getWorkspaceArcDir } from "../arc-dir.js";
 import { PROCESS_OUTPUT_LIMIT, runShellCommand } from "../util/process.js";
 import { globToRegExp } from "../util/glob.js";
 import type { SandboxProfile } from "../sandbox/sandbox.js";
-const ANSI_RE = /[\u001b\u009b][[()#;?]*(?:[0-9]{1,4}(?:;[0-9]{0,4})*)?[0-9A-ORZcf-nqry=><]/g;
-function stripAnsi(s: string): string { return s.replace(ANSI_RE, ""); }
+import { clipHeadTail, normalizeTerminalOutput } from "../util/terminal-text.js";
 export interface VerifyCommand { name: string; command: string; glob?: string }
 export interface VerifyConfig { commands: VerifyCommand[]; maxRetries: number }
 export interface VerifyCommandResult { name: string; ok: boolean; output: string }
@@ -84,12 +83,12 @@ export async function runVerification(workspaceRoot: string, config: VerifyConfi
     if (cmd.glob && rels.length && !rels.some((f) => matchesVerifyGlob(f, cmd.glob!))) continue;
     try {
       const result = await runShellCommand(cmd.command, { cwd: workspaceRoot, timeoutMs: 120_000, maxOutputBytes: PROCESS_OUTPUT_LIMIT, sandboxProfile, workspaceRoot });
-      const output = (stripAnsi(result.stdout) + (result.stderr ? `\n${stripAnsi(result.stderr)}` : "")).trim();
-      results.push({ name: cmd.name, ok: result.ok, output: output.slice(0, 2000) });
+      const output = normalizeTerminalOutput(result.stdout + (result.stderr ? `\n${result.stderr}` : "")).trim();
+      results.push({ name: cmd.name, ok: result.ok, output: clipHeadTail(output, 2000) });
     } catch (e: unknown) {
       const err = e as { stdout?: string; stderr?: string; message?: string };
-      const output = (stripAnsi(err.stdout ?? "") + (err.stderr ? `\n${stripAnsi(err.stderr)}` : "") || err.message || "verification failed").toString();
-      results.push({ name: cmd.name, ok: false, output: output.slice(0, 2000) });
+      const output = (normalizeTerminalOutput((err.stdout ?? "") + (err.stderr ? `\n${err.stderr}` : "")) || err.message || "verification failed").toString();
+      results.push({ name: cmd.name, ok: false, output: clipHeadTail(output, 2000) });
     }
   }
   return { ok: results.every((r) => r.ok), results };

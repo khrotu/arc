@@ -1,0 +1,85 @@
+Auto Insurance Standard Invoice 
+(OCF-21) 
+Use this form for accidents that occur on or after November 1, 1996. 
+** Claim Number: 
+** Policy Number: 
+Date of Accident: 
+(YYYYMMDD) 
+To be used for medical and rehabilitation goods and services that are payable 
+by an automobile insurer. The User Manual for completion of the form and its 
+versions may be found at www.hcaiinfo.ca. 
+Confidentiality: Collection, use and disclosure of this information are subject to 
+all applicable privacy legislation. 
+As indicated on the form, all attachments are sent directly to the insurer. 
+All fields must be completed subject to the following exceptions: 
+*required if known ** at least one field in this section *** optional 
+Attach Version C - pages 2 and 3 for Minor Injury Guideline for accidents that occurred on 
+or after September 1, 2010. 
+Attach Version A - page 2 where there is a previously approved treatment or assessment 
+plan. 
+Version B - pages 2 and 3 must be used for all other goods and services and may be used 
+for previously approved treatment plans and assessments, at the discretion of the 
+provider. 
+Part 1 
+Applicant 
+Information 
+Date Of Birth (YYYYMMDD) 
+Last Name 
+Gender 
+*Telephone Number 
+Extension 
+First Name 
+*** Middle 
+Name 
+Address 
+City 
+Province 
+Postal Code 
+Part 2 
+Insurance 
+Company 
+Information 
+Company Name 
+*Adjuster Last Name 
+*Adjuster Telephone 
+Extension 
+City or Town of Branch Office (if applicable) 
+*Adjuster First Name 
+*Adjuster Fax 
+** Name of Policy Holder same as: 
+Applicant OR 
+** Policy Holder Last Name 
+*Policy Holder First Name 
+Part 3 
+Invoice 
+Information 
+Invoice Number 
+First Invoice 
+Yes 
+No 
+For previously approved goods and services, please complete the following: 
+*Type of Plan or Minor Injury Guideline 
+*Plan Date 
+(YYYYMMDD) 
+Plan Number 
+Treatment and Assessment Plan (OCF-18) 
+Last Invoice 
+Yes 
+No 
+*Approved Amount 
+*Previously Billed 
+Minor Injury 
+Guideline 
+Type: 
+Attach Version 
+A 
+or B 
+Attach Version C 
+For all other Invoices, attach Version B 
+PRINT 
+RESET 
+SAVE 
+AF-134E (2026) 
+King's Printer for Ontario 
+OCF-21 
+Page 1 of 7

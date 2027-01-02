@@ -65,11 +65,14 @@ async function streamOllamaWithBase(req: StreamRequest, baseOverride: string): P
     }));
   }
   if (req.maxTokens) body.options = { num_predict: req.maxTokens };
+  const fetchAbort = new AbortController();
+  const timeoutSignal = AbortSignal.timeout(300_000);
+  const fetchSignal = req.signal ? AbortSignal.any([req.signal, timeoutSignal, fetchAbort.signal]) : AbortSignal.any([timeoutSignal, fetchAbort.signal]);
   const res = await fetch(`${base}/api/chat`, {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify(body),
-    signal: req.signal ? AbortSignal.any([req.signal, AbortSignal.timeout(300_000)]) : AbortSignal.timeout(300_000),
+    signal: fetchSignal,
     ...(req.proxyUrl ? { dispatcher: makeProxyDispatcher(req.proxyUrl) } : {}),
   });
   if (!res.ok || !res.body) {
@@ -123,7 +126,7 @@ async function streamOllamaWithBase(req: StreamRequest, baseOverride: string): P
     try {
       for await (const chunk of readableToAsyncIterable(res.body as ReadableStream<Uint8Array>)) {
         if (aborted) break;
-        buffer += typeof chunk === "string" ? chunk : new TextDecoder().decode(chunk);
+        buffer += chunk;
         if (buffer.length > 1024 * 1024) throw new Error("Provider stream event exceeded 1 MiB");
         let idx: number;
         while ((idx = buffer.indexOf("\n")) >= 0) {
@@ -141,6 +144,6 @@ async function streamOllamaWithBase(req: StreamRequest, baseOverride: string): P
   })();
   return {
     events: q,
-    abort: () => { aborted = true; q.close(); },
+    abort: () => { aborted = true; fetchAbort.abort(); q.close(); },
   };
 }

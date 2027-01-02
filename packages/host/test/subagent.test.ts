@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { baseCommand, commandChain } from "../src/agent/subagent";
+import { baseCommand, commandChain, commandSegments } from "../src/agent/subagent";
 describe("baseCommand", () => {
   it("extracts the executable name", () => {
     expect(baseCommand("git status")).toBe("git");
@@ -27,5 +27,9 @@ describe("baseCommand", () => {
     expect(commandChain("env FOO=1 timeout 10 sh -c 'rm x'")).toEqual(["env", "timeout", "sh", "rm"]);
     expect(commandChain("git status")).toEqual(["git"]);
     expect(commandChain("npx -y evil-pkg")).toEqual(["npx", "evil-pkg"]);
+  });
+  it("splits background and control operators into segments", () => {
+    expect(commandSegments("echo hi & rm -rf /")).toEqual(["echo hi", "rm -rf /"]);
+    expect(commandSegments("echo $(touch x); echo `id`")).toEqual(["echo $(touch x)", "echo `id`", "touch x", "id"]);
   });
 });

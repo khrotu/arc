@@ -1,0 +1,184 @@
+diff --git a/tests/test_basic.py b/tests/test_basic.py
+index d68b962..b84ae73 100644
+--- a/tests/test_basic.py
++++ b/tests/test_basic.py
+@@ -1,3 +1,6 @@
++from __future__ import annotations
++
++import enum
+ import os
+ from itertools import chain
+ 
+@@ -403,6 +406,82 @@ def test_choice_argument(runner):
+     assert "{foo|bar|baz}" in result.output
+ 
+ 
++def test_choice_argument_enum(runner):
++    class MyEnum(str, enum.Enum):
++        FOO = "foo-value"
++        BAR = "bar-value"
++        BAZ = "baz-value"
++
++    @click.command()
++    @click.argument("method", type=click.Choice(MyEnum, case_sensitive=False))
++    def cli(method: MyEnum):
++        assert isinstance(method, MyEnum)
++        click.echo(method)
++
++    result = runner.invoke(cli, ["foo"])
++    assert result.output == "foo-value\n"
++    assert not result.exception
++
++    result = runner.invoke(cli, ["meh"])
++    assert result.exit_code == 2
++    assert (
++        "Invalid value for '{foo|bar|baz}': 'meh' is not one of 'foo',"
++        " 'bar', 'baz'." in result.output
++    )
++
++    result = runner.invoke(cli, ["--help"])
++    assert "{foo|bar|baz}" in result.output
++
++
++def test_choice_argument_custom_type(runner):
++    class MyClass:
++        def __init__(self, value: str) -> None:
++            self.value = value
++
++        def __str__(self) -> str:
++            return self.value
++
++    @click.command()
++    @click.argument(
++        "method", type=click.Choice([MyClass("foo"), MyClass("bar"), MyClass("baz")])
++    )
++    def cli(method: MyClass):
++        assert isinstance(method, MyClass)
++        click.echo(method)
++
++    result = runner.invoke(cli, ["foo"])
++    assert not result.exception
++    assert result.output == "foo\n"
++
++    result = runner.invoke(cli, ["meh"])
++    assert result.exit_code == 2
++    assert (
++        "Invalid value for '{foo|bar|baz}': 'meh' is not one of 'foo',"
++        " 'bar', 'baz'." in result.output
++    )
++
++    result = runner.invoke(cli, ["--help"])
++    assert "{foo|bar|baz}" in result.output
++
++
++def test_choice_argument_none(runner):
++    @click.command()
++    @click.argument(
++        "method", type=click.Choice(["not-none", None], case_sensitive=False)
++    )
++    def cli(method: str | None):
++        assert isinstance(method, str) or method is None
++        click.echo(method)
++
++    result = runner.invoke(cli, ["not-none"])
++    assert not result.exception
++    assert result.output == "not-none\n"
++
++    # None is not yet supported.
++    result = runner.invoke(cli, ["none"])
++    assert result.exception
++
++
+ def test_datetime_option_default(runner):
+     @click.command()
+     @click.option("--start_date", type=click.DateTime())
+diff --git a/tests/test_formatting.py b/tests/test_formatting.py
+index fe7e7ba..c79f657 100644
+--- a/tests/test_formatting.py
++++ b/tests/test_formatting.py
+@@ -248,7 +248,7 @@ def test_formatting_usage_custom_help(runner):
+ 
+ def test_formatting_custom_type_metavar(runner):
+     class MyType(click.ParamType):
+-        def get_metavar(self, param):
++        def get_metavar(self, param: click.Parameter, ctx: click.Context):
+             return "MY_TYPE"
+ 
+     @click.command("foo")
+diff --git a/tests/test_info_dict.py b/tests/test_info_dict.py
+index 11b6703..20fe68c 100644
+--- a/tests/test_info_dict.py
++++ b/tests/test_info_dict.py
+@@ -106,11 +106,11 @@ HELLO_GROUP = (
+         ),
+         pytest.param(*STRING_PARAM_TYPE, id="STRING ParamType"),
+         pytest.param(
+-            click.Choice(["a", "b"]),
++            click.Choice(("a", "b")),
+             {
+                 "param_type": "Choice",
+                 "name": "choice",
+-                "choices": ["a", "b"],
++                "choices": ("a", "b"),
+                 "case_sensitive": True,
+             },
+             id="Choice ParamType",
+diff --git a/tests/test_normalization.py b/tests/test_normalization.py
+index 502e654..442b638 100644
+--- a/tests/test_normalization.py
++++ b/tests/test_normalization.py
+@@ -17,12 +17,37 @@ def test_option_normalization(runner):
+ 
+ def test_choice_normalization(runner):
+     @click.command(context_settings=CONTEXT_SETTINGS)
+-    @click.option("--choice", type=click.Choice(["Foo", "Bar"]))
+-    def cli(choice):
+-        click.echo(choice)
+-
+-    result = runner.invoke(cli, ["--CHOICE", "FOO"])
+-    assert result.output == "Foo\n"
++    @click.option(
++        "--method",
++        type=click.Choice(
++            ["SCREAMING_SNAKE_CASE", "snake_case", "PascalCase", "kebab-case"],
++            case_sensitive=False,
++        ),
++    )
++    def cli(method):
++        click.echo(method)
++
++    result = runner.invoke(cli, ["--METHOD=snake_case"])
++    assert not result.exception, result.output
++    assert result.output == "snake_case\n"
++
++    # Even though it's case sensitive, the choice's original value is preserved
++    result = runner.invoke(cli, ["--method=pascalcase"])
++    assert not result.exception, result.output
++    assert result.output == "PascalCase\n"
++
++    result = runner.invoke(cli, ["--method=meh"])
++    assert result.exit_code == 2
++    assert (
++        "Invalid value for '--method': 'meh' is not one of "
++        "'screaming_snake_case', 'snake_case', 'pascalcase', 'kebab-case'."
++    ) in result.output
++
++    result = runner.invoke(cli, ["--help"])
++    assert (
++        "--method [screaming_snake_case|snake_case|pascalcase|kebab-case]"
++        in result.output
++    )
+ 
+ 
+ def test_command_normalization(runner):
+diff --git a/tests/test_types.py b/tests/test_types.py
+index 667953a..c287e37 100644
+--- a/tests/test_types.py
++++ b/tests/test_types.py
+@@ -248,5 +248,5 @@ def test_invalid_path_with_esc_sequence():
+ 
+ def test_choice_get_invalid_choice_message():
+     choice = click.Choice(["a", "b", "c"])
+-    message = choice.get_invalid_choice_message("d")
++    message = choice.get_invalid_choice_message("d", ctx=None)
+     assert message == "'d' is not one of 'a', 'b', 'c'."

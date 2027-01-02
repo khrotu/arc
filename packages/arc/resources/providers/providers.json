@@ -1934,13 +1934,13 @@
     {
       "kind": "opencode",
       "label": "OpenCode Zen",
-      "defaultBaseUrl": "https://opencode.ai/zen/v1",
+      "defaultBaseUrl": "https://opencode.ai/inference/openai/v1",
       "tags": []
     },
     {
       "kind": "opencode-go",
       "label": "OpenCode Go",
-      "defaultBaseUrl": "https://opencode.ai/zen/go/v1",
+      "defaultBaseUrl": "https://opencode.ai/inference/go/openai/v1",
       "tags": []
     },
     {

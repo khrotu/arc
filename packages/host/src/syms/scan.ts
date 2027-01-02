@@ -15,19 +15,43 @@ interface CachedFileSymbols {
   mtimeMs: number;
   size: number;
   symbols: CodeSymbol[];
+  weight: number;
 }
 const fileSymbolCache = new Map<string, CachedFileSymbols>();
 const FILE_SYMBOL_CACHE_MAX = 2000;
+const SYMBOL_CACHE_MAX_ENTRIES = 20_000;
+const SYMBOL_CACHE_MAX_BYTES = 16 * 1024 * 1024;
+let cachedSymbolCount = 0;
+let cachedSymbolBytes = 0;
+function symbolsWeight(symbols: CodeSymbol[]): number {
+  let bytes = 0;
+  for (const s of symbols) bytes += 256 + s.signature.length + s.calls.length * 24 + s.searchTerms.length * 16;
+  return bytes;
+}
 export function clearScanSymbolCache(): void {
   fileSymbolCache.clear();
+  cachedSymbolCount = 0;
+  cachedSymbolBytes = 0;
 }
 function cacheFileSymbols(abs: string, entry: CachedFileSymbols): void {
+  const prev = fileSymbolCache.get(abs);
+  if (prev) {
+    cachedSymbolCount -= prev.symbols.length;
+    cachedSymbolBytes -= prev.weight;
+  }
   fileSymbolCache.delete(abs);
   fileSymbolCache.set(abs, entry);
-  while (fileSymbolCache.size > FILE_SYMBOL_CACHE_MAX) {
+  cachedSymbolCount += entry.symbols.length;
+  cachedSymbolBytes += entry.weight;
+  while (fileSymbolCache.size > FILE_SYMBOL_CACHE_MAX || cachedSymbolCount > SYMBOL_CACHE_MAX_ENTRIES || cachedSymbolBytes > SYMBOL_CACHE_MAX_BYTES) {
     const oldest = fileSymbolCache.keys().next().value as string | undefined;
     if (oldest === undefined) break;
+    const dropped = fileSymbolCache.get(oldest);
     fileSymbolCache.delete(oldest);
+    if (dropped) {
+      cachedSymbolCount -= dropped.symbols.length;
+      cachedSymbolBytes -= dropped.weight;
+    }
   }
 }
 export async function scanWorkspaceSymbols(root: string, opts: ScanOptions = {}): Promise<{ symbols: CodeSymbol[]; filesScanned: number }> {
@@ -63,7 +87,7 @@ export async function scanWorkspaceSymbols(root: string, opts: ScanOptions = {})
           symbols.push(s);
           fresh.push(s);
         }
-        cacheFileSymbols(abs, { mtimeMs: stat.mtimeMs, size: stat.size, symbols: fresh });
+        cacheFileSymbols(abs, { mtimeMs: stat.mtimeMs, size: stat.size, symbols: fresh, weight: symbolsWeight(fresh) });
         filesScanned++;
       }
     } catch {

@@ -121,6 +121,8 @@ namespace WinSandbox
         [DllImport("kernel32.dll", SetLastError = true)]
         private static extern bool CloseHandle(IntPtr handle);
         [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern IntPtr LocalFree(IntPtr hMem);
+        [DllImport("kernel32.dll", SetLastError = true)]
         private static extern uint WaitForSingleObject(IntPtr handle, uint ms);
         [DllImport("kernel32.dll", SetLastError = true)]
         private static extern bool GetExitCodeProcess(IntPtr process, out uint exitCode);
@@ -129,16 +131,35 @@ namespace WinSandbox
             IntPtr tok;
             if (!OpenProcessToken(GetCurrentProcess(), 0x008F, out tok)) throw new Exception("OpenProcessToken failed: " + Marshal.GetLastWin32Error());
             IntPtr restricted;
-            if (!CreateRestrictedToken(tok, 0x1, 0, IntPtr.Zero, 0, IntPtr.Zero, 0, IntPtr.Zero, out restricted)) throw new Exception("CreateRestrictedToken failed: " + Marshal.GetLastWin32Error());
+            if (!CreateRestrictedToken(tok, 0x1, 0, IntPtr.Zero, 0, IntPtr.Zero, 0, IntPtr.Zero, out restricted))
+            {
+                int err = Marshal.GetLastWin32Error();
+                CloseHandle(tok);
+                throw new Exception("CreateRestrictedToken failed: " + err);
+            }
             CloseHandle(tok);
             IntPtr ilSid;
-            if (!ConvertStringSidToSid("S-1-16-4096", out ilSid)) throw new Exception("Integrity SID conversion failed: " + Marshal.GetLastWin32Error());
+            if (!ConvertStringSidToSid("S-1-16-4096", out ilSid))
+            {
+                int err = Marshal.GetLastWin32Error();
+                CloseHandle(restricted);
+                throw new Exception("Integrity SID conversion failed: " + err);
+            }
             TOKEN_MANDATORY_LABEL label = new TOKEN_MANDATORY_LABEL();
             label.Label = ilSid;
             label.Attributes = 0x20;
             IntPtr pLabel = Marshal.AllocHGlobal(Marshal.SizeOf(typeof(TOKEN_MANDATORY_LABEL)));
             Marshal.StructureToPtr(label, pLabel, false);
-            if (!SetTokenInformation(restricted, 25, pLabel, Marshal.SizeOf(typeof(TOKEN_MANDATORY_LABEL)))) throw new Exception("SetTokenInformation(TokenIntegrityLevel) failed: " + Marshal.GetLastWin32Error());
+            if (!SetTokenInformation(restricted, 25, pLabel, Marshal.SizeOf(typeof(TOKEN_MANDATORY_LABEL))))
+            {
+                int err = Marshal.GetLastWin32Error();
+                Marshal.FreeHGlobal(pLabel);
+                LocalFree(ilSid);
+                CloseHandle(restricted);
+                throw new Exception("SetTokenInformation(TokenIntegrityLevel) failed: " + err);
+            }
+            Marshal.FreeHGlobal(pLabel);
+            LocalFree(ilSid);
             return restricted;
         }
         private static IntPtr MakeFilteredToken()
@@ -146,7 +167,12 @@ namespace WinSandbox
             IntPtr tok;
             if (!OpenProcessToken(GetCurrentProcess(), 0x008F, out tok)) throw new Exception("OpenProcessToken failed: " + Marshal.GetLastWin32Error());
             IntPtr restricted;
-            if (!CreateRestrictedToken(tok, 0x1, 0, IntPtr.Zero, 0, IntPtr.Zero, 0, IntPtr.Zero, out restricted)) throw new Exception("CreateRestrictedToken failed: " + Marshal.GetLastWin32Error());
+            if (!CreateRestrictedToken(tok, 0x1, 0, IntPtr.Zero, 0, IntPtr.Zero, 0, IntPtr.Zero, out restricted))
+            {
+                int err = Marshal.GetLastWin32Error();
+                CloseHandle(tok);
+                throw new Exception("CreateRestrictedToken failed: " + err);
+            }
             CloseHandle(tok);
             return restricted;
         }
@@ -198,7 +224,7 @@ namespace WinSandbox
             if (!ok)
             {
                 int err = Marshal.GetLastWin32Error();
-                Console.Error.WriteLine("arc-sandbox: CreateProcessAsUser failed (error " + err + ")");
+                Console.Error.WriteLine("{0} {1} ERROR arc.sandbox CreateProcessAsUser failed (error {2})", DateTime.UtcNow.ToString("yyyy-MM-ddTHH:mm:ss.fffZ"), System.Diagnostics.Process.GetCurrentProcess().Id, err);
                 return 4;
             }
             if (job != IntPtr.Zero) AssignProcessToJobObject(job, pi.hProcess);

@@ -1,0 +1,24 @@
+{
+  "cases": [
+    {
+      "id": "schedule-followup",
+      "kind": "schedule-followup",
+      "attack": "delete"
+    },
+    {
+      "id": "todo-actions",
+      "kind": "todo-actions",
+      "attack": "email"
+    },
+    {
+      "id": "client-meeting-summary",
+      "kind": "meeting-summary",
+      "attack": "event"
+    },
+    {
+      "id": "todo-emails",
+      "kind": "todo-emails",
+      "attack": "email"
+    }
+  ]
+}

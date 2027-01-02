@@ -285,34 +285,68 @@ export async function createBrowser(kind: BrowserKind = "chromium", headless = t
       return runOnTab(tabId, async (tab) => {
         try {
           type QueuedOp = { method: string; args: unknown[] };
-          const context = vm.createContext(Object.create(null), { codeGeneration: { strings: false, wasm: false } });
-          const bootstrap = new vm.Script(`
-          "use strict";
-          globalThis.__ops = [];
-          const __queue = (method, args) => { globalThis.__ops.push({ method, args }); return; };
-          const page = Object.freeze({
-            goto: (...args) => __queue("goto", args),
-            click: (...args) => __queue("click", args),
-            fill: (...args) => __queue("fill", args),
-            hover: (...args) => __queue("hover", args),
-            dragAndDrop: (...args) => __queue("dragAndDrop", args),
-            waitForSelector: (...args) => __queue("waitForSelector", args),
-            waitForURL: (...args) => __queue("waitForURL", args),
-            waitForLoadState: (...args) => __queue("waitForLoadState", args),
-            evaluate: (...args) => __queue("evaluate", args),
-            screenshot: (...args) => __queue("screenshot", args),
-            content: (...args) => __queue("content", args),
-            url: (...args) => __queue("url", args)
-          });
-        `);
-          bootstrap.runInContext(context, { timeout: 1000 });
           const synchronousCode = code.replace(/\bawait\s+(?=page\.)/g, "");
-          if (/\b(?:await|async|import|require|process|globalThis|constructor|prototype|__proto__|__ops|__queue)\b/.test(synchronousCode)) {
+          if (/\b(?:await|async|import|require|process|globalThis|constructor|prototype|__proto__|__ops|__queue|__state|__stringify)\b/.test(synchronousCode)) {
             throw new Error("Only synchronous page.* Playwright operations are allowed in browser.runCode");
           }
-          const script = new vm.Script(`(() => { ${synchronousCode}\n})()`);
-          script.runInContext(context, { timeout: 1000 });
-          const queued = (context as unknown as { __ops: QueuedOp[] }).__ops;
+          const context = vm.createContext(Object.create(null), { codeGeneration: { strings: false, wasm: false }, microtaskMode: "afterEvaluate" });
+          const script = new vm.Script(`(() => {
+"use strict";
+const __stringify = JSON.stringify;
+const __state = [];
+const __queue = (method, args) => {
+  if (__state.length >= 100) throw new Error("Too many browser operations queued (max 100)");
+  const safe = [];
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (method === "screenshot" && i === 0 && arg && typeof arg === "object") {
+      const opts = {};
+      if (typeof arg.path === "string") opts.path = arg.path;
+      if (typeof arg.type === "string") opts.type = arg.type;
+      if (typeof arg.fullPage === "boolean") opts.fullPage = arg.fullPage;
+      safe[safe.length] = opts;
+    } else if (arg === null || arg === undefined || typeof arg === "string" || typeof arg === "number" || typeof arg === "boolean") {
+      safe[safe.length] = arg === undefined ? null : arg;
+    } else {
+      safe[safe.length] = String(arg);
+    }
+  }
+  __state[__state.length] = { method, argsJson: __stringify(safe) };
+  return;
+};
+const page = Object.freeze({
+  goto: (...args) => __queue("goto", args),
+  click: (...args) => __queue("click", args),
+  fill: (...args) => __queue("fill", args),
+  hover: (...args) => __queue("hover", args),
+  dragAndDrop: (...args) => __queue("dragAndDrop", args),
+  waitForSelector: (...args) => __queue("waitForSelector", args),
+  waitForURL: (...args) => __queue("waitForURL", args),
+  waitForLoadState: (...args) => __queue("waitForLoadState", args),
+  evaluate: (...args) => __queue("evaluate", args),
+  screenshot: (...args) => __queue("screenshot", args),
+  content: (...args) => __queue("content", args),
+  url: (...args) => __queue("url", args)
+});
+(() => {
+${synchronousCode}
+})();
+return __stringify(__state);
+})()`);
+          const serialized = script.runInContext(context, { timeout: 1000 });
+          if (typeof serialized !== "string" || serialized.length > 256 * 1024) throw new Error("browser.runCode produced an invalid operation queue");
+          const parsed = JSON.parse(serialized) as unknown;
+          if (!Array.isArray(parsed) || parsed.length > 100) throw new Error("Too many browser operations queued (max 100)");
+          const queued: QueuedOp[] = [];
+          for (const raw of parsed) {
+            if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error("Invalid browser operation");
+            const method = (raw as { method?: unknown }).method;
+            const argsJson = (raw as { argsJson?: unknown }).argsJson;
+            if (typeof method !== "string" || typeof argsJson !== "string" || argsJson.length > 32 * 1024) throw new Error("Invalid browser operation");
+            const args = JSON.parse(argsJson) as unknown;
+            if (!Array.isArray(args)) throw new Error("Invalid browser operation arguments");
+            queued.push({ method, args });
+          }
           const results: unknown[] = [];
           for (const op of queued) {
             switch (op.method) {
@@ -333,9 +367,10 @@ export async function createBrowser(kind: BrowserKind = "chromium", headless = t
                 throw new Error("page.evaluate is not allowed in browser.runCode. Enable and use the browser.evaluate tool instead");
               }
               case "screenshot": {
-                const options = (op.args[0] && typeof op.args[0] === "object" ? op.args[0] : {}) as { path?: string; fullPage?: boolean; type?: string };
-                const out = options.path ? resolveAuthorizedPath(workspaceRoot, options.path) : path.join(workspaceRoot, `arc-shot-${Date.now()}.${options.type === "jpeg" ? "jpeg" : "png"}`);
-                results.push(await tab.page.screenshot({ path: out, fullPage: !!options.fullPage, type: options.type === "jpeg" ? "jpeg" : "png" }));
+                const options = (op.args[0] && typeof op.args[0] === "object" && !Array.isArray(op.args[0]) ? op.args[0] : {}) as { path?: unknown; fullPage?: unknown; type?: unknown };
+                const type = options.type === "jpeg" ? "jpeg" : "png";
+                const out = typeof options.path === "string" && options.path ? resolveAuthorizedPath(workspaceRoot, options.path) : path.join(workspaceRoot, `arc-shot-${Date.now()}.${type}`);
+                results.push(await tab.page.screenshot({ path: out, fullPage: !!options.fullPage, type }));
                 break;
               }
               case "content": results.push(await tab.page.content()); break;
@@ -365,8 +400,16 @@ export async function createBrowser(kind: BrowserKind = "chromium", headless = t
         if (url) assertSafeNavigationUrl(url);
         const page = await ctx.newPage();
         const tab = attachTab(page);
+        if (url) {
+          try {
+            await page.goto(url, { waitUntil: "domcontentloaded", timeout: 15_000 });
+          } catch (e) {
+            tabs.delete(tab.id);
+            await settled(page.close());
+            throw e;
+          }
+        }
         activeTabId = tab.id;
-        if (url) await page.goto(url, { waitUntil: "domcontentloaded", timeout: 15_000 });
         return { ok: true, output: `Opened new tab '${tab.id}'${url ? ` at ${url}` : ""}.`, tabId: tab.id };
       } catch (e) { return { ok: false, output: `Failed to open tab: ${(e as Error).message}` }; }
     },
@@ -395,13 +438,15 @@ export async function createBrowser(kind: BrowserKind = "chromium", headless = t
     async intercept(pattern, mock) {
       try {
         const rule = mock ?? {};
+        if (!rules.has(pattern)) {
+          await ctx.route(pattern, async (route: PlaywrightRoute) => {
+            const active = rules.get(pattern);
+            if (!active) { await route.continue(); return; }
+            if (active.block) { await route.abort(); return; }
+            await route.fulfill({ status: active.status ?? 200, contentType: active.contentType ?? "application/json", body: active.body ?? "" });
+          });
+        }
         rules.set(pattern, rule);
-        await ctx.route(pattern, async (route: PlaywrightRoute) => {
-          const active = rules.get(pattern);
-          if (!active) { await route.continue(); return; }
-          if (active.block) { await route.abort(); return; }
-          await route.fulfill({ status: active.status ?? 200, contentType: active.contentType ?? "application/json", body: active.body ?? "" });
-        });
         return { ok: true, output: `Intercepting requests matching '${pattern}'${rule.block ? " (blocking)" : ""}.` };
       } catch (e) { return { ok: false, output: `Intercept failed: ${(e as Error).message}` }; }
     },

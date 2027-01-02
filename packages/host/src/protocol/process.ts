@@ -50,4 +50,5 @@ export interface ProcessStep {
   interrupted?: boolean;
   groupTitle?: string;
   groupTitleMode?: string;
+  review?: "accepted" | "rejected";
 }

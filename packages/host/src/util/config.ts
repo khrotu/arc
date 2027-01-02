@@ -6,6 +6,7 @@ export interface TomlSubsetOptions {
   strings?: "raw" | "unescape";
 }
 const UNESCAPES: Record<string, string> = {
+  "\\": "\\",
   '"': '"',
   n: "\n",
   t: "\t",
@@ -81,7 +82,7 @@ function stripInlineComment(raw: string): string {
   for (let i = 0; i < raw.length; i++) {
     const c = raw[i];
     if (inStr) {
-      if (c === "\\") {
+      if (c === "\\" && inStr === '"') {
         i++;
         continue;
       }
@@ -96,6 +97,12 @@ function stripInlineComment(raw: string): string {
   }
   return raw;
 }
+function setOwnValue(obj: Record<string, unknown>, key: string, value: unknown): void {
+  Object.defineProperty(obj, key, { value, enumerable: true, writable: true, configurable: true });
+}
+function ownValue(obj: Record<string, unknown>, key: string): unknown {
+  return Object.prototype.hasOwnProperty.call(obj, key) ? obj[key] : undefined;
+}
 export function parseTomlSubset(raw: string, opts: TomlSubsetOptions = {}): Record<string, unknown> {
   const root: Record<string, unknown> = {};
   let current: Record<string, unknown> = root;
@@ -103,9 +110,9 @@ export function parseTomlSubset(raw: string, opts: TomlSubsetOptions = {}): Reco
     const arrayMatch = /^\[\[([^\]]+)\]\]$/.exec(header);
     if (arrayMatch) {
       const key = arrayMatch[1].trim();
-      const arr = root[key];
+      const arr = ownValue(root, key);
       const list = Array.isArray(arr) ? (arr as Record<string, unknown>[]) : [];
-      if (!Array.isArray(arr)) root[key] = list;
+      if (!Array.isArray(arr)) setOwnValue(root, key, list);
       const entry: Record<string, unknown> = {};
       list.push(entry);
       current = entry;
@@ -115,11 +122,11 @@ export function parseTomlSubset(raw: string, opts: TomlSubsetOptions = {}): Reco
     if (tableMatch) {
       const key = tableMatch[1].trim();
       if (!key) return;
-      const existing = root[key];
+      const existing = ownValue(root, key);
       const table = existing && typeof existing === "object" && !Array.isArray(existing)
         ? (existing as Record<string, unknown>)
         : {};
-      root[key] = table;
+      setOwnValue(root, key, table);
       current = table;
       return;
     }
@@ -135,7 +142,7 @@ export function parseTomlSubset(raw: string, opts: TomlSubsetOptions = {}): Reco
     if (eq === -1) continue;
     const key = line.slice(0, eq).trim();
     if (!key) continue;
-    current[key] = parseTomlScalar(line.slice(eq + 1).trim(), opts);
+    setOwnValue(current, key, parseTomlScalar(line.slice(eq + 1).trim(), opts));
   }
   return root;
 }
@@ -152,7 +159,7 @@ export function parseFrontmatterData(raw: string): { data: Record<string, string
     if (value.length >= 2 && ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'")))) {
       value = value.slice(1, -1).trim();
     }
-    data[key] = value;
+    setOwnValue(data, key, value);
   }
   return { data, body: block.body, found: true };
 }
@@ -168,7 +175,7 @@ export function assertShape(value: unknown, spec: Record<string, ShapeField>, op
   }
   const obj = value as Record<string, unknown>;
   for (const [key, field] of Object.entries(spec)) {
-    const v = obj[key];
+    const v = Object.prototype.hasOwnProperty.call(obj, key) ? obj[key] : undefined;
     if (typeof field === "function") {
       if (!field(v)) errors.push(`invalid '${key}'`);
       continue;
@@ -192,7 +199,7 @@ export function assertShape(value: unknown, spec: Record<string, ShapeField>, op
   }
   if (!opts.allowExtra) {
     for (const key of Object.keys(obj)) {
-      if (!(key in spec)) errors.push(`unexpected key '${key}'`);
+      if (!Object.prototype.hasOwnProperty.call(spec, key)) errors.push(`unexpected key '${key}'`);
     }
   }
   return { ok: errors.length === 0, errors };
@@ -209,7 +216,8 @@ export async function getConfig(scope: ConfigScope, opts: { workspaceRoot?: stri
     const p = path.join(dir, fileName);
     try {
       const raw = await fs.readFile(p, "utf-8");
-      Object.assign(merged, parseTomlSubset(raw, { strings: "unescape" }));
+      const parsed = parseTomlSubset(raw, { strings: "unescape" });
+      for (const key of Object.keys(parsed)) setOwnValue(merged, key, parsed[key]);
       files.push(p);
     } catch { }
   };

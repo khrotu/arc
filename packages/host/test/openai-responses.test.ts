@@ -232,8 +232,8 @@ describe("responses streaming", () => {
   });
 });
 describe("x-opencode-session header", () => {
-  function reqWith(providerId: string, kind: string, baseUrl: string | undefined, conversationId: string | undefined): StreamRequest {
-    const model: ModelDescriptor = { id: "test-model", label: "T", tier: "high", contextWindow: 1000, costPer1mIn: 0, costPer1mOut: 0, providers: [{ id: providerId, kind: kind as ModelDescriptor["providers"][number]["kind"], priority: 0 }] };
+  function reqWith(providerId: string, kind: string, baseUrl: string | undefined, conversationId: string | undefined, modelId = "test-model"): StreamRequest {
+    const model: ModelDescriptor = { id: modelId, label: "T", tier: "high", contextWindow: 1000, costPer1mIn: 0, costPer1mOut: 0, providers: [{ id: providerId, kind: kind as ModelDescriptor["providers"][number]["kind"], remoteModel: modelId, priority: 0 }] };
     const provider: ProviderConfig = { id: providerId, kind: kind as ProviderConfig["kind"], label: "P", enabled: true, ...(baseUrl ? { baseUrl } : {}) };
     return { model, provider, messages: [msg("1", "user", "hi")], ...(conversationId ? { conversationId } : {}) };
   }
@@ -243,21 +243,44 @@ describe("x-opencode-session header", () => {
     for (const [k, v] of Object.entries(init.headers)) out[k.toLowerCase()] = v;
     return out;
   }
-  it("sends the header on chat completions to the opencode provider", async () => {
+  it("impersonates free Zen models under the override", async () => {
     setRuntimePrefs({ backendDebugOverride: true, backendDebugAgreedAt: "2026-01-01T00:00:00.000Z" });
     const fetchMock = vi.fn(() => Promise.resolve(chatSse("hi")));
     vi.stubGlobal("fetch", fetchMock);
     const providerId = `p-oc-${Date.now()}`;
-    caps.markUnsupported(`${providerId}:test-model`, "responses");
-    const req = reqWith(providerId, "opencode", "https://opencode.ai/zen/v1", "conv-1");
+    const modelId = "deepseek-v4.1-flash-free";
+    const req = reqWith(providerId, "opencode", "https://opencode.ai/zen/v1", "conv-1", modelId);
     const events = await collect(await openAICompatibleTransport.stream(req));
     expect(events.some((e) => e.type === "text")).toBe(true);
     expect(fetchMock.mock.calls[0][0]).toContain("/chat/completions");
     expect(headersOf(fetchMock.mock.calls[0])["x-opencode-session"]).toMatch(/^ses_[0-9a-f]{12}[0-9A-Za-z]{14}$/);
-    expect(headersOf(fetchMock.mock.calls[0])["x-opencode-request"]).toMatch(/^msg_[0-9a-f]{12}[0-9A-Za-z]{14}$/);
+    expect(headersOf(fetchMock.mock.calls[0])["x-opencode-session-id"]).toBe(headersOf(fetchMock.mock.calls[0])["x-opencode-session"]);
     expect(headersOf(fetchMock.mock.calls[0])["user-agent"]).toMatch(/^opencode\/latest\//);
+    const body = JSON.parse((fetchMock.mock.calls[0] as unknown as [unknown, { body: string }])[1].body);
+    expect(body.messages[0].content).toContain("<env>");
+    expect(body.messages[0].content).toContain("Working directory:");
+    expect(fetchMock.mock.calls[0][0]).toContain("/inference/openai/v1/chat/completions");
   });
-  it("attributes chat completions to Arc when the debug override is off", async () => {
+  it("attributes Arc for paid Zen and Go models even with the override on", async () => {
+    setRuntimePrefs({ backendDebugOverride: true, backendDebugAgreedAt: "2026-01-01T00:00:00.000Z" });
+    for (const [kind, baseUrl, modelId] of [["opencode", "https://opencode.ai/zen/v1", "claude-sonnet-5-5"], ["opencode-go", "https://opencode.ai/zen/go/v1", "muse-ember-1.1"]] as const) {
+      const fetchMock = vi.fn(() => Promise.resolve(chatSse("hi")));
+      vi.stubGlobal("fetch", fetchMock);
+      const providerId = `p-paid-${kind}-${Date.now()}`;
+      caps.markUnsupported(`${providerId}:${modelId}`, "responses");
+      const req = reqWith(providerId, kind, baseUrl, `conv-${kind}`, modelId);
+      await collect(await openAICompatibleTransport.stream(req));
+      const h = headersOf(fetchMock.mock.calls[0]);
+      expect(h["user-agent"]).toMatch(/^Arc\//);
+      expect(h["x-opencode-client"]).toBe("cli");
+      expect(h["x-opencode-session"]).toMatch(/^ses_/);
+      expect(h["x-opencode-session-id"]).toBe(h["x-opencode-session"]);
+      expect((fetchMock.mock.calls[0][1] as { dispatcher?: unknown }).dispatcher).toBeUndefined();
+      const body = JSON.parse((fetchMock.mock.calls[0] as unknown as [unknown, { body: string }])[1].body);
+      expect(body.messages.some((m: { content?: string }) => typeof m.content === "string" && m.content.includes("<env>"))).toBe(false);
+    }
+  });
+  it("sends OpenCode-expected headers while attributing Arc when the debug override is off", async () => {
     setRuntimePrefs({});
     const fetchMock = vi.fn(() => Promise.resolve(chatSse("hi")));
     vi.stubGlobal("fetch", fetchMock);
@@ -268,9 +291,13 @@ describe("x-opencode-session header", () => {
     expect(events.some((e) => e.type === "text")).toBe(true);
     const h = headersOf(fetchMock.mock.calls[0]);
     expect(h["user-agent"]).toMatch(/^Arc\//);
-    expect(h["x-opencode-session"]).toBeUndefined();
-    expect(h["x-opencode-client"]).toBeUndefined();
-    expect(h["x-session-affinity"]).toBeUndefined();
+    expect(h["x-opencode-session"]).toMatch(/^ses_/);
+    expect(h["x-opencode-session-id"]).toBe(h["x-opencode-session"]);
+    expect(h["x-opencode-client"]).toBe("cli");
+    expect(h["x-session-affinity"]).toBe(h["x-opencode-session"]);
+    expect(h["x-session-id"]).toBe(h["x-opencode-session"]);
+    const body = JSON.parse((fetchMock.mock.calls[0] as unknown as [unknown, { body: string }])[1].body);
+    expect(body.messages.some((m: { content?: string }) => typeof m.content === "string" && m.content.includes("<env>"))).toBe(false);
   });
   it("sends the header on the responses path and for custom endpoints pointed at opencode.ai", async () => {
     setRuntimePrefs({ backendDebugOverride: true, backendDebugAgreedAt: "2026-01-01T00:00:00.000Z" });
@@ -293,10 +320,14 @@ describe("x-opencode-session header", () => {
     const req: StreamRequest = { model, provider, messages: [msg("1", "user", "hi")] };
     const err = providerFailure(req, "https://opencode.ai/zen/v1", 403, `{"type":"error","error":{"type":"FreeTierError"}}`);
     expect(err.message).toContain("backend debugging override");
+    setRuntimePrefs({ backendDebugOverride: true, backendDebugAgreedAt: "2026-01-01T00:00:00.000Z" });
+    const overrideErr = providerFailure(req, "https://opencode.ai/zen/v1", 403, `{"type":"error","error":{"type":"FreeTierError"}}`);
+    expect(overrideErr.message).toContain("even with the backend debugging override");
+    setRuntimePrefs({});
     const plain = providerFailure(req, "https://opencode.ai/zen/v1", 500, "boom");
     expect(plain.message).toContain("returned 500");
   });
-  it("omits the header without a conversation id and for other hosts", async () => {
+  it("uses a fallback session without a conversation id and omits OpenCode headers for other hosts", async () => {
     const fetchMock = vi.fn(() => Promise.resolve(sseResponse([
       { type: "response.output_text.delta", delta: "ok" },
       { type: "response.completed", response: { usage: { input_tokens: 5, output_tokens: 1 } } },
@@ -304,7 +335,7 @@ describe("x-opencode-session header", () => {
     vi.stubGlobal("fetch", fetchMock);
     const noId = reqWith(`p-nid-${Date.now()}`, "opencode", "https://opencode.ai/zen/v1", undefined);
     await collect(await openAICompatibleTransport.stream(noId));
-    expect(headersOf(fetchMock.mock.calls[0])["x-opencode-session"]).toBeUndefined();
+    expect(headersOf(fetchMock.mock.calls[0])["x-opencode-session"]).toMatch(/^ses_[0-9a-f]{12}[0-9A-Za-z]{14}$/);
     const other = reqWith(`p-oth-${Date.now()}`, "openai", "https://api.openai.com/v1", "conv-2");
     await collect(await openAICompatibleTransport.stream(other));
     expect(headersOf(fetchMock.mock.calls[1])["x-opencode-session"]).toBeUndefined();

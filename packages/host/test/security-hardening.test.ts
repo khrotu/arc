@@ -6,7 +6,7 @@ import { FileEditor } from "../src/edit/editor";
 import { classifyWorkspacePath } from "../src/security/path-policy";
 import { DEFAULT_APPROVALS, initSession, resolveApproval } from "../src/approvals";
 import { runPreWriteHooks } from "../src/hooks/hooks";
-import { checkWriteGlob } from "../src/agent/tools";
+import { checkWriteGlob, tools, type ToolContext } from "../src/agent/tools";
 import { assertSafeUrl } from "../src/security/network";
 import { minimalEnvironment } from "../src/util/process";
 const cleanup: string[] = [];
@@ -24,6 +24,7 @@ describe("security hardening", () => {
     await fs.writeFile(path.join(outside, "secret.txt"), "secret", "utf-8");
     await fs.symlink(outside, path.join(root, "linked"), process.platform === "win32" ? "junction" : "dir");
     expect(classifyWorkspacePath(root, "../outside/secret.txt").external).toBe(true);
+    expect(classifyWorkspacePath(root, "../workspace2/secret.txt").external).toBe(true);
     expect(classifyWorkspacePath(root, "linked/secret.txt").external).toBe(true);
     await expect(new FileEditor(root).read("linked/secret.txt")).rejects.toThrow("escapes the workspace");
     await expect(new FileEditor(root, true).read("linked/secret.txt")).resolves.toBe("secret");
@@ -63,6 +64,49 @@ describe("security hardening", () => {
     const result = await runPreWriteHooks("config.ts", 'const token = "sk-proj-abcdefghijklmnopqrstuvwxyz123456";');
     expect(result.ok).toBe(false);
     expect(result.errors.join(" ")).toContain("OpenAI project API key");
+  });
+  it("requires explicit approval to write a detected secret and blocks by default", async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "arc-secret-write-"));
+    cleanup.push(root);
+    const secret = 'const token = "sk-proj-abcdefghijklmnopqrstuvwxyz123456";';
+    const ctx = { root, workspacePath: root } as unknown as ToolContext;
+    let asked = false;
+    const denied = await tools["file.write"].fn({ path: "a.ts", content: secret }, {
+      ...ctx,
+      requestApproval: async () => { asked = true; return false; },
+    });
+    expect(asked).toBe(true);
+    expect(denied.ok).toBe(false);
+    expect(denied.output).toMatch(/Secret scan blocked/);
+    await expect(fs.stat(path.join(root, "a.ts"))).rejects.toThrow();
+    const allowed = await tools["file.write"].fn({ path: "a.ts", content: secret }, {
+      ...ctx,
+      requestApproval: async () => true,
+    });
+    expect(allowed.ok).toBe(true);
+    expect(await fs.readFile(path.join(root, "a.ts"), "utf-8")).toBe(secret);
+  });
+  it("returns a failed tool result when editing a detected secret is denied", async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "arc-secret-edit-"));
+    cleanup.push(root);
+    await fs.writeFile(path.join(root, "a.ts"), "const token = safe;\n", "utf-8");
+    const secret = 'const token = "sk-proj-abcdefghijklmnopqrstuvwxyz123456";';
+    const ctx = { root, workspacePath: root } as unknown as ToolContext;
+    let asked = false;
+    const denied = await tools["file.edit"].fn({ path: "a.ts", search: "const token = safe;", replace: secret }, {
+      ...ctx,
+      requestApproval: async () => { asked = true; return false; },
+    });
+    expect(asked).toBe(true);
+    expect(denied.ok).toBe(false);
+    expect(denied.output).toMatch(/Secret scan blocked/);
+    expect(await fs.readFile(path.join(root, "a.ts"), "utf-8")).toBe("const token = safe;\n");
+    const allowed = await tools["file.edit"].fn({ path: "a.ts", search: "const token = safe;", replace: secret }, {
+      ...ctx,
+      requestApproval: async () => true,
+    });
+    expect(allowed.ok).toBe(true);
+    expect(await fs.readFile(path.join(root, "a.ts"), "utf-8")).toContain("sk-proj-");
   });
   it("fails closed for malformed write globs", () => {
     expect(checkWriteGlob("src/a.ts", "[").allowed).toBe(false);

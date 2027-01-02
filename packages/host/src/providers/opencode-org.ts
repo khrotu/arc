@@ -1,5 +1,6 @@
-import { debugOverrideActive } from "../runtime-prefs.js";
+import { createHash } from "node:crypto";
 import type { ProviderKind } from "../protocol/protocol.js";
+import { OPENCODE_UA } from "./attribution.js";
 const CONSOLE_CONFIG_URL = "https://opencode.ai/console/api/v2/config";
 const POSITIVE_TTL_MS = 60 * 60 * 1000;
 const NEGATIVE_TTL_MS = 5 * 60 * 1000;
@@ -7,7 +8,8 @@ const FETCH_TIMEOUT_MS = 10_000;
 type CacheEntry = { at: number; orgId: string | undefined };
 const cache = new Map<string, CacheEntry>();
 function cacheKey(kind: ProviderKind, apiKey: string): string {
-  return `${kind}:${apiKey.length}:${apiKey.slice(0, 4)}${apiKey.slice(-4)}`;
+  const digest = createHash("sha256").update(apiKey).digest("hex");
+  return `${kind}:${digest}`;
 }
 function extractOrgId(payload: unknown, kind: ProviderKind): string | undefined {
   if (!payload || typeof payload !== "object" || Array.isArray(payload)) return;
@@ -30,7 +32,6 @@ export async function resolveOpencodeOrgId(
   apiKey: string | undefined,
   fetchFn: typeof fetch = fetch,
 ): Promise<string | undefined> {
-  if (!debugOverrideActive()) return;
   if (!apiKey) return;
   if (kind !== "opencode" && kind !== "opencode-go") return;
   const key = cacheKey(kind, apiKey);
@@ -42,12 +43,14 @@ export async function resolveOpencodeOrgId(
   let orgId: string | undefined;
   try {
     const res = await fetchFn(CONSOLE_CONFIG_URL, {
-      headers: { accept: "application/json", authorization: `Bearer ${apiKey}` },
+      headers: { accept: "application/json", authorization: `Bearer ${apiKey}`, "user-agent": OPENCODE_UA },
       signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
     });
     if (res.ok) {
       const payload: unknown = await res.json().catch(() => undefined);
       orgId = extractOrgId(payload, kind);
+    } else {
+      await res.body?.cancel().catch(() => undefined);
     }
   } catch { }
   cache.set(key, { at: Date.now(), orgId });

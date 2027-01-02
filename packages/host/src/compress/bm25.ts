@@ -52,11 +52,10 @@ export function buildCorpus(rows: string[]): Bm25Corpus {
   for (const [t, f] of df) idf.set(t, Math.log((n - f + 0.5) / (f + 0.5) + 1));
   return { docs, docLen, avgLen: avgLen || 1, idf };
 }
-export function scoreDoc(query: string[], doc: string[], docLen: number, avgLen: number, idf: Map<string, number>): number {
+function scoreDocUnique(uq: string[], doc: string[], docLen: number, avgLen: number, idf: Map<string, number>): number {
   const tf = new Map<string, number>();
   for (const t of doc) tf.set(t, (tf.get(t) ?? 0) + 1);
   let score = 0;
-  const uq = [...new Set(query)];
   for (const q of uq) {
     const f = tf.get(q) ?? 0;
     if (!f) continue;
@@ -65,6 +64,9 @@ export function scoreDoc(query: string[], doc: string[], docLen: number, avgLen:
     if (q.length >= 8) score += 0.3;
   }
   return score;
+}
+export function scoreDoc(query: string[], doc: string[], docLen: number, avgLen: number, idf: Map<string, number>): number {
+  return scoreDocUnique([...new Set(query)], doc, docLen, avgLen, idf);
 }
 export function buildRelevanceQuery(prompt: string, toolName: string, toolArgs = ""): string[] {
   return tokenizeForBm25(`${prompt} ${toolName} ${toolArgs}`.slice(0, 4000));
@@ -134,8 +136,9 @@ export async function planKeepAsync(
   return { keep, dropped: rows.length - keep.length };
 }
 function scoreRows(rows: string[], queryTokens: string[], corpus: Bm25Corpus, bias: KeepBias): { i: number; s: number }[] {
+  const uq = [...new Set(queryTokens)];
   return rows.map((row, i) => {
-    let s = scoreDoc(queryTokens, corpus.docs[i], corpus.docLen[i], corpus.avgLen, corpus.idf);
+    let s = scoreDocUnique(uq, corpus.docs[i], corpus.docLen[i], corpus.avgLen, corpus.idf);
     s += mustKeepWeight(row);
     if (bias === "front") s += (rows.length - i) / rows.length / 1000;
     else if (bias === "back") s += (i + 1) / rows.length / 1000;
@@ -148,9 +151,10 @@ async function scoreRowsAsync(
   corpus: Bm25Corpus,
   bias: KeepBias,
 ): Promise<{ i: number; s: number }[]> {
+  const uq = [...new Set(queryTokens)];
   const out: { i: number; s: number }[] = new Array(rows.length);
   for (let i = 0; i < rows.length; i++) {
-    let s = scoreDoc(queryTokens, corpus.docs[i], corpus.docLen[i], corpus.avgLen, corpus.idf);
+    let s = scoreDocUnique(uq, corpus.docs[i], corpus.docLen[i], corpus.avgLen, corpus.idf);
     s += mustKeepWeight(rows[i]);
     if (bias === "front") s += (rows.length - i) / rows.length / 1000;
     else if (bias === "back") s += (i + 1) / rows.length / 1000;

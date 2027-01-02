@@ -2,6 +2,8 @@ import { statSync, renameSync, writeFileSync, readdirSync } from "node:fs";
 import { dirname, join, resolve, extname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createRequire } from "node:module";
+import { createCliLogger } from "../packages/arc/scripts/cli-log.mjs";
+const LOG = createCliLogger("build.repack-vsix");
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const store = join(ROOT, "node_modules", ".pnpm");
 const yauzlDir = readdirSync(store).find((d) => /^yauzl@3\./.test(d));
@@ -124,13 +126,13 @@ const TEXT_EXTS = new Set([".md", ".json", ".xml", ".txt", ".js", ".cjs", ".mjs"
 const before = statSync(target).size;
 const src = (await readEntries(target))
   .map((e) => {
-    if (e.dir || !TEXT_EXTS.has(extname(e.name).toLowerCase())) return { ...e, madeBy: 20, attrs: e.dir ? 0x10 << 16 : 0x20 << 16 };
+    if (e.dir || !TEXT_EXTS.has(extname(e.name).toLowerCase())) return { ...e, madeBy: 831, attrs: e.dir ? 0x41ed0000 : 0x81a40000 };
     let text;
     try {
       text = e.data.toString("utf8");
       Buffer.from(text, "utf8");
     } catch {
-      return { ...e, madeBy: 20, attrs: e.dir ? 0x10 << 16 : 0x20 << 16 };
+      return { ...e, madeBy: 831, attrs: e.dir ? 0x41ed0000 : 0x81a40000 };
     }
     if (e.name === "extension/package.json") {
       try {
@@ -141,7 +143,7 @@ const src = (await readEntries(target))
       } catch { }
     }
     const data = Buffer.from(text.replace(/\r\n/g, "\n"), "utf8");
-    return { ...e, data, crc: crc32(data), madeBy: 20, attrs: e.dir ? 0x10 << 16 : 0x20 << 16 };
+    return { ...e, data, crc: crc32(data), madeBy: 831, attrs: e.dir ? 0x41ed0000 : 0x81a40000 };
   })
   .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
 const tmp = target + ".repack";
@@ -154,4 +156,4 @@ try {
   try { rmTmp(tmp, { force: true }); } catch { }
   throw e;
 }
-console.log(`repacked: ${(before / 1024).toFixed(2)} KB -> ${(statSync(target).size / 1024).toFixed(2)} KB (${src.length} entries)`);
+LOG.info("VSIX repacked: %s KB -> %s KB (%d entries)", (before / 1024).toFixed(2), (statSync(target).size / 1024).toFixed(2), src.length);

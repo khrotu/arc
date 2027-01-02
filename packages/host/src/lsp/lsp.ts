@@ -18,7 +18,7 @@ export class LspBridge {
     const hit = this.problemsCache;
     if (hit && now - hit.at < LspBridge.PROBLEMS_CACHE_MS) return hit.result.slice();
     const result = await this.allProblemsUncached();
-    this.problemsCache = { at: now, result };
+    this.problemsCache = { at: Date.now(), result };
     return result.slice();
   }
   clearProblemsCache(): void {
@@ -28,11 +28,7 @@ export class LspBridge {
     const out: DiagnosticLite[] = [];
     const MAX = 500;
     for (const [uri, diags] of vscode.languages.getDiagnostics()) {
-      for (const d of diags) {
-        out.push(toLite(uri, d));
-        if (out.length >= MAX) break;
-      }
-      if (out.length >= MAX) break;
+      for (const d of diags) out.push(toLite(uri, d));
     }
     out.sort((a, b) => {
       const sev = severityRank(b.severity) - severityRank(a.severity);
@@ -40,7 +36,7 @@ export class LspBridge {
       if (a.file !== b.file) return a.file.localeCompare(b.file);
       return a.line - b.line;
     });
-    return out;
+    return out.slice(0, MAX);
   }
   async problemsFor(file: string): Promise<DiagnosticLite[]> {
     const abs = path.isAbsolute(file) ? path.normalize(file) : path.normalize(path.join(this.root, file));

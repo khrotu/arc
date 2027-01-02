@@ -1,0 +1,71 @@
+Part 4 
+Insured 
+Person's 
+Discharge 
+Status 
+Indicate the insured person's status at the time of discharge from the Minor Injury Guideline (check one). 
+No additional intervention required. 
+Additional intervention outside of the Minor Injury Guideline is required. If checked, specify one of following: 
+I am submitting a Treatment and Assessment Plan (OCF-18) or the OCF-18 is waived by the insurer. 
+I am referring to another health professional (please indicate name, address and specify the type of health 
+professional, if known). 
+The insured person was discharged because he/she was non-compliant, was not attending sessions or voluntarily 
+withdrew from treatment within the Minor Injury Guideline. 
+Part 5 
+Insured 
+Person's 
+Functional 
+Status at 
+Discharge 
+Indicate the insured person's functional status at the time of discharge from the Minor Injury Guideline 
+(check all that apply) 
+The insured person was employed at the time of the accident. 
+If checked, did the insured person lose time from work as a result of the accident? 
+If yes, is the insured person able to do his or her pre-accident work activities? 
+If yes, at what level? 
+Full pre-accident 
+The insured person was a care-giver at the time of the accident. 
+If checked, did the insured person lose time from care-giving as a result of the accident? 
+If yes, is the insured person returning to care-giving activities at discharge? 
+If yes, at what level? 
+Full pre-accident 
+The insured person was neither employed nor a care-giver at the time of the accident. 
+If checked, did the insured person have difficulty performing regular activities as a result of the 
+accident? 
+If yes, is the insured person returning to regular activities at discharge? 
+If yes, at what level? 
+Full pre-accident 
+The insured person had difficulties performing housekeeping activities as a result of the accident. 
+If checked, did the insured person receive housekeeping assistance? 
+If yes, does the insured person still require housekeeping assistance following discharge? 
+Has this been discussed with the insured person? 
+Provide additional information regarding the insured person's functional status, as necessary. 
+PRINT 
+RESET 
+SAVE 
+Yes 
+No 
+No 
+Yes 
+Partial/modified 
+Yes 
+No 
+Yes 
+No 
+Partial/modified 
+Yes 
+No 
+Yes 
+No 
+Partial/modified 
+Yes 
+Yes 
+Yes 
+No 
+No 
+No 
+Effective (2016-06-01) 
+AF-123E 
+King's Printer for Ontario 
+OCF-24 
+Page 2 of 2

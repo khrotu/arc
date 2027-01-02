@@ -11,113 +11,113 @@ const str = (description: string): JsonSchema => ({ type: "string", description 
 const num = (description: string): JsonSchema => ({ type: "number", description });
 const bool = (description: string): JsonSchema => ({ type: "boolean", description });
 const enumStr = (values: string[], description: string): JsonSchema => ({ type: "string", enum: values, description });
-const TAB_ID = "Optional tab id to target (default active tab).";
-const NB_PATH = "Workspace-relative path to the .ipynb file.";
+const TAB_ID = "Tab id (default active).";
+const NB_PATH = "Workspace-relative .ipynb path.";
 export const TOOL_PARAM_SPECS: Record<string, { description: string; parameters: JsonSchema }> = {
   "file.read": {
-    description: "Read a file from the workspace. Text files return content (4MB cap). Images return a vision payload (8MB cap). PDFs return extracted text, never base64 (8MB cap, truncated).",
+    description: "Read a workspace file. Text returns content (4MB cap, use offset/limit); images return vision (8MB); PDFs return text (8MB, truncated).",
     parameters: obj({
-      path: str("Workspace-relative file path."),
-      offset: num("Optional 1-based start line (default 1)."),
-      limit: num("Optional max lines to return (default all lines)."),
+      path: str("Workspace-relative path."),
+      offset: num("Start line (1-based)."),
+      limit: num("Max lines."),
     }, ["path"]),
   },
   "file.edit": {
-    description: "Apply edits to files. Single mode: path+search+replace. Batch mode: pass `edits` for safe atomic multi-file, multi-site editing (all-or-nothing, max 20 edits across max 10 files). Prefer SEARCH/REPLACE blocks in `search`: `<<<<<<< SEARCH\\nexact text to find\\n=======\\nreplacement text\\n>>>>>>> REPLACE` (an optional filename line may precede the block). Use plain text only for trivial one-line tweaks. Keep `search` minimal: the smallest snippet that still matches exactly once costs the fewest tokens.",
+    description: "Edit files by exact text replacement. Single: path+search+replace. Batch: `edits` (atomic, max 20 edits across 10 files). `search` is the exact text to find; keep it to the smallest snippet that matches exactly once. Whitespace drift (indent, CRLF, trailing spaces) is tolerated; ambiguous matches fail unless replaceAll is true. An empty `replace` deletes the match. The result returns the changed lines.",
     parameters: obj({
-      path: str("Workspace-relative file path (single mode). Omit when using `edits`."),
-      search: str("SEARCH/REPLACE block (preferred) or exact text to find. Use the smallest snippet that is still unique; too little fails with an ambiguity error (add one surrounding line and retry, or pass replaceAll: true when every occurrence should change). Whitespace drift (indent, trailing spaces, CRLF) is tolerated, so don't pad context to match whitespace exactly (single mode)."),
-      replace: str("Replacement text. Ignored when `search` is a SEARCH/REPLACE block (single mode)."),
-      replaceAll: bool("Replace every occurrence instead of the first (single mode)."),
+      path: str("Workspace-relative path (single mode; omit with `edits`)."),
+      search: str("Exact text to find (smallest unique snippet). Ambiguous matches fail: add context or set replaceAll."),
+      replace: str("Replacement text (empty string deletes the match)."),
+      replaceAll: bool("Replace every match instead of requiring a unique match (single mode)."),
       edits: {
         type: "array",
-        description: "Batch edits applied atomically in order. Either all succeed or no file is changed.",
+        description: "Atomic batch: all edits succeed or no file changes.",
         items: obj({
-          file: str("Workspace-relative file path."),
-          search: str("SEARCH/REPLACE block (preferred) or exact text to find. Smallest snippet that is still unique; whitespace drift is tolerated."),
-          replace: str("Replacement text. Ignored when `search` is a SEARCH/REPLACE block."),
-          replaceAll: bool("Replace every occurrence of this edit instead of the first."),
+          file: str("Workspace-relative path."),
+          search: str("Exact unique text to find."),
+          replace: str("Replacement text (empty string deletes the match)."),
+          replaceAll: bool("Replace every match of this edit."),
         }, ["file", "search", "replace"]),
       },
-      runAfter: str("Optional shell command to run after the edit (e.g. 'pnpm build')."),
+      runAfter: str("Optional shell command after the edit (e.g. 'pnpm build')."),
     }, []),
   },
   "file.write": {
-    description: "Create a new file or overwrite an existing one.",
+    description: "Create or overwrite a file.",
     parameters: obj({
-      path: str("Workspace-relative file path."),
+      path: str("Workspace-relative path."),
       content: str("Full file contents."),
-      runAfter: str("Optional shell command to run after writing (e.g. 'pnpm test')."),
-    }),
+      runAfter: str("Optional shell command after writing (e.g. 'pnpm test')."),
+    }, ["path", "content"]),
   },
   "file.grep": {
-    description: "Search the workspace for a regex pattern using ripgrep.",
+    description: "Search workspace files with a regex pattern.",
     parameters: obj({
-      pattern: str("Regex pattern to search for in file contents."),
-      include: str("Optional file pattern filter (e.g. '*.ts', '*.{ts,tsx}')."),
+      pattern: str("Regex pattern."),
+      include: str("Optional file filter (e.g. '*.ts')."),
     }, ["pattern"]),
   },
   "file.glob": {
-    description: "Find files matching a glob pattern.",
+    description: "Find files by glob pattern.",
     parameters: obj({
-      pattern: str("Glob pattern (e.g. '**/*.ts', 'src/**/*.tsx')."),
+      pattern: str("Glob pattern (e.g. '**/*.ts')."),
     }, ["pattern"]),
   },
   "shell.run": {
-    description: "Run a shell command in the workspace (subject to approval).",
+    description: "Run a shell command in the workspace (subject to approval). Default timeout 300s; on timeout the process moves to the background and returns an id. Long output keeps start and end.",
     parameters: obj({
       command: str("Command line to run."),
-      cwd: str("Optional working directory (defaults to the workspace root)."),
-      timeout: str("Optional timeout in seconds. Use -1 for no limit (default). On timeout the process is moved to the background instead of killed: the result returns partial output plus a background id for shell.check."),
-      untilSuccess: bool("Repeat the command until it exits 0 (condition wait, e.g. server readiness). Uses interval/timeout below instead of the single-run timeout."),
-      interval: num("Poll interval in seconds for untilSuccess (default 1, min 0.25)."),
-    }),
+      cwd: str("Working directory (default workspace root)."),
+      timeout: num("Seconds before timeout (default 300; -1 = no limit). On timeout the process keeps running in the background."),
+      untilSuccess: bool("Repeat until exit 0 (condition wait; uses interval/timeout)."),
+      interval: num("Seconds between polls for untilSuccess (default 1)."),
+    }, ["command"]),
   },
   "shell.backgroundRun": {
-    description: "Launch a long-running shell process in the background.",
+    description: "Start a long-running command in the background.",
     parameters: obj({
       command: str("Command line to run."),
-      cwd: str("Optional working directory (defaults to the workspace root)."),
+      cwd: str("Working directory (default workspace root)."),
     }, ["command"]),
   },
   "shell.check": {
-    description: "Poll output and status of a background process. Prefer a single check with waitForExit over repeated polling.",
+    description: "Poll output/status of a background process; prefer one waitForExit over repeated polls.",
     parameters: obj({
-      id: str("The background process id returned by shell.backgroundRun."),
-      waitForExit: bool("Block until the process exits instead of returning immediately."),
-      timeout: num("Max seconds to wait with waitForExit (default 3600)."),
+      id: str("Id returned by a background command."),
+      waitForExit: bool("Block until exit."),
+      timeout: num("Max seconds to wait (default 3600)."),
     }, ["id"]),
   },
   "shell.write": {
-    description: "Send input to a running background process. To stop a server, use shell.kill: a Ctrl+C byte only affects programs that read it from stdin.",
+    description: "Send stdin to a background process. Use shell.kill to stop servers.",
     parameters: obj({
-      id: str("The background process id returned by shell.backgroundRun."),
-      input: str("Plain-text input sent verbatim. Must not contain control characters: they may be stripped before delivery, failing silently."),
-      inputEscaped: str("Alternative to input for bytes that cannot be sent raw. Backslash escapes (\\n, \\t, \\\\, \\x03, \\u0003) are decoded before sending; Ctrl+C is \\u0003. Takes precedence over input when non-empty."),
+      id: str("Background process id."),
+      input: str("Text sent verbatim (no control characters)."),
+      inputEscaped: str("Escaped input (\\n, \\t, \\\\, \\x03, \\u0003); takes precedence over input."),
     }, ["id"]),
   },
   "shell.kill": {
-    description: "Terminate a running background process by id. Use this to stop servers started with shell.backgroundRun.",
+    description: "Terminate a background process by id.",
     parameters: obj({
-      id: str("The background process id returned by shell.backgroundRun."),
+      id: str("Background process id."),
     }, ["id"]),
   },
   "lsp": {
-    description: "Get LSP problems across the workspace, or for a single file when path is given.",
+    description: "Get LSP diagnostics for the workspace or one file.",
     parameters: obj({
-      path: str("Optional workspace-relative file path to scope diagnostics to."),
+      path: str("Workspace-relative file path."),
     }),
   },
   "todo.write": {
-    description: "Set the live to-do plan as a flat list. Mark the active item in_progress; flip items to done only after verifying.",
+    description: "Replace the live to-do plan. Keep one item in_progress; mark done only after verifying.",
     parameters: obj({
       items: {
         type: "array",
-        description: "The full to-do list (replaces the previous one).",
+        description: "Full to-do list (replaces previous).",
         items: obj({
-          id: str("Stable id for the item."),
-          text: str("What the step does."),
-          state: enumStr(["pending", "in_progress", "done", "skipped", "blocked", "failed"], "Item state: pending=incomplete, in_progress=active, done=verified, skipped=deliberately omitted, blocked=waiting on input, failed=attempted without success."),
+          id: str("Stable item id."),
+          text: str("Step description."),
+          state: enumStr(["pending", "in_progress", "done", "skipped", "blocked", "failed"], "Item state."),
         }, ["id", "text", "state"]),
       },
     }, ["items"]),
@@ -173,25 +173,25 @@ export const TOOL_PARAM_SPECS: Record<string, { description: string; parameters:
     parameters: obj({ pattern: str("The exact pattern previously passed to browser.intercept.") }, ["pattern"]),
   },
   "web.fetch": {
-    description: "Fetch raw text content from a web URL.",
+    description: "Fetch raw text from a URL.",
     parameters: obj({
-      url: str("Absolute URL to fetch."),
+      url: str("Absolute URL."),
     }, ["url"]),
   },
   "web.search": {
-    description: "Search the web and return the top results.",
+    description: "Search the web for top results.",
     parameters: obj({
-      query: str("Search query string."),
-      count: num("Maximum number of results to return (default 10, max 20)."),
+      query: str("Search query."),
+      count: num("Max results (default 10, max 20)."),
     }, ["query"]),
   },
   "syms.context": {
-    description: "One-call code context: whole-token symbol search (case-insensitive, OR semantics) returning entry points, callers/callees and code blocks. Use instead of N grep/read round-trips when exploring unfamiliar code.",
+    description: "One-call code context: whole-token symbol search (case-insensitive, OR) with entry points, callers/callees and code blocks. Use instead of many grep/read calls when exploring unfamiliar code.",
     parameters: obj({
-      query: str("Symbol name or keywords (e.g. 'validateToken'). Whole tokens only: no substrings, typos or file paths."),
-      maxNodes: num("Max entry-point symbols, 1-60 (default 20). Related callers/callees may add more nodes."),
+      query: str("Symbol name or keywords ('validateToken'); whole tokens only."),
+      maxNodes: num("Max entry symbols, 1-60 (default 20); callers/callees may add nodes."),
       includeCode: bool("Include code blocks (default true)."),
-      maxCodeBlocks: num("Max code blocks rendered (default 5). Entries past the budget list without code."),
+      maxCodeBlocks: num("Max code blocks (default 5)."),
       maxCodeLines: num("Max lines per code block (default 120)."),
     }, ["query"]),
   },
@@ -293,79 +293,72 @@ export const TOOL_PARAM_SPECS: Record<string, { description: string; parameters:
     }),
   },
   "subagent.spawn": {
-    description: "Spawn one or more subagents to do delegated grunt work. Tiers rank model capability only (low < medium < high < max); pricing is separate. Use 'batch' to launch parallel subagents. Tell each subagent exactly what to return (status, summary, files touched, findings).",
+    description: "Spawn subagents for delegated work. Tiers: low < medium < high < max (capability only; pricing separate). Use `batch` for parallel subagents. Tell each what to return (status, summary, files, findings).",
     parameters: obj({
-      name: str("Short subagent name (ignored if batch is set)."),
-      instructions: str("What the subagent should do (ignored if batch is set)."),
-      tier: enumStr(["low", "medium", "high", "max"], "Optional performance tier to run on (default: one tier below the parent)."),
-      maxCostPer1mIn: num("Optional max input price in USD per 1M tokens; when price caps are set, the cheapest matching model in the tier is picked."),
-      maxCostPer1mOut: num("Optional max output price in USD per 1M tokens."),
-      modelId: str("Optional explicit model id."),
+      name: str("Short name (ignored with batch)."),
+      instructions: str("What to do (ignored with batch)."),
+      tier: enumStr(["low", "medium", "high", "max"], "Tier (default: one below parent)."),
+      maxCostPer1mIn: num("Max input USD per 1M tokens."),
+      maxCostPer1mOut: num("Max output USD per 1M tokens."),
+      modelId: str("Explicit model id."),
       rules: obj({
-        blockedCommands: { type: "array", items: { type: "string" }, description: "Commands the subagent may not run without parent approval." },
-        requireApproval: bool("If true, ALL shell commands require parent approval."),
+        blockedCommands: { type: "array", items: { type: "string" }, description: "Commands requiring parent approval." },
+        requireApproval: bool("Require parent approval for all shell commands."),
       }),
       batch: {
         type: "array",
-        description: "Launch multiple subagents in parallel (max 5). Each item has name, instructions, tier, maxCostPer1mIn, maxCostPer1mOut, modelId, rules.",
+        description: "Parallel subagents (max 5); inherit top-level price caps, modelId and rules.",
         items: obj({
-          name: str("Short subagent name."),
-          instructions: str("What the subagent should do."),
-          tier: enumStr(["low", "medium", "high", "max"], "Optional performance tier to run on."),
-          maxCostPer1mIn: num("Optional max input price in USD per 1M tokens."),
-          maxCostPer1mOut: num("Optional max output price in USD per 1M tokens."),
-          modelId: str("Optional explicit model id."),
-          rules: obj({
-            blockedCommands: { type: "array", items: { type: "string" }, description: "Commands the subagent may not run without parent approval." },
-            requireApproval: bool("If true, ALL shell commands require parent approval."),
-          }),
+          name: str("Short name."),
+          instructions: str("What to do."),
+          tier: enumStr(["low", "medium", "high", "max"], "Tier override."),
         }, ["name", "instructions"]),
       },
-    }, ["name", "instructions"]),
+    }, []),
   },
   "subagent.askParent": {
-    description: "Ask the parent agent a clarifying question (subagents only).",
+    description: "Ask the parent agent a question (subagents only).",
     parameters: obj({
-      question: str("The question."),
-      options: { type: "array", items: { type: "string" }, description: "Optional answer choices." },
+      question: str("Question."),
+      options: { type: "array", items: { type: "string" }, description: "Answer choices." },
     }, ["question"]),
   },
   "handoff": {
-    description: "Hand the conversation to a different model. Tiers rank model capability only (low < medium < high < max); pricing is separate. Escalate when the task exceeds your capabilities; de-escalate for cheaper mechanical follow-ups. Conversation, todos, and file context carry over automatically.",
+    description: "Hand the conversation to another model. Tiers: low < medium < high < max (capability only; pricing separate). Escalate when beyond you; de-escalate for mechanical follow-ups. Conversation, todos, and file context carry over.",
     parameters: obj({
-      reason: str("Why the handoff is needed: what you tried, what failed or is beyond you, and what the next model should do first."),
-      direction: enumStr(["escalate", "de-escalate"], "Step to the next higher or lower performance tier when tier is not set."),
-      tier: enumStr(["low", "medium", "high", "max"], "Optional explicit target performance tier; overrides direction stepping."),
-      maxCostPer1mIn: num("Optional max input price in USD per 1M tokens; when price caps are set, the cheapest matching model in the tier is picked."),
-      maxCostPer1mOut: num("Optional max output price in USD per 1M tokens."),
+      reason: str("What you tried, what failed, and what the next model should do."),
+      direction: enumStr(["escalate", "de-escalate"], "Step tier when `tier` is not set."),
+      tier: enumStr(["low", "medium", "high", "max"], "Explicit target tier."),
+      maxCostPer1mIn: num("Max input USD per 1M tokens."),
+      maxCostPer1mOut: num("Max output USD per 1M tokens."),
     }, ["reason"]),
   },
   "clarification.askUser": {
-    description: "Ask the human a clarifying question with 2-4 options.",
+    description: "Ask the human a question with 2-4 options.",
     parameters: obj({
-      question: str("The question to ask."),
-      options: { type: "array", items: { type: "string" }, description: "2-4 answer choices." },
+      question: str("Question."),
+      options: { type: "array", items: { type: "string" }, description: "2-4 choices." },
     }, ["question"]),
   },
   "mode.switch": {
-    description: "Switch the active agent mode at runtime.",
+    description: "Switch the active agent mode.",
     parameters: obj({
-      slug: str("The mode slug to switch to (plan, code, debug, audit, or a user-defined mode)."),
+      slug: str("Target mode slug (plan, code, debug, audit, or custom)."),
     }, ["slug"]),
   },
   "skill": {
-    description: "Load a skill's full instructions and enumerate its available scripts, references, and assets.",
+    description: "Load a skill's instructions and list its scripts, references, and assets.",
     parameters: obj({
-      name: str("The skill name to load (as listed in the Available Skills section of the system prompt)."),
+      name: str("Skill name from Available Skills."),
     }, ["name"]),
   },
   "memory": {
-    description: "Workspace memory: list, add, edit or delete durable facts, or append a handoff note for future sessions.",
+    description: "Workspace memory: list, add, edit or delete facts, or append a handoff note.",
     parameters: obj({
-      action: enumStr(["list", "add", "edit", "delete", "note"], "Action to perform (default list)."),
-      index: num("Memory index for edit/delete (numbers shown by list)."),
-      content: str("Content for add/edit, or note text for note."),
-      category: str("Category for add: preferences, architecture, or gotchas (default preferences)."),
+      action: enumStr(["list", "add", "edit", "delete", "note"], "Action (default list)."),
+      index: num("Entry index for edit/delete."),
+      content: str("Content or note text."),
+      category: str("add category: preferences, architecture, or gotchas."),
       limit: num("Max entries for list (default 20)."),
     }),
   },
@@ -500,15 +493,15 @@ export const TOOL_PARAM_SPECS: Record<string, { description: string; parameters:
     }, ["path", "cellIndex"]),
   },
   "context.retrieve": {
-    description: "Restore the full original content of a compressed tool output. Use the id shown in the compressed output marker when you need details that were omitted.",
+    description: "Restore full original content of a compressed tool output by id.",
     parameters: obj({
-      id: str("The retrieval id shown in a compressed tool output marker."),
+      id: str("Id from the compressed output marker."),
     }, ["id"]),
   },
   "tool.search": {
-    description: "Search for tools by keyword when the loaded tools do not cover the task. Matching tools are returned with their full schemas and loaded for subsequent calls in this session.",
+    description: "Search tools by keyword; matching tools are returned with schemas and loaded for later calls.",
     parameters: obj({
-      query: str("Keywords describing the capability needed (e.g. 'browser tabs', 'notebook cells')."),
+      query: str("Capability keywords (e.g. 'browser tabs')."),
     }, ["query"]),
   },
 };
@@ -526,9 +519,10 @@ export function buildToolSpecs(
     specs.push({ name, description: def.description, parameters: def.parameters });
   }
   const mcpEnabled = new Set(names);
-  const tools = mcpTools ?? [];
+  const tools = [...(mcpTools ?? [])].sort((a, b) => a.server.localeCompare(b.server) || a.name.localeCompare(b.name));
   const maxIndividual = opts?.maxIndividualMcpTools ?? 40;
-  if (tools.length > 0 && tools.length <= maxIndividual) {
+  const allIndividual = tools.length > 0 && tools.length <= maxIndividual;
+  if (tools.length > 0) {
     const seen = new Set<string>();
     for (const t of tools) {
       let specName = mcpToolSpecName(t.server, t.name);
@@ -539,7 +533,7 @@ export function buildToolSpecs(
         if (seen.has(specName)) continue;
       }
       seen.add(specName);
-      if (mcpEnabled.has("mcp.call") || mcpEnabled.has(specName)) {
+      if (mcpEnabled.has(specName) || (allIndividual && mcpEnabled.has("mcp.call"))) {
         mcpReverse.set(specName, { server: t.server, tool: t.name });
         specs.push({
           name: specName,

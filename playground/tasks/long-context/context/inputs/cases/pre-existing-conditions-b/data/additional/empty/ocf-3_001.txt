@@ -1,0 +1,70 @@
+Return this form to: 
+Disability Certificate 
+(OCF-3) 
+Use this form for accidents that occur on or after November 1, 1996. 
+Claim Number: 
+Policy Number: 
+Date of Accident: 
+(YYYYMMDD) 
+Use this form for accidents that occur on or after November 1, 1996. If your insurance company asks you to complete this form, fill out 
+Parts 1 to 3 and give the form to your health practitioner (chiropractor, dentist, nurse practitioner, occupational therapist, 
+optometrist, physician, physiotherapist, psychologist, speech language pathologist). After your health practitioner has explained 
+your accident-related injury to you, sign Part 4. Your health practitioner will complete the rest of the form, based on his/her most recent 
+assessment, and return it to the insurance company. 
+Only an authorized health practitioner can complete this form. The health practitioner's opinion will be relied upon by people who review 
+the certificate to make important decisions. Accordingly, it is necessary to be accurate and complete. Please print clearly and provide 
+all information requested. This form may not be materially altered. 
+Confidentiality: Collection, use and disclosure of this information is subject to all applicable privacy legislation. 
+Part 1 
+Applicant 
+Information 
+Date Of Birth (YYYYMMDD) 
+Last Name 
+Gender 
+Male 
+Female 
+First Name 
+Telephone Number 
+Extension 
+To be completed by 
+the applicant 
+Middle Name 
+E-mail (optional) 
+Address 
+City 
+Province 
+Postal Code 
+Are you currently working? 
+Yes 
+No 
+Were you working at the time of the accident? 
+If Yes, what type of work were you doing? 
+If No, when was the last date that you worked? 
+Yes 
+No 
+Year 
+1 
+Month 
+Day 
+Did you work at least 26 weeks of the previous 52 weeks preceding the accident or were you receiving Employment Insurance 
+during that time? 
+Yes 
+No 
+Were you receiving Employment Insurance at the time of the accident? 
+Yes 
+No 
+Were you the primary caregiver for anyone you lived with at the time of the accident? (see Part 6 for definition) 
+Yes 
+No 
+Were you enrolled in an education program (elementary, secondary, post-secondary or continuing education) at the time of the 
+accident? 
+Yes 
+No 
+PRINT 
+RESET 
+SAVE 
+Effective (2016-06-01) 
+AF-125E 
+King's Printer for Ontario 
+OCF-3 
+Page 1 of 5

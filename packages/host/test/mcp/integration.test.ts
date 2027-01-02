@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 import { McpAggregator } from "../../src/mcp/mcp";
 import { buildToolSpecs, parseMcpToolSpec, isMcpToolSpec, mcpToolSpecName } from "../../src/agent/tool-specs";
+import { startFakeMcp } from "./fake-server";
 describe("buildToolSpecs MCP injection", () => {
   it("emits mcp__<server>__<tool> entries when tool count is below cap", () => {
     const { specs } = buildToolSpecs(
@@ -37,13 +38,28 @@ describe("buildToolSpecs MCP injection", () => {
     expect(specs.find((s) => s.name === "mcp.toggle")).toBeDefined();
   });
 });
-describe("McpAggregator listResources/listPrompts surface", () => {
-  it("exposes resources and prompts on listServers", () => {
+describe("McpAggregator integration", () => {
+  it("exposes tools, resources, and prompts from a live server on listServers/listResources/listPrompts", async () => {
+    const fake = await startFakeMcp();
     const agg = new McpAggregator();
-    const info = agg.listServers();
-    expect(Array.isArray(info)).toBe(true);
+    try {
+      agg.setPersistence(async () => {});
+      await agg.addServer({ name: "fs", enabled: true, transport: { type: "http", url: fake.url } });
+      const info = agg.listServers();
+      expect(info).toHaveLength(1);
+      expect(info[0].toolCount).toBe(1);
+      expect(info[0].tools.map((t) => t.name)).toEqual(["echo"]);
+      expect(info[0].resources.map((r) => r.uri)).toEqual(["file://hello.txt"]);
+      expect(info[0].prompts.map((p) => p.name)).toEqual(["greet"]);
+      expect(info[0].status).toBe("ready");
+      expect(agg.listResources().map((r) => r.server)).toEqual(["fs"]);
+      expect(agg.listPrompts().map((p) => p.name)).toEqual(["greet"]);
+    } finally {
+      await agg.dispose();
+      await fake.close();
+    }
   });
-  it("setPersistence persists on add/remove/toggle", async () => {
+  it("setPersistence persists on add, toggle, and remove", async () => {
     const agg = new McpAggregator();
     const calls: string[] = [];
     agg.setPersistence(() => {
@@ -54,8 +70,10 @@ describe("McpAggregator listResources/listPrompts surface", () => {
       enabled: false,
       transport: { type: "stdio", command: "node", args: ["-e", "process.exit(1)"] },
     });
-    expect(calls).toContain("persist");
+    expect(calls).toHaveLength(1);
+    await agg.enableServer("broken", false);
+    expect(calls).toHaveLength(2);
     await agg.removeServer("broken");
-    expect(calls.filter((c) => c === "persist").length).toBeGreaterThanOrEqual(2);
+    expect(calls).toHaveLength(3);
   });
 });

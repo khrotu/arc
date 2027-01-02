@@ -1,0 +1,3 @@
+{
+  "root_causes": ["INSERT_LARGE_DATA", "FETCH_LARGE_DATA", "VACUUM"]
+}

@@ -1,8 +1,16 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, afterEach } from "vitest";
 import * as os from "node:os";
 import * as path from "node:path";
 import * as fs from "node:fs/promises";
 import { tools, type ToolContext } from "../src/agent/tools";
+import { getWorkspaceArcDir } from "../src/arc-dir";
+const roots: string[] = [];
+afterEach(async () => {
+  for (const root of roots.splice(0)) {
+    await fs.rm(root, { recursive: true, force: true });
+    await fs.rm(getWorkspaceArcDir(root), { recursive: true, force: true });
+  }
+});
 const ctx = {
   root: process.cwd(),
   workspacePath: process.cwd(),
@@ -56,6 +64,7 @@ describe("shell wait flags", () => {
   });
   it("context.retrieve returns stored content and errors on unknown ids", async () => {
     const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "arc-retrieve-"));
+    roots.push(tmp);
     const { saveBlob } = await import("../src/compress/store");
     const content = JSON.stringify({ rows: Array.from({ length: 300 }, (_, i) => ({ i })) });
     const id = await saveBlob(tmp, "shell.run", content);

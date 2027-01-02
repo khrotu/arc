@@ -2,6 +2,11 @@ import { renderMath, esc as escape } from "./math";
 const FILE_REF_RE = /(?<![\w./\\-])([A-Za-z0-9_@][\w./\\-]*\.[A-Za-z0-9]{1,8}):(\d+)(?:-(\d+))?(?![\d-])/g;
 const FILE_REF_FULL = new RegExp(FILE_REF_RE.source);
 function renderInline(s: string): string {
+  const codes: string[] = [];
+  s = s.replace(/`([^`\n]+)`/g, (_, c) => {
+    codes.push(c);
+    return `\u0001C${codes.length - 1}\u0001`;
+  });
   const mathBlocks: string[] = [];
   s = s.replace(/\$\$([\s\S]+?)\$\$/g, (_, latex: string) => {
     mathBlocks.push(renderMath(latex, true));
@@ -16,11 +21,6 @@ function renderInline(s: string): string {
   s = s.replace(/\\\(([\s\S]+?)\\\)/g, (_, latex: string) => {
     mathBlocks.push(renderMath(latex, false));
     return `\u0001M${mathBlocks.length - 1}\u0001`;
-  });
-  const codes: string[] = [];
-  s = s.replace(/`([^`\n]+)`/g, (_, c) => {
-    codes.push(c);
-    return `\u0001C${codes.length - 1}\u0001`;
   });
   const refs: { path: string; line: string; endLine?: string }[] = [];
   s = s.replace(FILE_REF_RE, (m, path: string, line: string, endLine: string | undefined, offset: number, full: string) => {
@@ -48,19 +48,24 @@ function renderInline(s: string): string {
   s = s.replace(/(^|[^\*])\*([\s\S]+?)\*(?!\*)/g, (_, p, t) => `${p}<em>${t}</em>`);
   s = s.replace(/(^|[^_])_([^_\n]+)_(?!_)/g, (_, p, t) => `${p}<em>${t}</em>`);
   s = s.replace(/\u0001I(\d+)\u0001/g, (_, idx) => {
-    const { alt, src } = images[Number(idx)];
-    return `<img src="${escape(src)}" alt="${escape(alt)}" loading="lazy" />`;
+    const img = images[Number(idx)];
+    if (!img) return "";
+    return `<img src="${escape(img.src)}" alt="${escape(img.alt)}" loading="lazy" />`;
   });
   s = s.replace(/\u0001L(\d+)\u0001/g, (_, idx) => {
-    const { text, href } = links[Number(idx)];
-    return `<a href="${escape(href)}" rel="noopener noreferrer" target="_blank">${escape(text)}</a>`;
+    const link = links[Number(idx)];
+    if (!link) return "";
+    return `<a href="${escape(link.href)}" rel="noopener noreferrer" target="_blank">${escape(link.text)}</a>`;
   });
   s = s.replace(/\u0001R(\d+)\u0001/g, (_, idx) => {
-    const { path, line, endLine } = refs[Number(idx)];
+    const ref = refs[Number(idx)];
+    if (!ref) return "";
+    const { path, line, endLine } = ref;
     return `<a class="arc-ref" role="link" tabindex="0" data-path="${escape(path)}" data-line="${escape(line)}"${endLine ? ` data-end-line="${escape(endLine)}"` : ""}>${escape(path)}:${escape(line)}${endLine ? `-${escape(endLine)}` : ""}</a>`;
   });
   s = s.replace(/\u0001C(\d+)\u0001/g, (_, idx) => {
     const raw = codes[Number(idx)];
+    if (raw === undefined) return "";
     const m = FILE_REF_FULL.exec(raw);
     if (m && m[0] === raw) {
       const path = m[1];
@@ -70,7 +75,7 @@ function renderInline(s: string): string {
     }
     return `<code>${escape(raw)}</code>`;
   });
-  s = s.replace(/\u0001M(\d+)\u0001/g, (_, idx) => mathBlocks[Number(idx)]);
+  s = s.replace(/\u0001M(\d+)\u0001/g, (_, idx) => mathBlocks[Number(idx)] ?? "");
   return s;
 }
 type Lang = string;

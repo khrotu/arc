@@ -83,8 +83,9 @@ function watchHandshake(socket: net.Socket, opts: DispatchOpts, handler: Dispatc
       failSocket(handler, undefined, err);
     }
   });
+  let fire: (() => void) | undefined;
   if (opts.signal) {
-    const fire = (): void => {
+    fire = (): void => {
       if (!state.settled) {
         state.settled = true;
         socket.destroy();
@@ -94,11 +95,22 @@ function watchHandshake(socket: net.Socket, opts: DispatchOpts, handler: Dispatc
     if (onAbort(opts.signal, fire)) state.settled = true;
   }
   socket.on("close", () => {
+    if (fire) opts.signal?.removeEventListener("abort", fire);
     if (!state.settled) {
       state.settled = true;
       handler.onError(new Error("proxy connection closed"));
     }
   });
+}
+const MAX_RESPONSE_HEADER_BYTES = 64 * 1024;
+const MAX_CHUNK_LINE_BYTES = 4096;
+const MAX_PAUSED_BUFFER_BYTES = 1024 * 1024;
+function tlsServername(hostname: string): string | undefined {
+  const bare = hostname.replace(/^\[|\]$/g, "");
+  return net.isIP(bare) ? undefined : bare;
+}
+function bareHostname(hostname: string): string {
+  return hostname.replace(/^\[|\]$/g, "");
 }
 function headerPairsToBuffers(headers: [string, string][]): Buffer[] {
   const out: Buffer[] = [];
@@ -132,10 +144,12 @@ async function collectBody(body: unknown): Promise<Buffer | undefined> {
   throw new Error("proxy transport: unsupported body type");
 }
 class TunnelDispatcher {
-  private proxy: URL;
+  private proxy: URL | undefined;
   private destroyed = false;
-  constructor(proxyUrl: string) {
-    this.proxy = new URL(proxyUrl);
+  private ciphers: string | undefined;
+  constructor(proxyUrl: string | undefined, options?: { ciphers?: string }) {
+    this.proxy = proxyUrl ? new URL(proxyUrl) : undefined;
+    this.ciphers = options?.ciphers;
   }
   get closed(): boolean {
     return this.destroyed;
@@ -160,10 +174,15 @@ class TunnelDispatcher {
       return false;
     }
     handler.onConnect(() => undefined);
-    const scheme = this.proxy.protocol.toLowerCase();
+    const proxy = this.proxy;
+    if (!proxy) {
+      this.connectDirect(target, opts, handler);
+      return true;
+    }
+    const scheme = proxy.protocol.toLowerCase();
     if (scheme === "http:" || scheme === "https:") this.connectHttp(target, opts, handler);
     else if (scheme === "socks5:" || scheme === "socks5h:") this.connectSocks(target, opts, handler);
-    else handler.onError(new Error(`unsupported proxy scheme '${this.proxy.protocol}'`));
+    else handler.onError(new Error(`unsupported proxy scheme '${proxy.protocol}'`));
     return true;
   }
   private fail(handler: DispatchHandler, socket: net.Socket | undefined, err: Error): void {
@@ -173,17 +192,51 @@ class TunnelDispatcher {
     handler.onError(err);
   }
   private proxyAuth(): [string, string] | undefined {
-    if (!this.proxy.username) return;
-    return [`Proxy-Authorization`, `Basic ${Buffer.from(`${decodeURIComponent(this.proxy.username)}:${decodeURIComponent(this.proxy.password)}`).toString("base64")}`];
+    const proxy = this.proxy;
+    if (!proxy || !proxy.username) return;
+    return [`Proxy-Authorization`, `Basic ${Buffer.from(`${decodeURIComponent(proxy.username)}:${decodeURIComponent(proxy.password)}`).toString("base64")}`];
+  }
+  private connectDirect(target: URL, opts: DispatchOpts, handler: DispatchHandler): void {
+    const self = this;
+    const targetPort = Number(target.port) || (target.protocol === "https:" ? 443 : 80);
+    const host = bareHostname(target.hostname);
+    const tlsName = tlsServername(target.hostname);
+    let socket: net.Socket;
+    try {
+      socket = target.protocol === "https:"
+        ? tls.connect({ host, port: targetPort, ...(tlsName ? { servername: tlsName } : {}), ...(this.ciphers ? { ciphers: this.ciphers } : {}) })
+        : net.connect({ host, port: targetPort });
+    } catch (e) {
+      handler.onError(e as Error);
+      return;
+    }
+    const hs: Handshake = { settled: false };
+    watchHandshake(socket, opts, handler, hs);
+    if (hs.settled) return;
+    const onConnected = (): void => {
+      if (hs.settled) return;
+      hs.settled = true;
+      socket.setTimeout(opts.bodyTimeout ?? 60_000);
+      self.sendRequest(socket, target, opts, handler, Buffer.alloc(0));
+    };
+    if (target.protocol === "https:") socket.once("secureConnect", onConnected);
+    else socket.once("connect", onConnected);
   }
   private connectHttp(target: URL, opts: DispatchOpts, handler: DispatchHandler): void {
     const self = this;
-    const proxyPort = Number(this.proxy.port) || (this.proxy.protocol === "https:" ? 443 : 80);
+    const proxy = this.proxy;
+    if (!proxy) {
+      handler.onError(new Error("proxy not configured"));
+      return;
+    }
+    const proxyPort = Number(proxy.port) || (proxy.protocol === "https:" ? 443 : 80);
+    const proxyHost = bareHostname(proxy.hostname);
+    const proxyTlsName = tlsServername(proxy.hostname);
     const openSocket = (): net.Socket => {
-      if (this.proxy.protocol === "https:") {
-        return tls.connect({ host: this.proxy.hostname, port: proxyPort, servername: this.proxy.hostname });
+      if (proxy.protocol === "https:") {
+        return tls.connect({ host: proxyHost, port: proxyPort, ...(proxyTlsName ? { servername: proxyTlsName } : {}) });
       }
-      return net.connect({ host: this.proxy.hostname, port: proxyPort });
+      return net.connect({ host: proxyHost, port: proxyPort });
     };
     let socket: net.Socket;
     try {
@@ -220,17 +273,22 @@ class TunnelDispatcher {
   }
   private connectSocks(target: URL, opts: DispatchOpts, handler: DispatchHandler): void {
     const self = this;
-    const proxyPort = Number(this.proxy.port) || 1080;
+    const proxy = this.proxy;
+    if (!proxy) {
+      handler.onError(new Error("proxy not configured"));
+      return;
+    }
+    const proxyPort = Number(proxy.port) || 1080;
     let socket: net.Socket;
     try {
-      socket = net.connect({ host: this.proxy.hostname, port: proxyPort });
+      socket = net.connect({ host: bareHostname(proxy.hostname), port: proxyPort });
     } catch (e) {
       handler.onError(e as Error);
       return;
     }
-    const targetHost = target.hostname;
+    const targetHost = bareHostname(target.hostname);
     const targetPort = Number(target.port) || (target.protocol === "https:" ? 443 : 80);
-    const hasAuth = !!this.proxy.username;
+    const hasAuth = !!proxy.username;
     let stage = 0;
     let buf = Buffer.alloc(0);
     const hs: Handshake = { settled: false };
@@ -250,10 +308,14 @@ class TunnelDispatcher {
           fail(new Error("bad SOCKS5 greeting reply"));
           return;
         }
+        if (buf[1] !== (hasAuth ? 0x02 : 0x00)) {
+          fail(new Error("SOCKS5 proxy rejected authentication method"));
+          return;
+        }
         buf = buf.subarray(2);
         if (hasAuth) {
-          const user = Buffer.from(decodeURIComponent(self.proxy.username));
-          const pass = Buffer.from(decodeURIComponent(self.proxy.password));
+          const user = Buffer.from(decodeURIComponent(proxy.username));
+          const pass = Buffer.from(decodeURIComponent(proxy.password));
           socket.write(Buffer.concat([Buffer.from([0x01, user.length]), user, Buffer.from([pass.length]), pass]));
           stage = 1;
           return;
@@ -268,7 +330,7 @@ class TunnelDispatcher {
           fail(new Error("SOCKS5 auth failed"));
           return;
         }
-        buf = Buffer.alloc(0);
+        buf = buf.subarray(2);
         stage = 2;
         socket.write(self.socksRequest(targetHost, targetPort));
         return;
@@ -279,6 +341,10 @@ class TunnelDispatcher {
         return;
       }
       const atyp = buf[3];
+      if (atyp !== 0x01 && atyp !== 0x03 && atyp !== 0x04) {
+        fail(new Error(`SOCKS5 unsupported address type (${atyp})`));
+        return;
+      }
       const need = atyp === 0x01 ? 10 : atyp === 0x04 ? 22 : buf.length >= 5 ? 7 + buf[4] : Number.MAX_SAFE_INTEGER;
       if (buf.length < need) return;
       const rest = buf.subarray(need);
@@ -294,9 +360,8 @@ class TunnelDispatcher {
       this.sendRequest(socket, target, opts, handler, prefix);
       return;
     }
-    const stream = tls.connect({ socket, servername: target.hostname });
-    stream.on("error", (err) => this.fail(handler, undefined, err));
-    stream.on("timeout", () => this.fail(handler, stream as net.Socket, new Error("proxy tunnel timed out")));
+    const tlsName = tlsServername(target.hostname);
+    const stream = tls.connect({ socket, ...(tlsName ? { servername: tlsName } : {}), ...(this.ciphers ? { ciphers: this.ciphers } : {}) });
     this.sendRequest(stream, target, opts, handler, prefix);
   }
   private socksRequest(host: string, port: number): Buffer {
@@ -321,17 +386,30 @@ class TunnelDispatcher {
   }
   private sendRequest(stream: net.Socket | tls.TLSSocket, target: URL, opts: DispatchOpts, handler: DispatchHandler, prefix: Buffer): void {
     void (async () => {
+      let earlyFailed = false;
+      const onEarlyError = (err: Error): void => {
+        if (earlyFailed) return;
+        earlyFailed = true;
+        this.fail(handler, stream as net.Socket, err);
+      };
+      stream.on("error", onEarlyError);
       try {
         const bodyBuf = await collectBody(opts.body);
-        if (this.destroyed) return;
+        if (earlyFailed) return;
+        stream.removeListener("error", onEarlyError);
+        if (this.destroyed) {
+          handler.onError(new Error("dispatcher destroyed"));
+          stream.destroy();
+          return;
+        }
         const method = (opts.method ?? "GET").toUpperCase();
         const path = `${target.pathname || "/"}${target.search || ""}`;
-        const headers = headersToPairs(opts.headers).filter(([k]) => !["host", "connection", "content-length"].includes(k.toLowerCase()));
+        const headers = headersToPairs(opts.headers).filter(([k]) => !["host", "connection", "content-length", "transfer-encoding"].includes(k.toLowerCase()));
         const head = [`${method} ${path} HTTP/1.1`, `Host: ${target.host}`, "Connection: close", ...(bodyBuf ? [`Content-Length: ${bodyBuf.length}`] : []), ...headers.map(([k, v]) => `${k}: ${v}`), "", ""].join("\r\n");
         handler.onResponseStarted();
         this.pumpResponse(stream, opts, handler, prefix, Buffer.concat([Buffer.from(head, "latin1"), ...(bodyBuf ? [bodyBuf] : [])]), true);
       } catch (e) {
-        this.fail(handler, stream as net.Socket, e as Error);
+        if (!earlyFailed) this.fail(handler, stream as net.Socket, e as Error);
       }
     })();
   }
@@ -344,104 +422,196 @@ class TunnelDispatcher {
     let chunked = false;
     let noBody = false;
     let chunkLeft = -1;
-    const onData = (chunk: Buffer): void => {
-      buf = Buffer.concat([buf, chunk]);
-      while (true) {
-        if (!headersDone) {
-          const block = readBlock(buf);
-          if (!block) return;
-          const parsed = parseStatus(block.head);
-          if (parsed.code >= 100 && parsed.code < 200) {
-            buf = block.rest;
-            continue;
-          }
-          statusCode = parsed.code;
-          statusText = parsed.text;
-          const lower = new Map(parsed.headers.map(([k, v]) => [k.toLowerCase(), v]));
-          const len = lower.get("content-length");
-          contentLength = len !== undefined ? Number(len) : undefined;
-          chunked = (lower.get("transfer-encoding") ?? "").toLowerCase().includes("chunked");
-          noBody = statusCode === 204 || statusCode === 304 || (opts.method ?? "GET").toUpperCase() === "HEAD";
-          headersDone = true;
-          buf = block.rest;
-          if (!handler.onHeaders(statusCode, headerPairsToBuffers(parsed.headers), () => undefined, statusText)) {
-            stream.destroy();
-            return;
-          }
-          if (noBody) {
-            handler.onComplete([]);
-            stream.destroy();
-            return;
-          }
-          if (contentLength === 0 && !chunked) {
-            handler.onComplete([]);
-            stream.destroy();
-            return;
-          }
-          continue;
-        }
-        if (chunked) {
-          if (chunkLeft === -1) {
-            const eol = buf.indexOf("\r\n");
-            if (eol === -1) return;
-            chunkLeft = parseInt(buf.subarray(0, eol).toString("ascii").split(";")[0].trim(), 16);
-            if (!Number.isFinite(chunkLeft) || chunkLeft < 0) {
-              handler.onError(new Error("bad chunked encoding"));
-              stream.destroy();
-              return;
-            }
-            buf = buf.subarray(eol + 2);
-            if (chunkLeft === 0) {
-              handler.onComplete([]);
-              stream.destroy();
-              return;
-            }
-          }
-          if (buf.length < chunkLeft + 2) return;
-          const piece = buf.subarray(0, chunkLeft);
-          buf = buf.subarray(chunkLeft + 2);
-          if (piece.length && !handler.onData(piece)) return;
-          chunkLeft = -1;
-          continue;
-        }
-        if (contentLength !== undefined) {
-          if (buf.length === 0) return;
-          const want = contentLength;
-          const piece = buf.subarray(0, Math.min(want, buf.length));
-          contentLength -= piece.length;
-          buf = buf.subarray(piece.length);
-          if (piece.length && !handler.onData(piece)) return;
-          if (contentLength <= 0) {
-            handler.onComplete([]);
-            stream.destroy();
-            return;
-          }
-          continue;
-        }
-        if (buf.length) {
-          const piece = buf;
-          buf = Buffer.alloc(0);
-          if (!handler.onData(piece)) return;
-        } else {
-          return;
-        }
+    let finished = false;
+    let paused = false;
+    let processing = false;
+    let onAbortListener: (() => void) | undefined;
+    const detachSignals = (): void => {
+      if (onAbortListener) opts.signal?.removeEventListener("abort", onAbortListener);
+      onAbortListener = undefined;
+    };
+    const fail = (err: Error): void => {
+      if (finished) return;
+      finished = true;
+      detachSignals();
+      handler.onError(err);
+      stream.destroy();
+    };
+    const complete = (): void => {
+      if (finished) return;
+      finished = true;
+      detachSignals();
+      handler.onComplete([]);
+      stream.destroy();
+    };
+    const pauseForBackpressure = (): void => {
+      paused = true;
+      stream.setTimeout(0);
+      stream.pause();
+    };
+    const resume = (): void => {
+      if (finished || !paused) return;
+      paused = false;
+      if (!processing) processBuffer();
+      if (!finished && !paused) {
+        stream.setTimeout(opts.bodyTimeout ?? 60_000);
+        stream.resume();
       }
     };
-    stream.on("data", onData);
-    stream.on("end", () => {
-      if (headersDone && !chunked && contentLength === undefined) handler.onComplete([]);
-      else if (!headersDone) handler.onError(new Error("proxy tunnel closed before response"));
+    if (opts.signal?.aborted) {
+      fail(abortError());
+      return;
+    }
+    function processBuffer(): void {
+      if (finished || paused || processing) return;
+      processing = true;
+      try {
+        while (true) {
+          if (!headersDone) {
+            if (buf.length > MAX_RESPONSE_HEADER_BYTES) {
+              fail(new Error("Proxy response headers exceed size limit"));
+              return;
+            }
+            const block = readBlock(buf);
+            if (!block) return;
+            const parsed = parseStatus(block.head);
+            if (parsed.code >= 100 && parsed.code < 200) {
+              buf = block.rest;
+              continue;
+            }
+            statusCode = parsed.code;
+            statusText = parsed.text;
+            const lower = new Map(parsed.headers.map(([k, v]) => [k.toLowerCase(), v]));
+            const len = lower.get("content-length");
+            if (len !== undefined) {
+              const trimmed = len.trim();
+              const n = /^\d+$/.test(trimmed) ? Number(trimmed) : NaN;
+              if (!Number.isSafeInteger(n)) {
+                fail(new Error("Invalid Content-Length header in proxy response"));
+                return;
+              }
+              contentLength = n;
+            }
+            chunked = (lower.get("transfer-encoding") ?? "").toLowerCase().includes("chunked");
+            noBody = statusCode === 204 || statusCode === 304 || (opts.method ?? "GET").toUpperCase() === "HEAD";
+            headersDone = true;
+            buf = block.rest;
+            if (!handler.onHeaders(statusCode, headerPairsToBuffers(parsed.headers), resume, statusText)) {
+              finished = true;
+              detachSignals();
+              stream.destroy();
+              return;
+            }
+            if (noBody) {
+              complete();
+              return;
+            }
+            if (contentLength === 0 && !chunked) {
+              complete();
+              return;
+            }
+            continue;
+          }
+          if (chunked) {
+            if (chunkLeft === -1) {
+              const eol = buf.indexOf("\r\n");
+              if (eol === -1) {
+                if (buf.length > MAX_CHUNK_LINE_BYTES) fail(new Error("Proxy response chunk header too large"));
+                return;
+              }
+              if (eol > MAX_CHUNK_LINE_BYTES) {
+                fail(new Error("Proxy response chunk header too large"));
+                return;
+              }
+              chunkLeft = parseInt(buf.subarray(0, eol).toString("ascii").split(";")[0].trim(), 16);
+              if (!Number.isFinite(chunkLeft) || chunkLeft < 0) {
+                fail(new Error("bad chunked encoding"));
+                return;
+              }
+              buf = buf.subarray(eol + 2);
+              if (chunkLeft === 0) {
+                complete();
+                return;
+              }
+            }
+            if (buf.length < chunkLeft + 2) return;
+            const piece = buf.subarray(0, chunkLeft);
+            buf = buf.subarray(chunkLeft + 2);
+            if (piece.length && !handler.onData(piece)) {
+              pauseForBackpressure();
+              return;
+            }
+            chunkLeft = -1;
+            continue;
+          }
+          if (contentLength !== undefined) {
+            if (buf.length === 0) return;
+            const piece = buf.subarray(0, Math.min(contentLength, buf.length));
+            contentLength -= piece.length;
+            buf = buf.subarray(piece.length);
+            if (piece.length && !handler.onData(piece)) {
+              pauseForBackpressure();
+              return;
+            }
+            if (contentLength <= 0) {
+              complete();
+              return;
+            }
+            continue;
+          }
+          if (buf.length) {
+            const piece = buf;
+            buf = Buffer.alloc(0);
+            if (!handler.onData(piece)) {
+              pauseForBackpressure();
+              return;
+            }
+          } else {
+            return;
+          }
+        }
+      } catch (e) {
+        fail(e as Error);
+      } finally {
+        processing = false;
+      }
+    }
+    stream.on("data", (chunk: Buffer) => {
+      if (finished) return;
+      if (paused && buf.length + chunk.length > MAX_PAUSED_BUFFER_BYTES) {
+        fail(new Error("Proxy response buffer limit exceeded"));
+        return;
+      }
+      buf = Buffer.concat([buf, chunk]);
+      if (!paused) processBuffer();
     });
-    stream.on("error", (err) => handler.onError(err));
+    stream.on("end", () => {
+      if (finished) return;
+      if (!headersDone) {
+        fail(new Error("proxy tunnel closed before response"));
+      } else if (chunked || contentLength !== undefined) {
+        fail(new Error("proxy response ended before completion"));
+      } else {
+        complete();
+      }
+    });
+    stream.on("error", (err) => fail(err));
+    stream.setTimeout(opts.bodyTimeout ?? 60_000);
+    stream.on("timeout", () => fail(new Error("proxy response timed out")));
+    if (opts.signal) {
+      onAbortListener = () => fail(abortError());
+      opts.signal.addEventListener("abort", onAbortListener, { once: true });
+    }
     if (writeFirst && pending) stream.write(pending);
-    else if (buf.length) onData(Buffer.alloc(0));
+    if (buf.length) processBuffer();
   }
 }
-export function makeProxyDispatcher(proxyUrl: string): unknown {
+export function makeProxyDispatcher(proxyUrl: string | undefined, options?: { ciphers?: string }): unknown {
+  if (!proxyUrl) return new TunnelDispatcher(undefined, options);
   try {
     const scheme = new URL(proxyUrl).protocol.toLowerCase();
     if (scheme !== "http:" && scheme !== "https:" && scheme !== "socks5:" && scheme !== "socks5h:") return;
-    return new TunnelDispatcher(proxyUrl);
+    return new TunnelDispatcher(proxyUrl, options);
   } catch {
     return;
   }

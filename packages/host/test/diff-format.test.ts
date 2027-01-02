@@ -49,6 +49,23 @@ qux
     expect(r.ok).toBe(false);
     expect(r.errors[0]).toMatch(/SEARCH/);
   });
+  it("rejects malformed headers and unclosed blocks", () => {
+    const markerAsFile = `<<<<<<< SEARCH\nfoo\n=======\nbar\n>>>>>>> REPLACE`;
+    expect(parseDiff(markerAsFile).errors[0]).toMatch(/expected filename header/);
+    const missingOpen = `file.py\nfoo\n=======\nbar\n>>>>>>> REPLACE`;
+    expect(parseDiff(missingOpen).ok).toBe(false);
+    const unclosedSearch = `file.py\n<<<<<<< SEARCH\nfoo\n=======\nbar`;
+    expect(parseDiff(unclosedSearch).errors[0]).toMatch(/Unexpected EOF inside REPLACE/);
+    const noDivider = `file.py\n<<<<<<< SEARCH\nfoo`;
+    expect(parseDiff(noDivider).errors[0]).toMatch(/Unexpected EOF inside SEARCH/);
+  });
+  it("enforces input size, line, and block caps", () => {
+    expect(parseDiff("x".repeat(4 * 1024 * 1024 + 1)).errors[0]).toMatch(/4 MiB/);
+    expect(parseDiff("\n".repeat(100_001)).errors[0]).toMatch(/100,000 lines/);
+    const block = "f.txt\n<<<<<<< SEARCH\na\n=======\nb\n>>>>>>> REPLACE\n";
+    expect(parseDiff(block.repeat(501)).errors[0]).toMatch(/500 blocks/);
+    expect(parseDiff(block.repeat(500)).ok).toBe(true);
+  });
 });
 describe("applyDiff", () => {
   it("applies the parsed diff to a file map", () => {
@@ -92,5 +109,31 @@ anything
     const r = applyDiff({ files, diff });
     expect(r.ok).toBe(false);
     expect(r.errors[0]).toMatch(/not found|search text not found/);
+  });
+  it("applies multiple blocks to the same file sequentially", () => {
+    const files: Record<string, string> = { "a.ts": "one\ntwo\nthree\n" };
+    const diff = `a.ts
+<<<<<<< SEARCH
+one
+=======
+ONE
+>>>>>>> REPLACE
+a.ts
+<<<<<<< SEARCH
+three
+=======
+THREE
+>>>>>>> REPLACE`;
+    const r = applyDiff({ files, diff });
+    expect(r.ok).toBe(true);
+    expect(r.results).toHaveLength(2);
+    expect(r.files["a.ts"]).toBe("ONE\ntwo\nTHREE\n");
+  });
+  it("handles __proto__ as a diff filename without throwing", () => {
+    const diff = "__proto__\n<<<<<<< SEARCH\n=======\nnew\n>>>>>>> REPLACE\n";
+    const r = applyDiff({ files: {}, diff });
+    expect(r.ok).toBe(true);
+    expect(Object.prototype.hasOwnProperty.call(r.files, "__proto__")).toBe(true);
+    expect(Object.getOwnPropertyDescriptor(r.files, "__proto__")?.value).toBe("new");
   });
 });

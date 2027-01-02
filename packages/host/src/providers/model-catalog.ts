@@ -50,23 +50,51 @@ function extractDisplayName(rawName: unknown): string | undefined {
   }
   return trimmed;
 }
-function scanModelKeys(map: Map<string, OpenRouterModelInfo>, exacts: string[], suffixes: string[]): OpenRouterModelInfo | undefined {
+interface KeyIndexEntry {
+  value: OpenRouterModelInfo;
+  order: number;
+}
+interface ModelKeyIndex {
+  size: number;
+  exact: Map<string, KeyIndexEntry>;
+  suffix: Map<string, KeyIndexEntry>;
+}
+const keyIndexes = new WeakMap<Map<string, OpenRouterModelInfo>, ModelKeyIndex>();
+function getKeyIndex(map: Map<string, OpenRouterModelInfo>): ModelKeyIndex {
+  const cached = keyIndexes.get(map);
+  if (cached && cached.size === map.size) return cached;
+  const index: ModelKeyIndex = { size: map.size, exact: new Map(), suffix: new Map() };
+  let order = 0;
   for (const [key, value] of map) {
     const lk = normKey(key);
-    if (exacts.includes(lk)) return value;
-    for (const s of suffixes) if (lk.endsWith(`/${s}`)) return value;
+    const entry: KeyIndexEntry = { value, order };
+    if (!index.exact.has(lk)) index.exact.set(lk, entry);
+    let pos = lk.indexOf("/");
+    while (pos >= 0) {
+      const suffix = lk.slice(pos + 1);
+      if (!index.suffix.has(suffix)) index.suffix.set(suffix, entry);
+      pos = lk.indexOf("/", pos + 1);
+    }
+    order++;
   }
-  return;
+  keyIndexes.set(map, index);
+  return index;
+}
+function scanModelKeys(map: Map<string, OpenRouterModelInfo>, exacts: string[], suffixes: string[]): OpenRouterModelInfo | undefined {
+  const index = getKeyIndex(map);
+  let best: KeyIndexEntry | undefined;
+  for (const e of exacts) {
+    const hit = index.exact.get(e);
+    if (hit && (!best || hit.order < best.order)) best = hit;
+  }
+  for (const s of suffixes) {
+    const hit = index.suffix.get(s);
+    if (hit && (!best || hit.order < best.order)) best = hit;
+  }
+  return best?.value;
 }
 async function scanModelKeysAsync(map: Map<string, OpenRouterModelInfo>, exacts: string[], suffixes: string[]): Promise<OpenRouterModelInfo | undefined> {
-  let n = 0;
-  for (const [key, value] of map) {
-    const lk = normKey(key);
-    if (exacts.includes(lk)) return value;
-    for (const s of suffixes) if (lk.endsWith(`/${s}`)) return value;
-    if (++n % 2048 === 0) await yieldToEventLoop();
-  }
-  return;
+  return scanModelKeys(map, exacts, suffixes);
 }
 function lookupVariant(map: Map<string, OpenRouterModelInfo>, cand: string): OpenRouterModelInfo | undefined {
   const hit = map.get(cand);
@@ -249,6 +277,10 @@ export function parseOpenRouterCatalogue(json: unknown): Map<string, OpenRouterM
 }
 let infoIndex: Map<string, OpenRouterModelInfo> | undefined;
 let infoIndexPromise: Promise<Map<string, OpenRouterModelInfo> | undefined> | undefined;
+export function clearModelCatalogueCache(): void {
+  infoIndex = undefined;
+  infoIndexPromise = undefined;
+}
 function indexFromEntries(entries: OrBackEntry[]): Map<string, OpenRouterModelInfo> {
   return parseOpenRouterCatalogue({ data: entries });
 }
@@ -260,15 +292,22 @@ export async function getModelCatalogue(opts: { force?: boolean; proxyUrl?: stri
   }
   if (infoIndex) return infoIndex;
   if (!infoIndexPromise) {
-    infoIndexPromise = (async () => {
+    let taskRef: Promise<Map<string, OpenRouterModelInfo> | undefined> | undefined;
+    const task = (async () => {
       try {
         const entries = await getOrBackEntries({ force, proxyUrl: opts.proxyUrl });
-        if (entries?.length) infoIndex = indexFromEntries(entries);
+        if (entries?.length) {
+          const next = indexFromEntries(entries);
+          if (infoIndexPromise === taskRef) infoIndex = next;
+          return next;
+        }
         return infoIndex;
       } finally {
-        infoIndexPromise = undefined;
+        if (infoIndexPromise === taskRef) infoIndexPromise = undefined;
       }
     })();
+    taskRef = task;
+    infoIndexPromise = task;
   }
   return infoIndexPromise;
 }
@@ -388,7 +427,7 @@ function fingerprintKey(apiKey: string): string {
   }
 }
 function cacheSlugs(key: string, slugs: string[]): void {
-  slugCache.set(key, { at: Date.now(), slugs });
+  slugCache.set(key, { at: Date.now(), slugs: [...slugs] });
 }
 export function clearProviderSlugCache(): void {
   slugCache.clear();
@@ -399,16 +438,16 @@ export async function listProviderModelSlugs(source: SlugSource, proxyUrl?: stri
   const key = slugCacheKey(source);
   if (!force) {
     const hit = slugCache.get(key);
-    if (hit && Date.now() - hit.at < SLUG_CACHE_TTL_MS) return hit.slugs;
+    if (hit && Date.now() - hit.at < SLUG_CACHE_TTL_MS) return hit.slugs.slice();
   }
   const pending = slugInflight.get(key);
-  if (pending && !force) return pending;
+  if (pending && !force) return pending.then((slugs) => slugs.slice());
   let taskRef: Promise<string[]> | undefined;
   const task = (async () => {
     try {
       const fetched = await listOpenAICompatibleModels(source.baseUrl, source.kind, source.apiKey, proxyUrl);
       if (fetched === undefined) return [];
-      cacheSlugs(key, fetched);
+      if (slugInflight.get(key) === taskRef) cacheSlugs(key, fetched);
       return fetched;
     } finally {
       if (slugInflight.get(key) === taskRef) slugInflight.delete(key);

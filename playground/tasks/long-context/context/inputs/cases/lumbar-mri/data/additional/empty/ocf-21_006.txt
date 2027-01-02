@@ -1,0 +1,49 @@
+OCF-21 - Version C - page 2 
+Version C, pages 2 and 3 are attached to OCF-21 page 1 and used to bill for goods and services within the Minor Injury Guideline. 
+For all other goods and services attach Version A 
+or B. 
+Injuries and Sequelae 
+Description 
++Code 
+Providers 
+Regulated 
+(College Registration 
+Number) 
+Unregulated 
+(If applicable, or 
+blank) 
+*Hourly Rate 
+Ref 
+Last Name 
+A 
+B 
+C 
+*Type 
+First Name 
+D 
+E 
+F 
+Injury details are not required if they are the same as those on the Treatment 
+Confirmation Form (OCF-23) 
+*Refer to the User Manual at www.hcaiinfo.ca for coding. 
++ Refer to the User Manual at www.hcaiinfo.ca for coding. 
+Goods and Services Rendered (Minor Injury Guideline providers are required to declare the information requested below on every treatment, service and good delivered. Failure to provide this information may delay payment) 
+Date of Service 
+Description 
+Provider 
+Reference 
++Code 
+Quantity 
+MM 
+DD 
++Attribute 
++ Refer to the User Manual at www.hcaiinfo.ca for coding. 
+RESET 
+SAVE 
+For Insurer's Use 
++Measure 
+PRINT 
+AF-134E (2026) 
+@ King's Printer for Ontario 
+OCF-21 
+Page 6 of 7

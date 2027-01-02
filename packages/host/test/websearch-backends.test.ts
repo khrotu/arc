@@ -27,6 +27,10 @@ describe("parseExaResults", () => {
     expect(parseExaResults(undefined)).toEqual([]);
     expect(parseExaResults({ results: "nope" })).toEqual([]);
   });
+  it("falls back to the summary when text and highlights are absent", () => {
+    const out = parseExaResults({ results: [{ title: "S", url: "https://s.example/", summary: "sum" }] });
+    expect(out).toEqual([{ title: "S", snippet: "sum", url: "https://s.example/" }]);
+  });
 });
 describe("parseFirecrawlResults", () => {
   it("reads v2 data.web shape", () => {
@@ -54,6 +58,13 @@ describe("parseTavilyResults", () => {
   it("maps content snippets", () => {
     const out = parseTavilyResults({ results: [{ title: "A", url: "https://a.example/", content: "snippet here" }] });
     expect(out).toEqual([{ title: "A", snippet: "snippet here", url: "https://a.example/" }]);
+  });
+  it("collapses whitespace and clips long snippets to the exact max length", () => {
+    const collapsed = parseTavilyResults({ results: [{ title: "A", url: "https://a.example/", content: " a \n\t b " }] });
+    expect(collapsed[0].snippet).toBe("a b");
+    const long = parseTavilyResults({ results: [{ title: "T", url: "https://example.test/", content: "a ".repeat(2000) }] });
+    expect(long[0].snippet.length).toBe(1200);
+    expect(long[0].snippet.endsWith("...")).toBe(true);
   });
 });
 describe("backend requests", () => {

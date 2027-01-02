@@ -7,9 +7,9 @@ import { withRetry, policyFor } from "./retry.js";
 import { attributionHeaders, opencodeSessionHeader } from "./attribution.js";
 import { readBodyLimited, normalizeProviderBaseUrl } from "../security/network.js";
 import { redactSecrets } from "../security/redact.js";
-import { getLogger } from "../log/logger.js";
+import { getLogger, errText } from "../log/logger.js";
 import { anthropicMessagesUrl } from "./api-style.js";
-const LOG = getLogger("arc.host.provider");
+const LOG = getLogger("arc.host.provider.anthropic");
 const ANTHROPIC_EFFORT: Record<string, string | undefined> = {
   none: undefined,
   minimal: "low",
@@ -67,6 +67,11 @@ export function applyPromptCaching(body: Record<string, unknown>): Record<string
       messages[cutIdx] = { ...messages[cutIdx], content: markCacheControl(messages[cutIdx].content) };
       out.messages = messages;
     }
+    const last = messages[messages.length - 1];
+    if (last && Array.isArray(last.content) && last.content.some((b) => (b as ContentBlock)?.type === "tool_result")) {
+      messages[messages.length - 1] = { ...last, content: markCacheControl(last.content) };
+      out.messages = messages;
+    }
   }
   return out;
 }
@@ -119,9 +124,10 @@ async function streamAnthropicWithBase(req: StreamRequest, baseOverride: string)
     }
     return { role: m.role as "user" | "assistant", content: m.content };
   });
+  const maxTokens = req.maxTokens ?? Math.min(req.model.maxOutputTokens ?? 8192, 16_384);
   const body: Record<string, unknown> = {
     model: remoteModel,
-    max_tokens: req.maxTokens ?? 4096,
+    max_tokens: maxTokens,
     messages: conv,
     stream: true,
   };
@@ -144,6 +150,9 @@ async function streamAnthropicWithBase(req: StreamRequest, baseOverride: string)
     }
   }
   const cachedBody = applyPromptCaching(body);
+  const fetchAbort = new AbortController();
+  const timeoutSignal = AbortSignal.timeout(300_000);
+  const fetchSignal = req.signal ? AbortSignal.any([req.signal, timeoutSignal, fetchAbort.signal]) : AbortSignal.any([timeoutSignal, fetchAbort.signal]);
   const res = await withRetry(
     () => fetch(anthropicMessagesUrl(base), {
       method: "POST",
@@ -157,7 +166,7 @@ async function streamAnthropicWithBase(req: StreamRequest, baseOverride: string)
         ...opencodeSessionHeader(base, req.provider.kind, req.conversationId, undefined, req.workspaceRoot),
       },
       body: JSON.stringify(cachedBody),
-      signal: req.signal ? AbortSignal.any([req.signal, AbortSignal.timeout(300_000)]) : AbortSignal.timeout(300_000),
+      signal: fetchSignal,
       ...(req.proxyUrl ? { dispatcher: makeProxyDispatcher(req.proxyUrl) } : {}),
     }),
     policyFor(req.provider.kind),
@@ -242,7 +251,7 @@ async function streamAnthropicWithBase(req: StreamRequest, baseOverride: string)
               const blk = toolBlocks.get(j.index);
               if (blk) {
                 let args: Record<string, unknown> = {};
-                try { args = blk.json ? JSON.parse(blk.json) : {}; } catch { LOG.debug("Stream chunk skipped: malformed tool args"); }
+                try { args = blk.json ? JSON.parse(blk.json) : {}; } catch (e) { LOG.debug("Stream chunk skipped: malformed tool args for %s: %s", blk.name, errText(e)); }
                 q.push({ type: "tool_call", id: blk.id, name: resolveToolName(blk.name), args });
                 toolBlocks.delete(j.index);
               }
@@ -252,24 +261,26 @@ async function streamAnthropicWithBase(req: StreamRequest, baseOverride: string)
               if (j.usage) takeUsage(j.usage);
               emitUsage();
             } else if (j.type === "message_stop") {
+              emitUsage();
               q.push({ type: "done" });
               q.close();
               return;
             }
           } catch (e) {
             if (e instanceof StreamContentLimitError) throw e;
-            LOG.debug("Stream chunk skipped: malformed event");
+            LOG.debug("Stream chunk skipped: malformed event: %s", errText(e));
           }
         }
       }
     } catch (e) {
       if (!aborted) q.push({ type: "error", message: (e as Error).message });
     } finally {
+      if (usage) emitUsage();
       q.close();
     }
   })();
   return {
     events: q,
-    abort: () => { aborted = true; q.close(); },
+    abort: () => { aborted = true; fetchAbort.abort(); q.close(); },
   };
 }

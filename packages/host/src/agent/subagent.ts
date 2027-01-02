@@ -1,7 +1,7 @@
 import { Agent, type AgentEventSink, type AgentOptions } from "./agent.js";
 import { ModelRegistry } from "../routing/registry.js";
 import { CheckpointStore } from "../checkpoint/store.js";
-import { pickModel } from "../routing/router.js";
+import { pickModel, fitsModelPrice } from "../routing/router.js";
 import { subagentTierFor } from "../routing/handoff.js";
 import { ModeRegistry } from "../modes/index.js";
 import { DEFAULT_APPROVALS } from "../approvals/index.js";
@@ -27,6 +27,18 @@ export interface SubagentResult {
   steps: ProcessStep[];
   todo: TodoItem[];
   model?: { id: string; label: string; remoteModel?: string };
+}
+export interface SubagentUsage {
+  prompt: number;
+  completion: number;
+  cost: number;
+  thinking?: number;
+  cacheRead?: number;
+  cacheWrite?: number;
+  cacheReadCost?: number;
+  costIn?: number;
+  costOut?: number;
+  modelId?: string;
 }
 function primaryRemoteModel(model: ModelDescriptor): string | undefined {
   let best: { priority: number; remoteModel: string } | undefined;
@@ -75,7 +87,7 @@ export function baseCommand(cmd: string): string {
   return chain.length > 0 ? chain[chain.length - 1] : "";
 }
 export function commandSegments(cmd: string): string[] {
-  const segs = cmd.split(/;|\r?\n|\|\||\||&&/).map((s) => s.trim()).filter(Boolean);
+  const segs = cmd.split(/;|\r?\n|\|\||\||&&|&/).map((s) => s.trim()).filter(Boolean);
   const extra: string[] = [];
   for (const s of segs) {
     for (const m of s.matchAll(/\$\(([^()]*)\)/g)) {
@@ -125,31 +137,39 @@ export class SubagentRunner {
     askParent?: (question: string, options: string[]) => Promise<string>,
     onStep?: (steps: ProcessStep[]) => void,
     onApprovalRequest?: (description: string) => void,
-    onUsage?: (usage: { prompt: number; completion: number; cost: number }) => void,
+    onUsage?: (usage: SubagentUsage) => void,
   ): Promise<SubagentResult> {
     const childParent = askParent
       ? ({ askFromSubagent: (q: string, o: string[]) => askParent(q, o) } as unknown as Agent)
       : undefined;
     const tier = spec.tier ?? subagentTierFor(parent);
+    const capsText = [
+      spec.maxCostPer1mIn !== undefined ? `max $${spec.maxCostPer1mIn}/1M input` : "",
+      spec.maxCostPer1mOut !== undefined ? `max $${spec.maxCostPer1mOut}/1M output` : "",
+    ].filter(Boolean).join(", ");
+    const explicit = spec.modelId ? this.registry.get(spec.modelId) : undefined;
+    if (spec.modelId && !explicit) {
+      return { ok: false, output: `Model '${spec.modelId}' not found.`, steps: [], todo: [] };
+    }
+    if (spec.modelId && explicit && !fitsModelPrice(this.registry, explicit, spec)) {
+      return { ok: false, output: `Model ${explicit.label} exceeds the requested price caps (${capsText}).`, steps: [], todo: [] };
+    }
     const model = spec.modelId
-      ? this.registry.get(spec.modelId)
+      ? explicit
       : pickModel(this.registry, {
         tier,
         maxCostPer1mIn: spec.maxCostPer1mIn,
         maxCostPer1mOut: spec.maxCostPer1mOut,
       });
     if (!model) {
-      const caps = [
-        spec.maxCostPer1mIn !== undefined ? `max $${spec.maxCostPer1mIn}/1M input` : "",
-        spec.maxCostPer1mOut !== undefined ? `max $${spec.maxCostPer1mOut}/1M output` : "",
-      ].filter(Boolean).join(", ");
-      return { ok: false, output: `No model available for tier ${tier}${caps ? ` (${caps})` : ""}.`, steps: [], todo: [] };
+      return { ok: false, output: `No model available for tier ${tier}${capsText ? ` (${capsText})` : ""}.`, steps: [], todo: [] };
     }
     if (!this.registry.providersFor(model.id).length) {
       return { ok: false, output: `Model ${model.label} has no enabled providers.`, steps: [], todo: [] };
     }
     const collected: ProcessStep[] = [];
     const todos: TodoItem[] = [];
+    let lastError: string | undefined;
     const sink: AgentEventSink = {
       message: () => {},
       assistantDelta: () => {},
@@ -159,7 +179,9 @@ export class SubagentRunner {
         onStep?.(steps);
       },
       turnStart: () => {},
-      turnEnd: () => {},
+      turnEnd: (_turnId, ok, error) => {
+        if (!ok) lastError = error ?? "subagent turn failed";
+      },
       usage: () => {},
       handoff: () => {},
       todo: (items) => { todos.length = 0; todos.push(...items); },
@@ -206,7 +228,7 @@ export class SubagentRunner {
     };
     const modeReg = this.modeRegistry ?? new ModeRegistry(ctx.root);
     const agent = new Agent(this.registry, this.store, sink, {
-      systemPrompt: spec.instructions,
+      systemPrompt: `${spec.instructions}\n\nWork autonomously and verify before finishing. Return a concise report with status, findings, and files touched.`,
       enabledTools: new Set([...Object.keys(tools.tools), "subagent.askParent"]),
       workspaceRoot: ctx.root,
       mode: "code",
@@ -228,12 +250,24 @@ export class SubagentRunner {
       let prompt = 0;
       let completion = 0;
       let cost = 0;
+      let thinking = 0;
+      let cacheRead = 0;
+      let cacheWrite = 0;
+      let cacheReadCost = 0;
+      let costIn = 0;
+      let costOut = 0;
       for (const u of Object.values(usage)) {
         prompt += u.prompt ?? 0;
         completion += u.completion ?? 0;
         cost += u.cost ?? 0;
+        thinking += u.thinking ?? 0;
+        cacheRead += u.cacheRead ?? 0;
+        cacheWrite += u.cacheWrite ?? 0;
+        cacheReadCost += u.cacheReadCost ?? 0;
+        costIn += u.costIn ?? 0;
+        costOut += u.costOut ?? 0;
       }
-      onUsage({ prompt, completion, cost });
+      onUsage({ prompt, completion, cost, thinking, cacheRead, cacheWrite, cacheReadCost, costIn, costOut, modelId: model.id });
     }
     const all = agent.getMessages();
     const assistantTexts = all.filter((m) => m.role === "assistant" && m.content?.trim()).map((m) => m.content);
@@ -244,7 +278,9 @@ export class SubagentRunner {
       finalText = last ? `(no summary; last tool output)\n${last.slice(0, 2000)}` : "(subagent produced no output)";
     }
     const remoteModel = primaryRemoteModel(model);
-    return { ok: true, output: finalText, steps: collected, todo: todos, model: { id: model.id, label: model.label, ...(remoteModel ? { remoteModel } : {}) } };
+    const modelInfo = { id: model.id, label: model.label, ...(remoteModel ? { remoteModel } : {}) };
+    if (lastError) return { ok: false, output: lastError, steps: collected, todo: todos, model: modelInfo };
+    return { ok: true, output: finalText, steps: collected, todo: todos, model: modelInfo };
   }
   async runBatch(
     specs: SubagentSpec[],
@@ -253,7 +289,7 @@ export class SubagentRunner {
     askParent?: (question: string, options: string[]) => Promise<string>,
     onStep?: (steps: ProcessStep[]) => void,
     onApprovalRequest?: (description: string) => void,
-    onUsage?: (usage: { prompt: number; completion: number; cost: number }) => void,
+    onUsage?: (usage: SubagentUsage) => void,
   ): Promise<SubagentResult[]> {
     if (specs.length > 5) throw new Error(`runBatch supports at most 5 subagents (got ${specs.length})`);
     return Promise.all(specs.map((spec) => this.run(spec, parent, ctx, askParent, onStep, onApprovalRequest, onUsage)));

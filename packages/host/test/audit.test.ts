@@ -1,10 +1,17 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, afterEach } from "vitest";
 import * as os from "node:os";
 import * as path from "node:path";
 import * as fs from "node:fs/promises";
 import { appendAuditEntry, clearAuditHeadCache, configureAuditSecurity, readAuditLog, verifyAuditChain, verifyAuditLogFile, auditLogPath } from "../src/audit/audit";
+const roots: string[] = [];
+afterEach(async () => {
+  clearAuditHeadCache();
+  await Promise.all(roots.splice(0).map((root) => fs.rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })));
+});
 async function tmpRoot(): Promise<string> {
-  return fs.mkdtemp(path.join(os.tmpdir(), "arc-audit-"));
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "arc-audit-"));
+  roots.push(root);
+  return root;
 }
 describe("audit log hash chain", () => {
   it("appends entries with a chained sha-256 hash", async () => {
@@ -142,6 +149,20 @@ describe("audit log hash chain", () => {
       configureAuditSecurity({});
     }
   });
+  it("rejects algorithm downgrade when verifying with an HMAC key", async () => {
+    const root = await tmpRoot();
+    configureAuditSecurity({ getKey: async () => "correct-key" });
+    try {
+      await appendAuditEntry(root, "tool_call", { path: "a.ts" });
+      const entries = await readAuditLog(auditLogPath(root));
+      entries[0].algorithm = "sha256";
+      const result = verifyAuditChain(entries, "correct-key");
+      expect(result.ok).toBe(false);
+      expect(result.reason).toContain("downgrade");
+    } finally {
+      configureAuditSecurity({});
+    }
+  });
   it("fails verification when the HMAC key is wrong", async () => {
     const root = await tmpRoot();
     configureAuditSecurity({ getKey: async () => "correct-key" });
@@ -165,5 +186,68 @@ describe("audit log hash chain", () => {
     const swapped = [entries[1], entries[0]];
     const result = verifyAuditChain(swapped);
     expect(result.ok).toBe(false);
+  });
+  it("keeps the chain valid across a concurrent burst and removes the lock file", async () => {
+    const root = await tmpRoot();
+    const results = await Promise.all(Array.from({ length: 25 }, (_, i) => appendAuditEntry(root, "burst", { i })));
+    expect(results).toHaveLength(25);
+    const entries = await readAuditLog(auditLogPath(root));
+    expect(entries.map((e) => e.seq).sort((a, b) => a - b)).toEqual(Array.from({ length: 25 }, (_, i) => i));
+    expect(verifyAuditChain(entries).ok).toBe(true);
+    await expect(fs.stat(`${auditLogPath(root)}.lock`)).rejects.toThrow();
+  });
+  it("truncates non-JSON-serializable entry data instead of failing the append", async () => {
+    const root = await tmpRoot();
+    const entry = await appendAuditEntry(root, "weird", BigInt(123));
+    expect(entry.data).toEqual({ truncated: true, preview: "123" });
+    const entries = await readAuditLog(auditLogPath(root));
+    expect(verifyAuditChain(entries).ok).toBe(true);
+  });
+});
+describe("audit head persistence and data caps", () => {
+  it("persists the final head after a concurrent burst with HMAC", async () => {
+    const root = await tmpRoot();
+    let head: string | undefined;
+    configureAuditSecurity({
+      getKey: async () => "test-key",
+      getHead: async () => head,
+      setHead: async (_root, hash) => { head = hash; },
+    });
+    try {
+      await Promise.all(Array.from({ length: 6 }, (_, i) => appendAuditEntry(root, "burst", { i })));
+      const result = await verifyAuditLogFile(auditLogPath(root), root);
+      expect(result.ok).toBe(true);
+      expect(result.entries).toBe(6);
+      expect(head).toBeDefined();
+    } finally {
+      configureAuditSecurity({});
+    }
+  });
+  it("reports an anchor mismatch reason when the head differs from the last entry", async () => {
+    const root = await tmpRoot();
+    configureAuditSecurity({
+      getKey: async () => "test-key",
+      getHead: async () => "f".repeat(64),
+      setHead: async () => {},
+    });
+    try {
+      await appendAuditEntry(root, "tool_call", { path: "a.ts" });
+      const result = await verifyAuditLogFile(auditLogPath(root), root);
+      expect(result.ok).toBe(false);
+      expect(result.reason).toContain("anchor");
+    } finally {
+      configureAuditSecurity({});
+    }
+  });
+  it("measures the entry data cap in UTF-8 bytes and preserves surrogate boundaries", async () => {
+    const root = await tmpRoot();
+    const entry = await appendAuditEntry(root, "big", { blob: "\ud83d\ude00".repeat(30_000) });
+    const parsed = JSON.parse((await fs.readFile(auditLogPath(root), "utf-8")).trim()) as { data: { truncated?: boolean; preview?: string } };
+    expect(entry.data).toMatchObject({ truncated: true });
+    expect(parsed.data.truncated).toBe(true);
+    expect(typeof parsed.data.preview).toBe("string");
+    expect(Buffer.byteLength(parsed.data.preview ?? "", "utf-8")).toBeLessThanOrEqual(64 * 1024);
+    const entries = await readAuditLog(auditLogPath(root));
+    expect(verifyAuditChain(entries).ok).toBe(true);
   });
 });

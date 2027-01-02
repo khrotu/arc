@@ -1,7 +1,8 @@
-import { describe, it, expect, beforeEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { ModelRegistry } from "../src/routing/registry";
 import { pickProvider, pickModel, modelPricing, routeWithFailover, routeStream, recordFailure, recordSuccess, resetFailures, resetAffinity, StallError, withProviderOverrides, estimateCost } from "../src/routing/router";
 import { perf } from "../src/routing/performance";
+import { nextModelForHandoff, subagentTierFor, type HandoffRecord } from "../src/routing/handoff";
 import { AsyncEventQueue } from "../src/util/stream";
 import type { ModelDescriptor, ProviderConfig } from "../src/protocol/protocol";
 import type { StreamEvent, StreamHandle } from "../src/providers/transport";
@@ -28,6 +29,7 @@ function makeStream(events: StreamEvent[]): StreamHandle {
   return { events: q, abort: () => q.close() };
 }
 beforeEach(() => { perf.resetAll(); resetAffinity(); });
+afterEach(() => { vi.restoreAllMocks(); });
 describe("ModelRegistry", () => {
   it("returns current model and falls back to a tier default", () => {
     const r = new ModelRegistry();
@@ -63,6 +65,48 @@ describe("ModelRegistry", () => {
     r.removeProvider("p1");
     expect(r.get("m1")!.providers).toHaveLength(1);
   });
+  it("normalizes and copies models on upsert", () => {
+    const r = new ModelRegistry();
+    const m = makeModel({ id: "um", label: "U", tier: "heavy" as unknown as ModelDescriptor["tier"] });
+    r.upsertModel(m);
+    m.label = "mutated";
+    expect(r.get("um")?.tier).toBe("max");
+    expect(r.get("um")?.label).toBe("U");
+  });
+  it("validates setCurrent, clears current on removal, and resets performance on provider upsert", () => {
+    const r = new ModelRegistry();
+    r.load({
+      models: [makeModel({ id: "a", tier: "high" }), makeModel({ id: "b", tier: "medium" })],
+      providers: [makeProvider({ id: "p1" })],
+      currentModelId: "b",
+    });
+    expect(r.getCurrent()?.id).toBe("b");
+    expect(() => r.setCurrent("missing")).toThrow(/Unknown model/);
+    r.setCurrent("a");
+    expect(r.getCurrent()?.id).toBe("a");
+    r.removeModel("a");
+    expect(r.get("a")).toBeUndefined();
+    expect(r.getCurrent()?.id).toBe("b");
+    perf.recordFailure("p1", "b");
+    expect(perf.score("p1", "b")).toBeLessThan(90);
+    r.upsertProvider(makeProvider({ id: "p1" }));
+    expect(perf.score("p1", "b")).toBe(90);
+  });
+  it("pickModel prefers a valid preferred model only when it fits tier and price", () => {
+    const r = new ModelRegistry();
+    r.load({
+      models: [
+        makeModel({ id: "pricy-first", tier: "high", costPer1mIn: 10, costPer1mOut: 10 }),
+        makeModel({ id: "pref", tier: "high", costPer1mIn: 5, costPer1mOut: 10 }),
+        makeModel({ id: "cheap", tier: "high", costPer1mIn: 1, costPer1mOut: 2 }),
+        makeModel({ id: "other", tier: "low" }),
+      ],
+      providers: [makeProvider({ id: "p1" })],
+    });
+    expect(pickModel(r, { tier: "high", preferModelId: "pref" })?.id).toBe("pref");
+    expect(pickModel(r, { tier: "high", preferModelId: "other" })?.id).toBe("pricy-first");
+    expect(pickModel(r, { tier: "high", preferModelId: "pref", maxCostPer1mIn: 3 })?.id).toBe("cheap");
+  });
 });
 describe("pickProvider", () => {
   it("returns highest-priority enabled provider", () => {
@@ -87,6 +131,19 @@ describe("pickProvider", () => {
     const refs = [{ id: "p1", kind: "openai-compatible" as const, priority: 0 }];
     r.load({ models: [makeModel({ providers: refs })], providers: [makeProvider({ id: "p1" })] });
     expect(pickProvider(r, r.get("m1")!)?.provider.id).toBe("p1");
+  });
+  it("selects weighted providers using the random threshold", () => {
+    const r = new ModelRegistry();
+    const refs = [
+      { id: "p1", kind: "openai-compatible" as const, priority: 0, weight: 1 },
+      { id: "p2", kind: "openai-compatible" as const, priority: 1, weight: 99 },
+    ];
+    r.load({ models: [makeModel({ providers: refs })], providers: [makeProvider({ id: "p1" }), makeProvider({ id: "p2" })] });
+    const random = vi.spyOn(Math, "random");
+    random.mockReturnValue(0.001);
+    expect(pickProvider(r, r.get("m1")!)?.provider.id).toBe("p1");
+    random.mockReturnValue(0.5);
+    expect(pickProvider(r, r.get("m1")!)?.provider.id).toBe("p2");
   });
 });
 describe("routeWithFailover", () => {
@@ -174,6 +231,41 @@ describe("routeStream", () => {
     expect(evs.some((e) => e.type === "tool_call")).toBe(true);
     expect(evs.some((e) => e.type === "ping")).toBe(false);
   });
+  it("fails over and aborts the raw stream when the first event is an error", async () => {
+    const r = new ModelRegistry();
+    r.load({ models: [makeModel()], providers: [makeProvider({ id: "p1" }), makeProvider({ id: "p2" })] });
+    let aborted = false;
+    const h = await routeStream(r, r.get("m1")!, async (d) => {
+      if (d.provider.id === "p1") {
+        return {
+          events: (async function* () { yield { type: "error", message: "boom" } as StreamEvent; })(),
+          abort: () => { aborted = true; },
+        };
+      }
+      return makeStream([{ type: "text", delta: "ok" }, { type: "done" }]);
+    });
+    expect(aborted).toBe(true);
+    const evs: StreamEvent[] = [];
+    for await (const e of h.events) evs.push(e);
+    expect(evs.some((e) => e.type === "text" && (e as { delta: string }).delta === "ok")).toBe(true);
+    expect(perf.score("p1", "m1")).toBeLessThan(90);
+  });
+  it("emits an error and aborts when a stream stalls after its first event", async () => {
+    const r = new ModelRegistry();
+    r.load({ models: [makeModel()], providers: [makeProvider({ id: "p1" })] });
+    let aborted = false;
+    const h = await routeStream(r, r.get("m1")!, async () => {
+      const q = new AsyncEventQueue<StreamEvent>();
+      setTimeout(() => q.push({ type: "text", delta: "start" }), 0);
+      return { events: q, abort: () => { aborted = true; q.close(); } };
+    }, { stallMs: 40, firstByteMs: 1000 });
+    const evs: StreamEvent[] = [];
+    for await (const e of h.events) evs.push(e);
+    const err = evs.find((e) => e.type === "error") as { message: string } | undefined;
+    expect(err?.message).toContain("Provider p1 stalled (40ms)");
+    expect(aborted).toBe(true);
+    expect(evs.at(-1)?.type).toBe("error");
+  });
 });
 describe("provider affinity", () => {
   it("prefers the explicit provider over priority order", () => {
@@ -252,6 +344,107 @@ describe("provider affinity", () => {
     }, { preferProviderId: "p2" });
     expect(out).toBe("recovered");
     expect(order).toEqual(["p2", "p1"]);
+  });
+});
+describe("routing key handling", () => {
+  it("uses a single apiKeys entry when apiKey is unset", async () => {
+    const r = new ModelRegistry();
+    const model = makeModel({
+      id: "m-key",
+      providers: [{ id: "pk", kind: "openai-compatible", priority: 0 }],
+    });
+    const provider = makeProvider({ id: "pk", apiKeys: ["only-key"] });
+    r.load({ models: [model], providers: [provider] });
+    let seen: string | undefined;
+    const out = await routeWithFailover(r, r.get("m-key")!, async (d) => {
+      seen = d.provider.apiKey;
+      return "ok";
+    });
+    expect(out).toBe("ok");
+    expect(seen).toBe("only-key");
+  });
+  it("rotates through apiKeys on auth failures", async () => {
+    const r = new ModelRegistry();
+    const model = makeModel({
+      id: "m-rot",
+      providers: [{ id: "pr", kind: "openai-compatible", priority: 0 }],
+    });
+    const provider = makeProvider({ id: "pr", apiKeys: ["k1", "k2"] });
+    r.load({ models: [model], providers: [provider] });
+    const seen: (string | undefined)[] = [];
+    const out = await routeWithFailover(r, r.get("m-rot")!, async (d) => {
+      seen.push(d.provider.apiKey);
+      if (d.provider.apiKey === "k1") throw new Error("401 unauthorized");
+      return "ok";
+    });
+    expect(out).toBe("ok");
+    expect(seen).toEqual(["k1", "k2"]);
+  });
+});
+describe("routing stall accounting", () => {
+  it("records a first-byte timeout stall only once", async () => {
+    const r = new ModelRegistry();
+    const pid = `p-stall-${Date.now()}`;
+    const mid = "m-stall";
+    const model = makeModel({ id: mid, providers: [{ id: pid, kind: "openai-compatible", priority: 0 }] });
+    r.load({ models: [model], providers: [makeProvider({ id: pid })] });
+    perf.resetAll();
+    let closed = false;
+    const pending = new Promise<IteratorResult<StreamEvent>>(() => {});
+    const handle = {
+      events: { [Symbol.asyncIterator]: () => ({ next: () => pending, return: async () => ({ value: undefined, done: true }) }) },
+      abort: () => { closed = true; },
+    };
+    await expect(routeStream(r, r.get(mid)!, async () => handle, { firstByteMs: 30, stallMs: 1000 })).rejects.toThrow();
+    expect(closed).toBe(true);
+    expect(perf.score(pid, mid)).toBe(70);
+  });
+});
+describe("handoff policy", () => {
+  function handoffRegistry(): ModelRegistry {
+    const r = new ModelRegistry();
+    r.load({
+      models: [
+        makeModel({ id: "low", tier: "low" }),
+        makeModel({ id: "medium", tier: "medium" }),
+        makeModel({ id: "high", tier: "high" }),
+        makeModel({ id: "max", tier: "max" }),
+      ],
+      providers: [],
+    });
+    return r;
+  }
+  const record = (direction: HandoffRecord["direction"], from: string, to: string, cost: number, ts = Date.now()): HandoffRecord => ({
+    turnId: "t1", direction, fromModelId: from, toModelId: to, reason: "test", ts, costIncurred: cost,
+  });
+  it("enforces maxEscalations and the cost ceiling", () => {
+    const r = handoffRegistry();
+    const medium = r.get("medium")!;
+    const policy = { maxEscalations: 1, costCeiling: 5, confidenceThreshold: 0.4 };
+    expect(nextModelForHandoff(r, medium, "escalate", policy, [], {})?.id).toBe("high");
+    expect(nextModelForHandoff(r, medium, "escalate", policy, [record("escalate", "low", "medium", 0.5)], {})).toBeUndefined();
+    expect(nextModelForHandoff(r, medium, "escalate", { ...policy, maxEscalations: 3 }, [record("escalate", "low", "medium", 5)], {})).toBeUndefined();
+    expect(nextModelForHandoff(r, medium, "de-escalate", { ...policy, maxEscalations: 0 }, [], {})?.id).toBe("low");
+  });
+  it("ignores non-finite costs and blocks rapid bounce-back", () => {
+    const r = handoffRegistry();
+    const max = r.get("max")!;
+    const policy = { maxEscalations: 3, costCeiling: 5, confidenceThreshold: 0.4 };
+    const nanCost = { ...record("escalate", "medium", "max", 0), costIncurred: Number.NaN };
+    const tight = { ...policy, costCeiling: 3 };
+    expect(nextModelForHandoff(r, max, "de-escalate", tight, [nanCost, record("escalate", "medium", "max", 4)], {})).toBeUndefined();
+    expect(nextModelForHandoff(r, max, "de-escalate", tight, [nanCost], {})?.id).toBe("high");
+    const bounce = record("escalate", "high", "max", 0);
+    expect(nextModelForHandoff(r, max, "de-escalate", policy, [bounce], {})).toBeUndefined();
+    const oldBounce = { ...bounce, ts: Date.now() - 61_000 };
+    expect(nextModelForHandoff(r, max, "de-escalate", policy, [oldBounce], {})?.id).toBe("high");
+  });
+  it("derives subagent tiers from hints or the next tier down", () => {
+    const r = handoffRegistry();
+    expect(subagentTierFor(r.get("high")!, "low")).toBe("low");
+    expect(subagentTierFor(r.get("high")!, "nonsense" as never)).toBe("medium");
+    expect(subagentTierFor(r.get("high")!)).toBe("medium");
+    expect(subagentTierFor(r.get("low")!)).toBe("low");
   });
 });
 describe("recordFailure / recordSuccess", () => {

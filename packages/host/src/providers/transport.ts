@@ -206,7 +206,7 @@ function styleFallbackTransport(provider: import("../protocol/protocol.js").Prov
           const msg = (e as Error)?.message ?? String(e);
           if ((e as Error)?.name === "AbortError" || i === attempts.length - 1 || !isApiStyleMismatch(msg, style)) throw e;
           caps.markUnsupported(modelKey, style);
-          LOG.info("Provider API style fallback used: %s %s", modelKey, style);
+          LOG.debug("Provider API style %s failed for %s; falling back to %s: %s", style, modelKey, attempts[i + 1], msg);
         }
       }
       throw lastErr;

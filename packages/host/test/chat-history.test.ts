@@ -1,4 +1,4 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import { ChatHistory } from "../src/chat/chat";
 describe("ChatHistory", () => {
   it("creates a chat on demand and tracks the current id", () => {
@@ -21,15 +21,18 @@ describe("ChatHistory", () => {
     expect(h.list().length).toBe(2);
   });
   it("renames a chat and bumps its updatedAt", () => {
-    const h = new ChatHistory();
-    const a = h.create("old");
-    const before = a.updatedAt;
-    return new Promise<void>((resolve) => setTimeout(() => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(1_000);
+      const h = new ChatHistory();
+      const a = h.create("old");
+      vi.setSystemTime(2_000);
       h.rename(a.id, "new");
       expect(h.list()[0].title).toBe("new");
-      expect(h.list()[0].updatedAt).toBeGreaterThanOrEqual(before);
-      resolve();
-    }, 5));
+      expect(h.list()[0].updatedAt).toBe(2_000);
+    } finally {
+      vi.useRealTimers();
+    }
   });
   it("removes a chat and re-points current to a sibling if needed", () => {
     const h = new ChatHistory();
@@ -69,20 +72,23 @@ describe("ChatHistory", () => {
     h.setSteps(id, steps);
     expect(h.getSteps(id).length).toBe(40);
   });
-  it("drops orphaned leading tool messages when byte-trimming messages", () => {
+  it("repairs trimmed tool chains and drops orphaned leading tool messages", () => {
     const h = new ChatHistory();
     const id = h.create("trim").id;
-    const big = "x".repeat(1024 * 1024);
     const msgs = [
-      { id: "u1", role: "user", content: "first", ts: 1 },
-      { id: "a1", role: "assistant", content: "tool time", toolCalls: [{ id: "t1", name: "x", args: {} }], ts: 2 },
-      { id: "r1", role: "tool", content: big, toolCallId: "t1", ts: 3 },
-      { id: "u2", role: "user", content: "more", ts: 4 },
+      { id: "t0", role: "tool", content: "orphan result", toolCallId: "missing", ts: 1 },
+      { id: "u1", role: "user", content: "first", ts: 2 },
+      {
+        id: "a1", role: "assistant", content: "", ts: 3,
+        toolCalls: [{ id: "t1", name: "x", args: {} }, { id: "t2", name: "y", args: {} }],
+      },
+      { id: "r1", role: "tool", content: "result", toolCallId: "t1", ts: 4 },
+      { id: "u2", role: "user", content: "latest", ts: 5 },
     ];
     h.setMessages(id, msgs);
-    const kept = h.getMessages(id) as { role?: string }[];
-    expect(kept.length).toBeGreaterThan(0);
-    expect(kept[0].role).not.toBe("tool");
+    const kept = h.getMessages(id) as { id: string; role?: string; toolCalls?: { id: string }[] }[];
+    expect(kept.map((m) => m.id)).toEqual(["u1", "a1", "r1", "u2"]);
+    expect(kept.find((m) => m.id === "a1")?.toolCalls?.map((tc) => tc.id)).toEqual(["t1"]);
   });
   it("searches message text, tool names, and tool args", () => {
     const h = new ChatHistory();
@@ -101,6 +107,7 @@ describe("ChatHistory", () => {
     expect(byTitle.length).toBe(1);
     expect(byTitle[0].matches[0]).toEqual({ index: -1, text: "auth work" });
     expect(h.search("no-such-thing-zzz")).toEqual([]);
+    expect(h.search("   ")).toEqual([]);
   });
   it("importChat validates, dedups, and sanitizes metadata", () => {
     const h = new ChatHistory();
@@ -109,6 +116,12 @@ describe("ChatHistory", () => {
     expect(h.importChat(meta, [{ role: "user", content: "hi" }] as never)).toBe(true);
     expect(h.importChat(meta, [])).toBe(false);
     expect(h.list().find((c) => c.id === "m1")?.cost).toBe(1.5);
+  });
+  it("rejects imports beyond the 1000-chat cap", () => {
+    const h = new ChatHistory();
+    for (let i = 0; i < 1000; i++) h.create(`Chat ${i}`);
+    expect(h.importChat({ id: "overflow", title: "Overflow", createdAt: 1, updatedAt: 2, cost: 0 }, [])).toBe(false);
+    expect(h.list()).toHaveLength(1000);
   });
   it("prompt token setters floor values and only raise the max", () => {
     const h = new ChatHistory();
@@ -121,5 +134,49 @@ describe("ChatHistory", () => {
     expect(h.list()[0].promptTokens).toBe(10);
     h.bumpPromptTokens(id, 50);
     expect(h.list()[0].promptTokens).toBe(50);
+  });
+});
+describe("chat history load and sanitize", () => {
+  it("drops data and currentId for chats cut by the 1000-chat cap", () => {
+    const h = new ChatHistory();
+    const chats: { id: string; title: string; createdAt: number; updatedAt: number; cost: number }[] = [
+      { id: "dropped", title: "Old", createdAt: 0, updatedAt: 0, cost: 0 },
+    ];
+    const messages: Record<string, unknown[]> = { dropped: [{ id: "m0", role: "user", content: "secret", ts: 0 }] };
+    for (let i = 1; i <= 1000; i++) {
+      chats.push({ id: `c${i}`, title: `C${i}`, createdAt: i, updatedAt: i, cost: 0 });
+      messages[`c${i}`] = [{ id: `m${i}`, role: "user", content: `hi ${i}`, ts: i }];
+    }
+    h.load({
+      chats,
+      currentId: "dropped",
+      messages,
+      steps: { dropped: [{ id: "s0" }] },
+      turnStats: { dropped: { t: { startTs: 1, prompt: 1, completion: 0, thinking: 0, cost: 0 } } },
+    });
+    expect(h.current()).toBe("c1000");
+    expect(h.getMessages("dropped")).toEqual([]);
+    expect(h.snapshot().messages.dropped).toBeUndefined();
+    expect(h.getTurnStats("dropped")).toEqual({});
+  });
+  it("sanitizes malformed turn stats and never sets negative prompt tokens", () => {
+    const h = new ChatHistory();
+    h.load({
+      chats: [{ id: "x", title: "X", createdAt: 1, updatedAt: 1, cost: 0 }],
+      currentId: "x",
+      turnStats: {
+        x: { a: { startTs: 1, prompt: "bad" as never, completion: 2.9, thinking: -3, cost: "bad" as never } as never },
+      },
+    });
+    const rec = h.getTurnStats("x").a;
+    expect(rec.prompt).toBe(0);
+    expect(rec.completion).toBe(2);
+    expect(rec.thinking).toBe(0);
+    expect(rec.cost).toBe(0);
+    const id = h.create().id;
+    h.bumpPromptTokens(id, -5);
+    expect(h.list().find((c) => c.id === id)?.promptTokens).toBeUndefined();
+    h.bumpPromptTokens(id, 7.8);
+    expect(h.list().find((c) => c.id === id)?.promptTokens).toBe(7);
   });
 });

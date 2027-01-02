@@ -59,13 +59,18 @@ export async function generateDependencyGraph(workspaceRoot: string): Promise<De
     .filter((f) => PATTERNS.some((p) => p.ext.test(path.extname(f))))
     .map((f) => relPosix(workspaceRoot, f));
   const fileSet = new Set(parseable);
+  const importedByMap = new Map<string, string[]>();
+  for (const [f, deps] of imports) {
+    for (const dep of deps) {
+      if (!fileSet.has(dep)) continue;
+      const list = importedByMap.get(dep);
+      if (list) list.push(f);
+      else importedByMap.set(dep, [f]);
+    }
+  }
   for (const file of parseable) {
     const outImports = [...(imports.get(file) ?? [])].filter((d) => fileSet.has(d));
-    const importedBy: string[] = [];
-    for (const [f, deps] of imports) {
-      if (deps.has(file)) importedBy.push(f);
-    }
-    nodes.push({ file, imports: outImports, importedBy });
+    nodes.push({ file, imports: outImports, importedBy: importedByMap.get(file) ?? [] });
   }
   nodes.sort((a, b) => a.file.localeCompare(b.file));
   return nodes;
@@ -120,7 +125,7 @@ function findCycles(nodes: DepNode[]): string[][] {
     if (visited.has(node.file)) continue;
     const stack: string[] = [];
     const onStack = new Set<string>();
-    function dfs(file: string): boolean {
+    const dfs = (file: string): void => {
       visited.add(file);
       stack.push(file);
       onStack.add(file);
@@ -129,19 +134,17 @@ function findCycles(nodes: DepNode[]): string[][] {
         for (const imp of n.imports) {
           if (!index.has(imp)) continue;
           if (!visited.has(imp)) {
-            if (dfs(imp)) return true;
+            dfs(imp);
           } else if (onStack.has(imp)) {
             const cycle = stack.slice(stack.indexOf(imp));
             cycle.push(imp);
             cycles.push(cycle);
-            return true;
           }
         }
       }
       onStack.delete(file);
       stack.pop();
-      return false;
-    }
+    };
     dfs(node.file);
   }
   return cycles;

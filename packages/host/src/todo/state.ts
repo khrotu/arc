@@ -13,11 +13,6 @@ export const TODO_STATES: readonly TodoState[] = [
   "blocked",
   "failed",
 ] as const;
-export const TODO_TERMINAL_STATES: readonly TodoState[] = [
-  "done",
-  "skipped",
-  "failed",
-] as const;
 export function isTodoState(raw: unknown): raw is TodoState {
   return (TODO_STATES as readonly unknown[]).includes(raw);
 }
@@ -26,9 +21,6 @@ export function normalizeTodoState(raw: unknown): TodoState {
 }
 export function isTodoTerminal(state: TodoState): boolean {
   return state === "done" || state === "skipped" || state === "failed";
-}
-export function isTodoOpen(state: TodoState): boolean {
-  return !isTodoTerminal(state);
 }
 export interface CoercibleTodo {
   id: unknown;

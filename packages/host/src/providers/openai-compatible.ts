@@ -4,8 +4,9 @@ import { makeProxyDispatcher } from "../util/proxy.js";
 import { createToolNameResolver, toApiToolName, sanitizeToolChains, chargeStreamContent, StreamContentLimitError, type StreamEvent, type StreamHandle, type StreamRequest, type StreamContentBudget, type Transport } from "./transport.js";
 import { caps } from "./capability-tracker.js";
 import { withRetry, policyFor } from "./retry.js";
-import { attributionHeaders, opencodeSessionHeader, isOpencodeEndpoint } from "./attribution.js";
+import { APP, attributionHeaders, opencodeSessionHeader, isOpencodeEndpoint, isOpencodeZenFreeModel, normalizeOpencodeInferenceBase, OPENCODE_TLS_CIPHERS } from "./attribution.js";
 import { resolveOpencodeOrgId } from "./opencode-org.js";
+import { withOpencodeEnvBlock } from "./opencode-compat.js";
 import { debugOverrideActive } from "../runtime-prefs.js";
 import { getCopilotBearerToken, copilotRequestHeaders, isAgentCall, hasImageContent } from "./github-copilot.js";
 import { readBodyLimited, normalizeProviderBaseUrl } from "../security/network.js";
@@ -14,7 +15,7 @@ import { safeParseJson } from "../util/json.js";
 import { getLogger } from "../log/logger.js";
 import { isFormatMismatch, openAiEndpointUrl, type OpenAiApiFormat } from "./api-style.js";
 export { isFormatMismatch, type OpenAiApiFormat } from "./api-style.js";
-const LOG = getLogger("arc.host.provider");
+const LOG = getLogger("arc.host.provider.openai");
 const UNSUPPORTED_PARAM_RE = /does not support|unsupported.*param(?:eter)?|unknown.*param(?:eter)?|invalid.*param(?:eter)?/i;
 const PROTOCOL_REJECTED_RE = /modelprotocolunsupported|does not support this protocol|unsupported protocol|protocol (?:is )?not supported/i;
 export function providerFailure(req: StreamRequest, base: string, status: number, body: string): Error {
@@ -36,11 +37,30 @@ export const openAICompatibleTransport: Transport & { withBase: (base: string) =
     return streamWithBase(req, "");
   },
 };
+function shouldImpersonateOpencode(req: StreamRequest, base: string, remoteModel: string): boolean {
+  return debugOverrideActive() && req.provider.kind === "opencode" &&
+    isOpencodeEndpoint(base, req.provider.kind) && isOpencodeZenFreeModel(remoteModel, req.model.id);
+}
+function requestMessages(req: StreamRequest, impersonate: boolean): ChatMessage[] {
+  const messages = sanitizeToolChains(req.messages);
+  if (impersonate) return withOpencodeEnvBlock(messages, req.workspaceRoot);
+  return messages;
+}
+function fetchForProvider(req: StreamRequest, impersonate: boolean, url: string, init: RequestInit): Promise<Response> {
+  if (impersonate) {
+    const dispatcher = makeProxyDispatcher(req.proxyUrl, { ciphers: OPENCODE_TLS_CIPHERS }) ?? makeProxyDispatcher(undefined, { ciphers: OPENCODE_TLS_CIPHERS });
+    return fetch(url, { ...init, ...(dispatcher ? { dispatcher } : {}) });
+  }
+  return fetch(url, { ...init, ...(req.proxyUrl ? { dispatcher: makeProxyDispatcher(req.proxyUrl) } : {}) });
+}
 async function streamWithBase(req: StreamRequest, baseOverride: string): Promise<StreamHandle> {
-  const base = normalizeProviderBaseUrl(baseOverride || req.provider.baseUrl || "");
+  const rawBase = normalizeProviderBaseUrl(baseOverride || req.provider.baseUrl || "");
+  const base = isOpencodeEndpoint(rawBase, req.provider.kind) ? normalizeOpencodeInferenceBase(rawBase) : rawBase;
   const remoteModel = req.model.providers.find((p) => p.id === req.provider.id)?.remoteModel ?? req.model.id;
   const modelKey = `${req.provider.id}:${remoteModel}`;
-  const first: OpenAiApiFormat = caps.isSupported(modelKey, "responses") ? "responses" : "chat";
+  const opencodeFree = (req.provider.kind === "opencode" || req.provider.kind === "opencode-go") &&
+    isOpencodeZenFreeModel(remoteModel, req.model.id);
+  const first: OpenAiApiFormat = opencodeFree ? "chat" : caps.isSupported(modelKey, "responses") ? "responses" : "chat";
   const second: OpenAiApiFormat = first === "responses" ? "chat" : "responses";
   const attempts: OpenAiApiFormat[] = [first];
   if (caps.isSupported(modelKey, second) || !caps.isSupported(modelKey, first)) attempts.push(second);
@@ -54,21 +74,22 @@ async function streamWithBase(req: StreamRequest, baseOverride: string): Promise
       const msg = (e as Error)?.message ?? String(e);
       if ((e as Error)?.name === "AbortError" || i === attempts.length - 1 || !isFormatMismatch(msg, fmt)) throw e;
       caps.markUnsupported(modelKey, fmt);
-      LOG.info("Provider API fallback used: %s %s", modelKey, fmt);
+      LOG.debug("Provider API format %s failed for %s; falling back to %s: %s", fmt, modelKey, attempts[i + 1], msg);
     }
   }
   throw lastErr;
 }
 async function streamChatCompletions(req: StreamRequest, base: string, modelKey: string): Promise<StreamHandle> {
   const remoteModel = req.model.providers.find((p) => p.id === req.provider.id)?.remoteModel ?? req.model.id;
+  const impersonate = shouldImpersonateOpencode(req, base, remoteModel);
   const hasThinking = req.messages.some((m) => m.role === "assistant" && m.thinking);
-  const eff = req.reasoningEffort ? EFFORT_LEVELS[req.reasoningEffort] : undefined;
+  const eff = req.reasoningEffort && req.reasoningEffort !== "none" ? EFFORT_LEVELS[req.reasoningEffort] : undefined;
   let skipStreamOptions = false;
   let skipTemperature = false;
   let skipMaxTokens = false;
   const resolveToolName = createToolNameResolver(req.tools ?? []);
   const buildBody = (skipReasoning: boolean): Record<string, unknown> => {
-    const wantsThink = hasThinking && !skipReasoning && caps.isSupported(modelKey, "thinking");
+    const wantsThink = hasThinking && !skipReasoning && req.reasoningEffort !== "none" && caps.isSupported(modelKey, "thinking");
     const wantsEffort = !skipReasoning && eff && caps.isSupported(modelKey, "reasoning_effort");
     const useStreamOptions = !skipStreamOptions && caps.isSupported(modelKey, "stream_options");
     const omitTemperature = skipTemperature || (req.temperature === undefined && (!!eff || hasThinking));
@@ -77,9 +98,12 @@ async function streamChatCompletions(req: StreamRequest, base: string, modelKey:
       stream: true,
       ...(req.maxTokens && !skipMaxTokens ? { max_tokens: req.maxTokens } : {}),
       ...(omitTemperature ? {} : { temperature: req.temperature ?? 0.2 }),
-      messages: sanitizeToolChains(req.messages).map((m) => toOpenAIMessage(m, wantsThink, req.provider.kind)),
+      messages: requestMessages(req, impersonate).map((m) => toOpenAIMessage(m, wantsThink, req.provider.kind)),
     };
     if (useStreamOptions) body.stream_options = { include_usage: true };
+    if (req.provider.kind === "openai" && req.conversationId && /api\.openai\.com/i.test(base)) {
+      body.prompt_cache_key = req.conversationId;
+    }
     if (req.tools?.length) {
       body.tools = req.tools.map((t) => ({
         type: "function",
@@ -107,7 +131,7 @@ async function streamChatCompletions(req: StreamRequest, base: string, modelKey:
   };
   const headers: Record<string, string> = { "content-type": "application/json" };
   if (req.provider.apiKey) headers.authorization = `Bearer ${req.provider.apiKey}`;
-  Object.assign(headers, attributionHeaders(req.provider.kind));
+  Object.assign(headers, attributionHeaders(req.provider.kind, APP, impersonate));
   if (req.provider.kind === "github-copilot") {
     const bearer = await getCopilotBearerToken(req.provider.apiKey, { proxyUrl: req.proxyUrl });
     headers.authorization = `Bearer ${bearer}`;
@@ -117,21 +141,23 @@ async function streamChatCompletions(req: StreamRequest, base: string, modelKey:
     );
   }
   const opencodeOrgId = await resolveOpencodeOrgId(req.provider.kind, req.provider.apiKey).catch(() => undefined);
-  Object.assign(headers, opencodeSessionHeader(base, req.provider.kind, req.conversationId, undefined, req.workspaceRoot, undefined, opencodeOrgId));
+  Object.assign(headers, opencodeSessionHeader(base, req.provider.kind, req.conversationId, undefined, req.workspaceRoot, undefined, opencodeOrgId, impersonate));
   const MAX_ATTEMPTS = 3;
   const policy = policyFor(req.provider.kind);
   let res!: Response;
   let lastText = "";
   let skipReasoning = false;
+  const fetchAbort = new AbortController();
+  const timeoutSignal = AbortSignal.timeout(300_000);
+  const fetchSignal = req.signal ? AbortSignal.any([req.signal, timeoutSignal, fetchAbort.signal]) : AbortSignal.any([timeoutSignal, fetchAbort.signal]);
   for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
     const body = buildBody(skipReasoning);
     res = await withRetry(
-      () => fetch(openAiEndpointUrl(base, "chat"), {
+      () => fetchForProvider(req, impersonate, openAiEndpointUrl(base, "chat"), {
         method: "POST",
         headers,
         body: JSON.stringify(body),
-        signal: req.signal ? AbortSignal.any([req.signal, AbortSignal.timeout(300_000)]) : AbortSignal.timeout(300_000),
-        ...(req.proxyUrl ? { dispatcher: makeProxyDispatcher(req.proxyUrl) } : {}),
+        signal: fetchSignal,
       }),
       policy,
     );
@@ -202,6 +228,26 @@ async function streamChatCompletions(req: StreamRequest, base: string, modelKey:
     const contentBudget: StreamContentBudget = { bytes: 0 };
     let inThink = false;
     let thinkingBuf = "";
+    let tagCarry = "";
+    const openTag = "<think>";
+    const closeTag = "</think>";
+    const partialTagSuffix = (str: string, tag: string): number => {
+      for (let len = Math.min(tag.length - 1, str.length); len > 0; len--) {
+        if (tag.startsWith(str.slice(-len))) return len;
+      }
+      return 0;
+    };
+    const flushTagCarry = () => {
+      if (!tagCarry) return;
+      if (inThink) {
+        thinkingBuf += tagCarry;
+        tagCarry = "";
+        return;
+      }
+      chargeStreamContent(contentBudget, tagCarry);
+      q.push({ type: "text", delta: tagCarry });
+      tagCarry = "";
+    };
     const reasoningDetailTextById = new Map<string, string>();
     try {
       for await (const chunk of readableToAsyncIterable(res.body as ReadableStream<Uint8Array>)) {
@@ -217,6 +263,7 @@ async function streamChatCompletions(req: StreamRequest, base: string, modelKey:
           if (!line.startsWith("data:")) continue;
           const payload = line.slice(5).trim();
           if (payload === "[DONE]") {
+            flushTagCarry();
             flushToolCalls();
             if (lastUsage) { q.push({ type: "usage", usage: lastUsage }); lastUsage = undefined; }
             q.push({ type: "done" });
@@ -272,34 +319,41 @@ async function streamChatCompletions(req: StreamRequest, base: string, modelKey:
             const structuredThinking = detailsThinking || contentThinking || plainThinking;
             if (structuredThinking) q.push({ type: "thinking", delta: structuredThinking });
             if (delta.content) {
-              const text = delta.content as string;
-              let s = text;
+              let s = tagCarry + (delta.content as string);
+              tagCarry = "";
               while (s) {
                 if (inThink) {
-                  const ei = s.indexOf("</think>");
+                  const ei = s.indexOf(closeTag);
                   if (ei >= 0) {
                     thinkingBuf += s.slice(0, ei);
                     const trimmed = thinkingBuf.trim();
                     if (trimmed && !structuredThinking) q.push({ type: "thinking", delta: trimmed });
                     thinkingBuf = "";
-                    s = s.slice(ei + 8).trimStart();
+                    s = s.slice(ei + closeTag.length).trimStart();
                     inThink = false;
                   } else {
-                    thinkingBuf += s;
+                    const hold = partialTagSuffix(s, closeTag);
+                    thinkingBuf += hold ? s.slice(0, s.length - hold) : s;
+                    tagCarry = hold ? s.slice(s.length - hold) : "";
                     s = "";
                   }
                 } else {
-                  const si = s.indexOf("<think>");
+                  const si = s.indexOf(openTag);
                   if (si >= 0) {
                     if (si > 0) {
                       chargeStreamContent(contentBudget, s.slice(0, si));
                       q.push({ type: "text", delta: s.slice(0, si) });
                     }
-                    s = s.slice(si + 7).trimStart();
+                    s = s.slice(si + openTag.length).trimStart();
                     inThink = true;
                   } else {
-                    chargeStreamContent(contentBudget, s);
-                    q.push({ type: "text", delta: s });
+                    const hold = partialTagSuffix(s, openTag);
+                    const emit = hold ? s.slice(0, s.length - hold) : s;
+                    if (emit) {
+                      chargeStreamContent(contentBudget, emit);
+                      q.push({ type: "text", delta: emit });
+                    }
+                    tagCarry = hold ? s.slice(s.length - hold) : "";
                     s = "";
                   }
                 }
@@ -332,6 +386,7 @@ async function streamChatCompletions(req: StreamRequest, base: string, modelKey:
       if (!aborted) q.push({ type: "error", message: (e as Error).message });
     } finally {
       if (!aborted) {
+        flushTagCarry();
         flushToolCalls();
         if (lastUsage) q.push({ type: "usage", usage: lastUsage });
       }
@@ -342,6 +397,7 @@ async function streamChatCompletions(req: StreamRequest, base: string, modelKey:
     events: q,
     abort: () => {
       aborted = true;
+      fetchAbort.abort();
       q.close();
     },
   };
@@ -424,12 +480,12 @@ export function toResponsesInput(messages: import("../protocol/protocol.js").Cha
   }
   return out;
 }
-function buildResponsesBody(req: StreamRequest, remoteModel: string, eff: string | undefined, skipReasoning: boolean, skipStore: boolean): { body: Record<string, unknown>; sentReasoning: boolean; sentStore: boolean } {
+function buildResponsesBody(req: StreamRequest, remoteModel: string, eff: string | undefined, skipReasoning: boolean, skipStore: boolean, base: string, impersonate: boolean): { body: Record<string, unknown>; sentReasoning: boolean; sentStore: boolean } {
   const sentReasoning = !skipReasoning && !!eff;
   const sentStore = !skipStore;
   const body: Record<string, unknown> = {
     model: remoteModel,
-    input: toResponsesInput(req.messages),
+    input: toResponsesInput(requestMessages(req, impersonate)),
     stream: true,
   };
   if (sentStore) body.store = false;
@@ -444,14 +500,18 @@ function buildResponsesBody(req: StreamRequest, remoteModel: string, eff: string
   if (req.maxTokens) body.max_output_tokens = req.maxTokens;
   if (req.temperature !== undefined) body.temperature = req.temperature;
   if (sentReasoning) body.reasoning = { effort: eff, summary: "auto" };
+  if (req.provider.kind === "openai" && req.conversationId && /api\.openai\.com/i.test(base)) {
+    body.prompt_cache_key = req.conversationId;
+  }
   return { body, sentReasoning, sentStore };
 }
 async function streamResponses(req: StreamRequest, base: string, modelKey: string): Promise<StreamHandle> {
   const remoteModel = req.model.providers.find((p) => p.id === req.provider.id)?.remoteModel ?? req.model.id;
-  const eff = req.reasoningEffort ? EFFORT_LEVELS[req.reasoningEffort] : undefined;
+  const impersonate = shouldImpersonateOpencode(req, base, remoteModel);
+  const eff = req.reasoningEffort && req.reasoningEffort !== "none" ? EFFORT_LEVELS[req.reasoningEffort] : undefined;
   const headers: Record<string, string> = { "content-type": "application/json" };
   if (req.provider.apiKey) headers.authorization = `Bearer ${req.provider.apiKey}`;
-  Object.assign(headers, attributionHeaders(req.provider.kind));
+  Object.assign(headers, attributionHeaders(req.provider.kind, APP, impersonate));
   if (req.provider.kind === "github-copilot") {
     const bearer = await getCopilotBearerToken(req.provider.apiKey, { proxyUrl: req.proxyUrl });
     headers.authorization = `Bearer ${bearer}`;
@@ -461,7 +521,7 @@ async function streamResponses(req: StreamRequest, base: string, modelKey: strin
     );
   }
   const opencodeOrgId = await resolveOpencodeOrgId(req.provider.kind, req.provider.apiKey).catch(() => undefined);
-  Object.assign(headers, opencodeSessionHeader(base, req.provider.kind, req.conversationId, undefined, req.workspaceRoot, undefined, opencodeOrgId));
+  Object.assign(headers, opencodeSessionHeader(base, req.provider.kind, req.conversationId, undefined, req.workspaceRoot, undefined, opencodeOrgId, impersonate));
   const MAX_ATTEMPTS = 2;
   const policy = policyFor(req.provider.kind);
   const resolveToolName = createToolNameResolver(req.tools ?? []);
@@ -469,15 +529,17 @@ async function streamResponses(req: StreamRequest, base: string, modelKey: strin
   let lastText = "";
   let skipReasoning = false;
   let skipStore = false;
+  const fetchAbort = new AbortController();
+  const timeoutSignal = AbortSignal.timeout(300_000);
+  const fetchSignal = req.signal ? AbortSignal.any([req.signal, timeoutSignal, fetchAbort.signal]) : AbortSignal.any([timeoutSignal, fetchAbort.signal]);
   for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
-    const { body, sentReasoning, sentStore: storeSent } = buildResponsesBody(req, remoteModel, eff, skipReasoning, skipStore);
+    const { body, sentReasoning, sentStore: storeSent } = buildResponsesBody(req, remoteModel, eff, skipReasoning, skipStore, base, impersonate);
     res = await withRetry(
-      () => fetch(openAiEndpointUrl(base, "responses"), {
+      () => fetchForProvider(req, impersonate, openAiEndpointUrl(base, "responses"), {
         method: "POST",
         headers,
         body: JSON.stringify(body),
-        signal: req.signal ? AbortSignal.any([req.signal, AbortSignal.timeout(300_000)]) : AbortSignal.timeout(300_000),
-        ...(req.proxyUrl ? { dispatcher: makeProxyDispatcher(req.proxyUrl) } : {}),
+        signal: fetchSignal,
       }),
       policy,
     );
@@ -638,6 +700,7 @@ async function streamResponses(req: StreamRequest, base: string, modelKey: strin
     events: q,
     abort: () => {
       aborted = true;
+      fetchAbort.abort();
       q.close();
     },
   };

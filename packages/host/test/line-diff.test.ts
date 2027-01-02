@@ -52,4 +52,11 @@ describe("diffLines", () => {
     expect(rebuiltBefore).toBe(before);
     expect(rebuiltAfter).toBe(after);
   });
+  it("tracks old and new start lines after a shared prefix", () => {
+    const hunks = diffLines("a\nb\nc\nd\n", "a\nB\nc\nd\n");
+    const removed = hunks.find((h) => h.removed);
+    const added = hunks.find((h) => h.added);
+    expect(removed?.oldStart).toBe(2);
+    expect(added?.newStart).toBe(2);
+  });
 });

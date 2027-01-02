@@ -64,4 +64,14 @@ describe("pdf text extraction (OOM-safe, no base64)", () => {
     expect(r.text.length).toBeLessThanOrEqual(1000);
     expect(r.truncated).toBe(true);
   });
+  it("extracts very large hex strings without overflowing the stack", () => {
+    const content = `<${"4142".repeat(100_000)}> Tj`;
+    const pdf = Buffer.from(
+      `%PDF-1.4\n4 0 obj << /Length ${content.length} >> stream\n${content}\nendstream endobj\ntrailer << /Root 1 0 R >>\n%%EOF`,
+      "latin1",
+    );
+    const r = extractPdfText(pdf, 100);
+    expect(r.text.startsWith("ABAB")).toBe(true);
+    expect(r.text.length).toBeLessThanOrEqual(100);
+  });
 });

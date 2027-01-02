@@ -1,7 +1,7 @@
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { getArcDir, getWorkspaceArcDir } from "../arc-dir.js";
-import { getLogger } from "../log/logger.js";
+import { getLogger, errText } from "../log/logger.js";
 import { scanInjection } from "../security/injection.js";
 const LOG = getLogger("arc.host.mode");
 import { DEFAULT_MODES } from "./defaults.js";
@@ -31,7 +31,8 @@ export class ModeRegistry {
     let entries: string[];
     try {
       entries = await fs.readdir(dir);
-    } catch {
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== "ENOENT") LOG.warning("Modes directory unreadable: %s: %s", dir, errText(e));
       return;
     }
     for (const entry of entries) {
@@ -43,8 +44,9 @@ export class ModeRegistry {
         const parsed = parseSimpleToml(raw);
         if (!parsed.slug && !slug) continue;
         const resolvedSlug = (parsed.slug as string) || slug;
-        if (typeof parsed.roleDefinition === "string" && scanInjection(parsed.roleDefinition).verdict === "deny") {
-          LOG.warning("Mode file withheld: %s", filePath);
+        const roleScan = typeof parsed.roleDefinition === "string" ? scanInjection(parsed.roleDefinition) : undefined;
+        if (roleScan?.verdict === "deny") {
+          LOG.warning("Mode file withheld: %s (score %d, hits %s)", filePath, roleScan.score, roleScan.hits.map((h) => h.id).slice(0, 3).join(", "));
           continue;
         }
         const base = DEFAULT_MODES.find((m) => m.slug === resolvedSlug);
@@ -54,7 +56,7 @@ export class ModeRegistry {
           this.sourceMap.set(resolvedSlug, source);
         }
       } catch (e) {
-        LOG.warning("Mode file skipped: %s", filePath);
+        LOG.warning("Mode file skipped: %s: %s", filePath, errText(e));
       }
     }
   }
@@ -113,18 +115,29 @@ export class ModeRegistry {
     if (!/^[a-z0-9][a-z0-9-]*$/.test(mode.slug)) throw new Error("Mode slug must be lowercase alphanumeric with hyphens only");
     if (!mode.roleDefinition.trim()) throw new Error("Mode prompt (roleDefinition) is required");
     if (!mode.allowedTools.length) throw new Error("At least one allowed tool is required");
+    let allowedTools = mode.allowedTools;
+    const base = DEFAULT_MODES.find((m) => m.slug === mode.slug);
+    if (scope === "workspace" && base) {
+      const baseTools = new Set(base.allowedTools);
+      allowedTools = allowedTools.filter((t) => baseTools.has(t));
+      if (!allowedTools.length) throw new Error("At least one allowed tool is required");
+    }
     if (scanInjection(mode.roleDefinition).verdict === "deny") throw new Error("Mode prompt blocked by injection policy");
+    const saved: Mode = { ...mode, allowedTools };
     const dir = scope === "global" ? path.join(getArcDir(), "modes") : path.join(getWorkspaceArcDir(this.workspaceRoot), "modes");
     await fs.mkdir(dir, { recursive: true });
-    await fs.writeFile(path.join(dir, `${mode.slug}.toml`), serializeMode(mode), "utf-8");
-    this.modes.set(mode.slug, mode);
+    await fs.writeFile(path.join(dir, `${mode.slug}.toml`), serializeMode(saved), "utf-8");
+    this.modes.set(mode.slug, saved);
     this.sourceMap.set(mode.slug, scope);
   }
   async delete(slug: string, scope: "workspace" | "global" = "workspace"): Promise<void> {
+    if (!/^[a-z0-9][a-z0-9-]*$/.test(slug)) throw new Error("Mode slug must be lowercase alphanumeric with hyphens only");
     const dir = scope === "global" ? path.join(getArcDir(), "modes") : path.join(getWorkspaceArcDir(this.workspaceRoot), "modes");
     try {
       await fs.unlink(path.join(dir, `${slug}.toml`));
-    } catch { }
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
+    }
     const base = DEFAULT_MODES.find((m) => m.slug === slug);
     if (base) {
       this.modes.set(slug, { ...base });
@@ -149,6 +162,29 @@ function serializeMode(mode: Mode): string {
 function escapeToml(s: string): string {
   return s.replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/\n/g, "\\n");
 }
+function stripTomlComment(raw: string): string {
+  let inStr: string | undefined;
+  for (let i = 0; i < raw.length; i++) {
+    const c = raw[i];
+    if (inStr) {
+      if (c === "\\" && inStr === '"') {
+        i++;
+        continue;
+      }
+      if (c === inStr) inStr = undefined;
+      continue;
+    }
+    if (c === '"' || c === "'") {
+      inStr = c;
+      continue;
+    }
+    if (c === "#") return raw.slice(0, i);
+  }
+  return raw;
+}
+function setOwnModeValue(obj: Record<string, unknown>, key: string, value: unknown): void {
+  Object.defineProperty(obj, key, { value, enumerable: true, writable: true, configurable: true });
+}
 function parseSimpleToml(raw: string): Record<string, unknown> {
   const result: Record<string, unknown> = {};
   const lines = raw.split(/\r?\n/);
@@ -158,10 +194,10 @@ function parseSimpleToml(raw: string): Record<string, unknown> {
     const eqIdx = trimmed.indexOf("=");
     if (eqIdx === -1) continue;
     const key = trimmed.slice(0, eqIdx).trim();
-    const valueRaw = trimmed.slice(eqIdx + 1).trim();
+    const valueRaw = stripTomlComment(trimmed.slice(eqIdx + 1)).trim();
     const value = parseTomlValue(valueRaw);
     if (value !== undefined) {
-      result[key] = value;
+      setOwnModeValue(result, key, value);
     }
   }
   return result;

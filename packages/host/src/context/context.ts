@@ -43,6 +43,7 @@ export class FileContextTracker {
             lastEdit: Number.isFinite(e.lastEdit) ? e.lastEdit : undefined,
           });
         }
+        this.evictIfNeeded();
       } catch {
         await settled(fs.writeFile(`${this.opts.dbPath}.corrupt`, raw, "utf-8"));
       }

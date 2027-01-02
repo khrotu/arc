@@ -9,8 +9,10 @@ import { minimalEnvironment, spawnBounded, terminateProcessTree } from "../util/
 import { sharedInterval, jitterBackoff, clampTimeout } from "../util/sched.js";
 import type { SandboxProfile } from "../sandbox/sandbox.js";
 import { settled } from "../util/error.js";
+import { getLogger, errText } from "../log/logger.js";
+const LOG = getLogger("arc.host.mcp");
 export type McpTransport =
-  | { type: "stdio"; command: string; args?: string[]; env?: Record<string, string> }
+  | { type: "stdio"; command: string; args?: string[]; env?: Record<string, string>; cwd?: string }
   | { type: "http"; url: string; headers?: Record<string, string>; auth?: "oauth" }
   | { type: "sse"; url: string; headers?: Record<string, string>; auth?: "oauth" };
 export interface McpServerConfig {
@@ -105,8 +107,10 @@ export class McpClient extends EventEmitter {
   private traffic(dir: "in" | "out", info: string): void {
     if (!this.trafficSink) return;
     try {
-      this.trafficSink({ ts: Date.now(), dir, info: info.slice(0, 200) });
-    } catch { }
+      this.trafficSink({ ts: Date.now(), dir, info: redactSecrets(info, [], 200) });
+    } catch (e) {
+      LOG.debug("MCP traffic sink failed for %s: %s", this.config.name, errText(e));
+    }
   }
   getServerName(): string {
     return this.config.name;
@@ -141,7 +145,20 @@ export class McpClient extends EventEmitter {
       this.retries = 0;
       this.scheduleHealth();
     } catch (e) {
-      this.setStatus("error");
+      this.clearHealth();
+      if (this.proc) terminateProcessTree(this.proc);
+      this.proc = undefined;
+      this.httpAbort?.abort();
+      this.httpAbort = undefined;
+      this.httpEndpoint = undefined;
+      this.httpSessionId = undefined;
+      this.httpReady = false;
+      this.pingId = undefined;
+      for (const [id, p] of this.pending) {
+        p.reject(new Error("MCP client failed to start"));
+        this.pending.delete(id);
+      }
+      this.setStatus(this.shouldRun ? "error" : "stopped");
       throw e;
     }
   }
@@ -268,7 +285,8 @@ export class McpClient extends EventEmitter {
     try {
       return await this.onAuthRequired(wwwAuthenticate);
     } catch (e) {
-      this.traffic("in", `oauth failed: ${(e as Error).message}`);
+      LOG.warning("MCP OAuth flow failed for %s: %s", this.config.name, errText(e));
+      this.traffic("in", `oauth failed: ${errText(e)}`);
       return;
     }
   }
@@ -301,11 +319,14 @@ export class McpClient extends EventEmitter {
       const sid = res.headers.get("mcp-session-id");
       if (sid) this.httpSessionId = sid;
       await this.consumeSseResponse(res.body, req.id);
+      if (this.pending.has(req.id)) {
+        this.take(req.id)?.reject(new Error(`MCP request '${req.method}' ended without a response`));
+      }
       return;
     }
     const json = JSON.parse(await readBodyLimited(res)) as JsonRpcResponse;
     this.traffic("in", describeJsonRpc(json));
-    if (json.error) throw new Error(json.error.message);
+    if (json.error) throw new JsonRpcError(json.error.message, json.error.code);
     this.take(req.id)?.resolve(json.result);
   }
   private async consumeSseResponse(stream: ReadableStream<Uint8Array> | null, expectedId: number | string): Promise<void> {
@@ -321,7 +342,7 @@ export class McpClient extends EventEmitter {
             const r = msg as JsonRpcResponse;
             const p = this.take(id);
             if (p) {
-              if (r.error) p.reject(new Error(r.error.message));
+              if (r.error) p.reject(new JsonRpcError(r.error.message, r.error.code));
               else p.resolve(r.result);
             }
           } else {
@@ -391,7 +412,11 @@ export class McpClient extends EventEmitter {
         void this.handleIncomingRequest(msg as JsonRpcRequest);
       } else {
         const notif = msg as JsonRpcNotification;
-        this.emit("notification", { server: this.config.name, method: notif.method, params: notif.params } satisfies McpServerNotification);
+        try {
+          this.emit("notification", { server: this.config.name, method: notif.method, params: notif.params } satisfies McpServerNotification);
+        } catch (e) {
+          LOG.debug("MCP notification listener failed for %s: %s", this.config.name, errText(e));
+        }
       }
       return;
     }
@@ -399,14 +424,14 @@ export class McpClient extends EventEmitter {
     if (r.id === undefined || r.id === null) return;
     const p = this.take(r.id);
     if (!p) return;
-    if (r.error) p.reject(new Error(r.error.message));
+    if (r.error) p.reject(new JsonRpcError(r.error.message, r.error.code));
     else p.resolve(r.result);
   }
   private async startStdio() {
     const t = this.config.transport;
     if (t.type !== "stdio") return;
     this.proc = spawnBounded(t.command, t.args ?? [], {
-      cwd: this.workspaceRoot ?? process.cwd(),
+      cwd: t.cwd ?? this.workspaceRoot ?? process.cwd(),
       workspaceRoot: this.workspaceRoot,
       sandboxProfile: this.sandboxProfile,
       env: mcpEnvironment(t.env),
@@ -433,7 +458,9 @@ export class McpClient extends EventEmitter {
           const msg = JSON.parse(line) as JsonRpcMessage;
           this.traffic("in", describeJsonRpc(msg));
           this.handleMessage(msg);
-        } catch { }
+        } catch (e) {
+          LOG.debug("MCP message ignored for %s: %s", this.config.name, errText(e));
+        }
       }
     });
     this.proc.stderr.on("data", (d: Buffer) => {
@@ -441,6 +468,10 @@ export class McpClient extends EventEmitter {
         const cur = (this.lastStderr ?? "") + d.toString("utf-8");
         this.lastStderr = cur.slice(-4000);
       } catch { }
+    });
+    this.proc.stdin.on("error", (err) => {
+      failAll(`MCP process stdin error: ${err.message}`);
+      if (this.shouldRun) this.scheduleReconnect();
     });
     this.proc.on("error", (err) => {
       failAll(`MCP process error: ${err.message}`);
@@ -471,11 +502,10 @@ export class McpClient extends EventEmitter {
         clearTimeout(timeoutId);
       }
     } catch (e) {
-      this.clearReconnect();
       throw new Error(`Failed to open MCP SSE stream: ${(e as Error).message}`);
     }
     if (res.status === 401) {
-      res.body?.cancel();
+      await settled(res.body?.cancel());
       const token = await this.challengeAuth(res.headers.get("www-authenticate") ?? undefined);
       if (token) return this.startHttp();
       throw new Error("MCP server requires authorization and the OAuth flow failed or was cancelled");
@@ -484,7 +514,7 @@ export class McpClient extends EventEmitter {
     if (sid) this.httpSessionId = sid;
     const ct = res.headers.get("content-type") ?? "";
     if (!res.ok || !res.body || !ct.includes("text/event-stream")) {
-      res.body?.cancel();
+      await settled(res.body?.cancel());
       if (t.type === "sse") throw new Error(`MCP SSE endpoint did not return an event stream (HTTP ${res.status})`);
       this.traffic("in", `http ${res.status} (stateless post mode)`);
       this.httpEndpoint = t.url;
@@ -500,7 +530,8 @@ export class McpClient extends EventEmitter {
             let endpoint: URL;
             try {
               endpoint = new URL(text.trim(), t.url);
-            } catch {
+            } catch (e) {
+              LOG.debug("MCP SSE endpoint event ignored for %s: %s", this.config.name, errText(e));
               continue;
             }
             if (!/^https?:$/.test(endpoint.protocol)) continue;
@@ -516,6 +547,7 @@ export class McpClient extends EventEmitter {
           this.traffic("in", describeJsonRpc(msg));
           this.handleMessage(msg);
         }
+        throw new Error("MCP SSE stream closed by server");
       } catch (e) {
         if (e instanceof Error && /SSE event exceeded/.test(e.message)) throw new Error("MCP SSE event exceeded 1 MiB");
         throw e;
@@ -529,10 +561,19 @@ export class McpClient extends EventEmitter {
     });
     try {
       await new Promise<void>((resolve, reject) => {
-        const timer = setTimeout(() => reject(new Error("Timed out waiting for MCP endpoint event")), 15_000);
+        let finished = false;
+        const finish = (err?: Error) => {
+          if (finished) return;
+          finished = true;
+          clearTimeout(timer);
+          if (err) reject(err);
+          else resolve();
+        };
+        const timer = setTimeout(() => finish(new Error("Timed out waiting for MCP endpoint event")), 15_000);
         const check = () => {
-          if (this.httpReady) { clearTimeout(timer); resolve(); }
-          else if (!this.shouldRun) { clearTimeout(timer); reject(new Error("stopped")); }
+          if (finished) return;
+          if (this.httpReady) finish();
+          else if (!this.shouldRun) finish(new Error("stopped"));
           else setTimeout(check, 25);
         };
         check();
@@ -561,7 +602,10 @@ export class McpClient extends EventEmitter {
       this.httpReady = false;
       try {
         await this.start();
-      } catch { }
+      } catch (e) {
+        LOG.debug("MCP reconnect attempt failed for %s: %s", this.config.name, errText(e));
+        if (this.shouldRun) this.scheduleReconnect();
+      }
     }, delay);
   }
   private clearReconnect() {
@@ -617,6 +661,7 @@ export class McpClient extends EventEmitter {
       if (pingTimer) clearTimeout(pingTimer);
       this.pingId = undefined;
       if (result === "timeout") {
+        this.take(id)?.reject(new Error("MCP ping timed out"));
         this.emit("unhealthy", { reason: "timeout" });
         return false;
       }
@@ -647,6 +692,12 @@ interface JsonRpcResponse {
   result?: unknown;
   error?: { code: number; message: string; data?: unknown };
 }
+class JsonRpcError extends Error {
+  constructor(message: string, readonly code?: number) {
+    super(message);
+    this.name = "JsonRpcError";
+  }
+}
 function describeJsonRpc(msg: unknown): string {
   if (!msg || typeof msg !== "object") return "message";
   const m = msg as Record<string, unknown>;
@@ -665,7 +716,7 @@ function describeJsonRpc(msg: unknown): string {
     if (typeof params.name === "string") detail = ` ${params.name}`;
     else if (typeof params.uri === "string") detail = ` ${params.uri}`;
     else if (m.method === "tools/call" && typeof params.arguments === "object" && params.arguments !== null) {
-      try { detail = ` ${JSON.stringify(params.arguments).slice(0, 80)}`; } catch { }
+      try { detail = ` (${Object.keys(params.arguments as Record<string, unknown>).length} arguments)`; } catch { }
     }
   }
   return `${m.method}${detail}`;

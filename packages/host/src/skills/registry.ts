@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { getArcDir, getLocalWorkspaceArcDir, getWorkspaceArcDir } from "../arc-dir.js";
 import { parseSkillMd, readSkillBody } from "./parser.js";
 import { loadSkillsLock } from "./lock.js";
-import { getLogger, warnOnce } from "../log/logger.js";
+import { getLogger, warnOnce, errText } from "../log/logger.js";
 import { scanInjection } from "../security/injection.js";
 const LOG = getLogger("arc.host.skill");
 import type { SkillMetadata, SkillsLock } from "./types.js";
@@ -19,7 +19,10 @@ export class SkillRegistry {
     this.skills.clear();
     await this.loadFromDir(path.join(getArcDir(), "skills"), "global");
     if (this.workspaceRoot) {
-      const lock = await loadSkillsLock(this.workspaceRoot).catch(() => ({} as SkillsLock));
+      const lock = await loadSkillsLock(this.workspaceRoot).catch((e) => {
+        LOG.warning("Skills lock load failed for %s: %s", this.workspaceRoot, errText(e));
+        return {} as SkillsLock;
+      });
       await this.loadFromDir(path.join(getWorkspaceArcDir(this.workspaceRoot), "skills"), "workspace", lock);
       if (this.includeRepositoryFiles) await this.loadFromDir(path.join(getLocalWorkspaceArcDir(this.workspaceRoot), "skills"), "workspace", lock);
     }
@@ -28,7 +31,8 @@ export class SkillRegistry {
     let entries: string[];
     try {
       entries = await fsp.readdir(baseDir);
-    } catch {
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== "ENOENT") LOG.warning("Skills directory unreadable: %s: %s", baseDir, errText(e));
       return;
     }
     for (const entry of entries) {
@@ -39,18 +43,28 @@ export class SkillRegistry {
         const skillPath = stat?.isDirectory() ? skillMd : entry.endsWith(".md") ? skillDir : undefined;
         if (!skillPath) continue;
         const meta = await parseSkillMd(skillPath, scope);
-        if (!meta) continue;
-        if (lock?.[meta.name]?.hash) {
+        if (!meta) {
+          LOG.debug("Skill file rejected: %s", skillPath);
+          continue;
+        }
+        const expectedHash = lock?.[meta.name]?.hash;
+        if (expectedHash) {
           try {
             const raw = await fsp.readFile(skillPath, "utf-8");
-            if (createHash("sha256").update(raw).digest("hex") !== lock[meta.name].hash) {
-              warnOnce(LOG, `skill-pin-${meta.name}`, "Skill pin mismatch: %s", meta.name);
+            const actual = createHash("sha256").update(raw).digest("hex");
+            const expected = expectedHash;
+            if (actual !== expected) {
+              warnOnce(LOG, `skill-pin-${skillPath}`, "Skill pin mismatch for %s at %s (expected %s, got %s); update skills-lock.json after verifying the change", meta.name, skillPath, expected.slice(0, 12), actual.slice(0, 12));
               continue;
             }
-          } catch { }
+          } catch (e) {
+            LOG.warning("Skill pin verification failed for %s at %s: %s", meta.name, skillPath, errText(e));
+            continue;
+          }
         }
         this.skills.set(meta.name, meta);
-      } catch {
+      } catch (e) {
+        LOG.warning("Skill file skipped: %s: %s", path.join(baseDir, entry), errText(e));
       }
     }
   }
@@ -67,6 +81,7 @@ export class SkillRegistry {
   }
   titlesForSystemPrompt(): string {
     const skills = this.list();
+    if (!skills.length) return "";
     const lines = skills.map((s) => {
       const desc = s.shortDescription ?? s.description;
       const localRoot = this.workspaceRoot ? getLocalWorkspaceArcDir(this.workspaceRoot) : "";
@@ -74,9 +89,8 @@ export class SkillRegistry {
       const scan = scanInjection(desc ?? "");
       if (scan.verdict === "deny") return `- **${s.name}**: [withheld: description blocked by injection policy]`;
       const shown = scan.verdict === "flag" ? `[untrusted] ${desc}` : desc;
-      return `- **${s.name}**: ${repositoryProvided ? "[untrusted repository metadata] " : ""}${JSON.stringify(shown)}`;
+      return `- **${s.name}**: ${repositoryProvided ? "[untrusted repository metadata] " : ""}${shown}`;
     });
-    if (!lines.length) lines.push("(No custom skills loaded. Create a SKILL.md in ~/.arc/skills/<name>/ or an existing workspace .arc/skills/<name>/ directory.)");
     return `\n\n## Available Skills\n\n${lines.join("\n")}\n`;
   }
 }

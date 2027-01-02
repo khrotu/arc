@@ -22,6 +22,9 @@ export interface ChatSnapshot {
   turnStats?: Record<string, Record<string, TurnStatRecord>>;
 }
 const MAX_TURN_STATS_PER_CHAT = 5000;
+function nonNegInt(v: unknown): number {
+  return typeof v === "number" && Number.isFinite(v) ? Math.max(0, Math.floor(v)) : 0;
+}
 export function stripHiddenMessages(msgs: ChatMessage[]): ChatMessage[] {
   let cleaned: ChatMessage[] | undefined;
   const seen = new Set<string>();
@@ -57,10 +60,11 @@ export class ChatHistory {
     });
     metas.sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
     this.chats = metas.slice(0, 1000);
-    this.messages = pickChats(input.messages, seen);
-    this.steps = pickChats(input.steps, seen);
-    this.turnStats = sanitizeTurnStats(input.turnStats, seen);
-    this.currentId = seen.has(input.currentId ?? "") ? input.currentId : this.chats[0]?.id;
+    const kept = new Set(this.chats.map((c) => c.id));
+    this.messages = pickChats(input.messages, kept);
+    this.steps = pickChats(input.steps, kept);
+    this.turnStats = sanitizeTurnStats(input.turnStats, kept);
+    this.currentId = kept.has(input.currentId ?? "") ? input.currentId : this.chats[0]?.id;
     for (const c of this.chats) {
       this.messages[c.id] = this.messages[c.id] ?? [];
       this.steps[c.id] = this.steps[c.id] ?? [];
@@ -171,7 +175,7 @@ export class ChatHistory {
   }
   bumpPromptTokens(id: string, promptTokens: number): void {
     const c = this.chats.find((x) => x.id === id);
-    if (c && Number.isFinite(promptTokens) && (!c.promptTokens || promptTokens > c.promptTokens)) c.promptTokens = promptTokens;
+    if (c && Number.isFinite(promptTokens) && promptTokens > (c.promptTokens ?? 0)) c.promptTokens = Math.max(0, Math.floor(promptTokens));
   }
   setPromptTokens(id: string, promptTokens: number): void {
     const c = this.chats.find((x) => x.id === id);
@@ -204,9 +208,9 @@ export class ChatHistory {
         startTs: Math.floor(s.startTs),
         ...(Number.isFinite(s.firstTokenTs) ? { firstTokenTs: Math.floor(s.firstTokenTs as number) } : {}),
         ...(Number.isFinite(s.endTs) ? { endTs: Math.floor(s.endTs as number) } : {}),
-        prompt: Math.max(0, Math.floor(s.prompt ?? 0)),
-        completion: Math.max(0, Math.floor(s.completion ?? 0)),
-        thinking: Math.max(0, Math.floor(s.thinking ?? 0)),
+        prompt: nonNegInt(s.prompt),
+        completion: nonNegInt(s.completion),
+        thinking: nonNegInt(s.thinking),
         cost: typeof s.cost === "number" && Number.isFinite(s.cost) ? s.cost : 0,
         ...(typeof s.costIn === "number" && Number.isFinite(s.costIn) ? { costIn: s.costIn } : {}),
         ...(typeof s.costOut === "number" && Number.isFinite(s.costOut) ? { costOut: s.costOut } : {}),
@@ -275,9 +279,9 @@ function sanitizeTurnStats(src: Record<string, Record<string, TurnStatRecord>> |
         startTs: Math.floor(s.startTs),
         ...(Number.isFinite(s.firstTokenTs) ? { firstTokenTs: Math.floor(s.firstTokenTs as number) } : {}),
         ...(Number.isFinite(s.endTs) ? { endTs: Math.floor(s.endTs as number) } : {}),
-        prompt: Math.max(0, Math.floor((s.prompt as number) ?? 0)),
-        completion: Math.max(0, Math.floor((s.completion as number) ?? 0)),
-        thinking: Math.max(0, Math.floor((s.thinking as number) ?? 0)),
+        prompt: nonNegInt(s.prompt),
+        completion: nonNegInt(s.completion),
+        thinking: nonNegInt(s.thinking),
         cost: typeof s.cost === "number" && Number.isFinite(s.cost) ? s.cost : 0,
         ...(typeof s.costIn === "number" && Number.isFinite(s.costIn) ? { costIn: s.costIn } : {}),
         ...(typeof s.costOut === "number" && Number.isFinite(s.costOut) ? { costOut: s.costOut } : {}),

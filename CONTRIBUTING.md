@@ -10,6 +10,7 @@ Thank you for your interest in contributing to Arc. There are many ways to contr
 * [Building and Running](#building-and-running)
 * [Tests](#tests)
 * [Style and Lint](#style-and-lint)
+* [Logging](#logging)
 * [Submitting Changes](#submitting-changes)
 * [Thank You](#thank-you)
 
@@ -85,6 +86,19 @@ pnpm --filter @arc/host test      # run engine tests only
 * Run `pnpm lint` before committing to check your changes against `eslint.config.mjs`.
 * This project uses two-space indentation. Please avoid `any` or `ts-` comments unless you genuinely have to use them.
 * Line endings are normalized by `.gitattributes`: use LF for all files except `.ps1` scripts, which should use CRLF.
+
+## Logging
+
+Runtime application logging follows OpenStack Oslo (`oslo.log`) conventions through `@arc/host/log/logger`:
+
+* Use `getLogger("arc.<component>[.<module>]")` with a dotted module-scoped name; never use `console.*` directly in product source.
+* Pass a static format string plus arguments: `LOG.warning("Server start failed for %s: %s", name, errText(e))`. Do not pre-interpolate templates or concatenate message text.
+* Levels: `DEBUG` for developer detail and flow markers; `INFO` for completed units of work in past tense (no "starting", "finished", or "generating"); `WARNING` for systemic/predictive issues and operator deprecations (once per start with remediation guidance); `ERROR` for errors an operator should investigate; `CRITICAL` for unstable/immediate-attention failures. Do not add an `AUDIT` level.
+* Pass `Error` objects to `LOG.exception(err, "message", ...)` or as an argument to `ERROR`/`CRITICAL` calls so stack traces are preserved. Do not attach stack traces to `INFO`/`WARNING`/`DEBUG` messages.
+* Add correlation fields with `withLogContext({ sessionId, conversationId, turnId, toolCallId, requestId }, fn)` rather than baking IDs into message prose.
+* Never log secrets, credentials, tokens, or raw prompt/tool content. The logger redacts known secret patterns and escapes control characters centrally, but call sites must still avoid passing sensitive data. Use `redactSecrets` for error bodies from external services.
+* Default threshold is `INFO`. Operators can configure `arc.logLevel`, `arc.logFormat` (`text`/`json`), and `arc.loggerLevels` in VS Code settings, or `ARC_LOG_LEVEL`, `ARC_LOG_FORMAT`, `ARC_LOG_LEVELS` (for example `arc.host.provider=WARNING`) in the environment.
+* Offline research/training scripts under `router/`, benchmark artifacts under `playground/benchmark/`, and vendored third-party code under `router/vendor/` are not part of the shipped application and are exempt; keep raw output there intentional.
 
 ## Submitting Changes
 

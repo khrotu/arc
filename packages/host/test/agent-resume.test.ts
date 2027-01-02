@@ -1,12 +1,20 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, afterEach } from "vitest";
 import { Agent, type AgentEventSink, type AgentOptions } from "../src/agent/agent";
 import { ModelRegistry } from "../src/routing/registry";
 import { CheckpointStore } from "../src/checkpoint/store";
 import { ModeRegistry } from "../src/modes/index";
 import type { ChatMessage } from "../src/protocol/protocol";
+import { getWorkspaceArcDir } from "../src/arc-dir";
 import * as os from "node:os";
 import * as path from "node:path";
 import * as fs from "node:fs/promises";
+const roots: string[] = [];
+afterEach(async () => {
+  for (const root of roots.splice(0)) {
+    await fs.rm(root, { recursive: true, force: true });
+    await fs.rm(getWorkspaceArcDir(root), { recursive: true, force: true });
+  }
+});
 function makeSink(): AgentEventSink {
   return {
     message: () => {},
@@ -23,6 +31,7 @@ function makeSink(): AgentEventSink {
 }
 async function makeAgent(overrides: Partial<AgentOptions> = {}) {
   const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "arc-agent-resume-"));
+  roots.push(tmp);
   const registry = new ModelRegistry();
   registry.load({
     models: [{ id: "m1", label: "Test", tier: "high", contextWindow: 8000, costPer1mIn: 0, costPer1mOut: 0, providers: [] }],

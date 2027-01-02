@@ -1,8 +1,7 @@
 import { describe, it, expect } from "vitest";
 import { estimateTokenCount, estimateSavedTokens } from "../src/compress/estimate";
-import { buildRelevanceQuery, planKeep, isMustKeep, mustKeepWeight, segmentBlocks } from "../src/compress/bm25";
-import { dedupBlocks } from "../src/compress/dedup";
-import { ReadLifecycle } from "../src/compress/read-lifecycle";
+import { buildRelevanceQuery, planKeep, isMustKeep, mustKeepWeight, segmentBlocks, scoreDoc, buildCorpus } from "../src/compress/bm25";
+import { ReadLifecycle, normalizeLifecyclePath } from "../src/compress/read-lifecycle";
 describe("estimate", () => {
   it("prices CJK heavier than latin", () => {
     const latin = "hello world ".repeat(20);
@@ -64,24 +63,11 @@ describe("bm25", () => {
   it("segments on blank lines", () => {
     expect(segmentBlocks("a\n\nb\n\nc")).toEqual(["a", "b", "c"]);
   });
-});
-describe("dedup", () => {
-  it("folds later verbatim spans into pointers", () => {
-    const span = ["line one here", "line two here", "line three here", "line four here"].join("\n");
-    const out = dedupBlocks([
-      { text: `header\n${span}\nfooter`, turn: 0 },
-      { text: `other\n${span}\nend`, turn: 1 },
-    ]);
-    expect(out[0]).toBe(`header\n${span}\nfooter`);
-    expect(String(out[1])).toContain("same as msg 0");
-  });
-  it("respects protected turns", () => {
-    const span = ["alpha line one", "alpha line two", "alpha line three"].join("\n");
-    const out = dedupBlocks([
-      { text: span, turn: 0, protect: true },
-      { text: span, turn: 1 },
-    ]);
-    expect(out[1]).toBe(span);
+  it("deduplicates BM25 query tokens consistently", () => {
+    const corpus = buildCorpus(["error timeout alpha", "beta gamma"]);
+    const once = scoreDoc(["error", "timeout"], corpus.docs[0], corpus.docLen[0], corpus.avgLen, corpus.idf);
+    const dup = scoreDoc(["error", "error", "timeout"], corpus.docs[0], corpus.docLen[0], corpus.avgLen, corpus.idf);
+    expect(dup).toBe(once);
   });
 });
 describe("read lifecycle", () => {
@@ -113,5 +99,19 @@ describe("read lifecycle", () => {
     const lc2 = new ReadLifecycle();
     lc2.noteRead("a.ts", 0, Number.MAX_SAFE_INTEGER, 5, 100);
     expect(lc2.verdict("a.ts", 10, 20, 5, 0)).toBe("superseded");
+  });
+  it("supports retrieval ids in elision notes and resets all state", () => {
+    const lc = new ReadLifecycle();
+    lc.noteRead("a.ts", 0, 100, 1, 100);
+    lc.noteEdit("a.ts", 2);
+    expect(lc.elide("a.ts", "stale", "abc123")).toBe("[Read content stale: a.ts was edited after this read. Retrieve original: hash=abc123]");
+    expect(lc.elide("a.ts", "superseded")).toContain("superseded");
+    lc.reset();
+    expect(lc.verdict("a.ts", 0, 100, 1)).toBe("fresh");
+    expect(lc.verdict("a.ts", 0, 100, 1, 0)).toBe("fresh");
+  });
+  it("normalizes lifecycle paths", () => {
+    expect(normalizeLifecyclePath("./src\\a.ts")).toBe("src/a.ts");
+    expect(normalizeLifecyclePath("src/../lib/b.ts")).toBe("lib/b.ts");
   });
 });

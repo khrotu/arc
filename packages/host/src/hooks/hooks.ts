@@ -221,35 +221,82 @@ export async function runPreWriteHooks(filePath: string, content: string, worksp
   }
   return { ok: errors.length === 0, errors, warnings };
 }
+function globPatternError(pattern: string): string | undefined {
+  if (!pattern.trim() || pattern.includes("\0")) return "empty or invalid pattern";
+  let braceDepth = 0;
+  for (let i = 0; i < pattern.length; i++) {
+    const c = pattern[i];
+    if (c === "\\") {
+      i++;
+      continue;
+    }
+    if (c === "[") {
+      let j = i + 1;
+      if (pattern[j] === "!" || pattern[j] === "^") j++;
+      if (pattern[j] === "]") j++;
+      let closed = false;
+      for (; j < pattern.length; j++) {
+        if (pattern[j] === "\\") {
+          j++;
+          continue;
+        }
+        if (pattern[j] === "]") {
+          closed = true;
+          break;
+        }
+      }
+      if (!closed) return "unclosed character class";
+      i = j;
+      continue;
+    }
+    if (c === "{") braceDepth++;
+    else if (c === "}") {
+      if (braceDepth === 0) return "unbalanced brace";
+      braceDepth--;
+    }
+  }
+  if (braceDepth !== 0) return "unbalanced brace";
+  return undefined;
+}
 export async function runPostEditHooks(filePath: string, root: string, sandboxProfile?: SandboxProfile): Promise<HookResult> {
+  const absFile = path.isAbsolute(filePath) ? filePath : path.resolve(root, filePath);
   const cfg = await loadHookConfig(root);
   const errors: string[] = [];
   const warnings: string[] = [];
   const hooks = cfg.postEdit ?? [];
   for (const hook of hooks) {
     if (hook.type !== "command" || !hook.command) continue;
-    if (hook.glob) {
-      const rel = path.relative(root, filePath).replace(/\\/g, "/");
+    if (hook.glob !== undefined) {
+      const globError = globPatternError(hook.glob);
+      if (globError) {
+        errors.push(`Invalid post-edit hook glob (${globError}); hook skipped`);
+        continue;
+      }
+      const rel = path.relative(root, absFile).replace(/\\/g, "/");
       let globSource: string;
       try {
         globSource = globToRegExpSource(hook.glob);
       } catch {
-        errors.push(`Invalid post-edit hook glob; hook skipped`);
+        errors.push("Invalid post-edit hook glob; hook skipped");
         continue;
       }
       const globRe = new RegExp("^" + globSource + "$");
       if (!globRe.test(rel)) continue;
     }
     try {
-      const cwd = path.dirname(filePath);
-      const result = await runShellCommand(hook.command, { cwd, timeoutMs: 30_000, maxOutputBytes: PROCESS_OUTPUT_LIMIT, sandboxProfile, workspaceRoot: root, env: minimalEnvironment({ ARC_FILE: filePath }) });
+      const cwd = path.dirname(absFile);
+      const result = await runShellCommand(hook.command, { cwd, timeoutMs: 30_000, maxOutputBytes: PROCESS_OUTPUT_LIMIT, sandboxProfile, workspaceRoot: root, env: minimalEnvironment({ ARC_FILE: absFile }) });
       const out = stripAnsi(result.stdout).trim();
       const err = stripAnsi(result.stderr).trim();
-      if (!result.ok && !err) throw new Error("post-edit hook failed");
+      if (!result.ok) {
+        const detail = err || out || `exited with code ${result.exitCode ?? "unknown"}`;
+        errors.push(`Post-edit hook "${hook.label}" failed: ${detail}`);
+        continue;
+      }
       if (out) warnings.push(`[${hook.label}] ${out.slice(0, 500)}`);
       if (err) warnings.push(`[${hook.label}] ${err.slice(0, 500)}`);
     } catch (e) {
-      warnings.push(`Post-edit hook "${hook.label}" failed: ${(e as Error).message}`);
+      errors.push(`Post-edit hook "${hook.label}" failed: ${(e as Error).message}`);
     }
   }
   return { ok: errors.length === 0, errors, warnings };

@@ -11,7 +11,7 @@ const MODEL_ICONS: [string, ...string[]][] = [
   ["inception", "mercury"],
   ["meta", "llama", "muse"],
   ["minimax", "minimax"],
-  ["mistral", "codestral", "devstral", "magistral", "ministral", "mistral", "mixtral", "pixtral", "voxtral"],
+  ["mistral", "codestral", "magistral", "ministral", "mistral", "pixtral"],
   ["moonshotai", "kimi"],
   ["nvidia", "nemotron"],
   ["openai", "gpt"],

@@ -28,7 +28,6 @@ export interface BatchApplyResult {
 }
 export const MAX_BATCH_EDITS = 20;
 export const MAX_BATCH_FILES = 10;
-const HAS_DIFF_MARKER = /<<<<<<< SEARCH\s*(?:\r\n|\r|\n)/;
 export class FileEditor {
   constructor(private root: string, private allowExternal = false) {}
   async read(file: string, opts?: { offset?: number; limit?: number }): Promise<string> {
@@ -105,10 +104,6 @@ export class FileEditor {
   ): Promise<BatchApplyResult> {
     const fail = (error: string, failedIndex?: number, failedFile?: string): BatchApplyResult =>
       ({ ok: false, perFile: [], error, failedIndex, failedFile });
-    const idxFor = (f: string): number | undefined => {
-      const i = edits.findIndex((x) => x.file === f);
-      return i >= 0 ? i : undefined;
-    };
     if (!Array.isArray(edits) || edits.length === 0) {
       return fail("edits must be a non-empty array");
     }
@@ -123,18 +118,11 @@ export class FileEditor {
       if (typeof e.file !== "string" || !e.file || e.file.includes("\0")) {
         return fail(`Edit #${i + 1} requires a non-empty string 'file'`, i, typeof e.file === "string" ? e.file : undefined);
       }
-      if (typeof e.search !== "string") {
-        return fail(`Edit #${i + 1} (${e.file}) requires a string 'search'`, i, e.file);
+      if (typeof e.search !== "string" || !e.search) {
+        return fail(`Edit #${i + 1} (${e.file}) requires a non-empty string 'search'`, i, e.file);
       }
       if (typeof e.replace !== "string") {
-        return fail(`Edit #${i + 1} (${e.file}) requires a string 'replace'`, i, e.file);
-      }
-      if ((e.replace === "") && !HAS_DIFF_MARKER.test(e.search)) {
-        return fail(
-          `Edit #${i + 1} (${e.file}) requires a non-empty 'replace' for plain-text search. To delete a block, pass an explicit SEARCH/REPLACE block with an empty REPLACE section.`,
-          i,
-          e.file,
-        );
+        return fail(`Edit #${i + 1} (${e.file}) requires a string 'replace' (use "" to delete the matched text)`, i, e.file);
       }
       if (e.search.length > 100_000 || e.replace.length > 100_000) {
         return fail(`Edit #${i + 1} (${e.file}) exceeds the 100KB per-edit limit`, i, e.file);
@@ -151,7 +139,7 @@ export class FileEditor {
     if (order.length > MAX_BATCH_FILES) {
       return { ok: false, perFile: [], error: `Too many files: got ${order.length}, max is ${MAX_BATCH_FILES}. Split into multiple file.edit calls.` };
     }
-    let fullByFile = new Map<string, string>();
+    const fullByFile = new Map<string, string>();
     try {
       for (const f of order) {
         fullByFile.set(f, this.resolve(f));
@@ -159,7 +147,19 @@ export class FileEditor {
     } catch (e) {
       return fail((e as Error)?.message ?? String(e));
     }
-    const sortedFulls = [...new Set([...fullByFile.values()])].sort();
+    const displayByFull = new Map<string, string>();
+    const editIndexByFull = new Map<string, number>();
+    for (let i = 0; i < edits.length; i++) {
+      const full = fullByFile.get(edits[i].file)!;
+      if (!editIndexByFull.has(full)) editIndexByFull.set(full, i);
+    }
+    for (const f of order) {
+      const full = fullByFile.get(f)!;
+      if (!displayByFull.has(full)) displayByFull.set(full, f);
+    }
+    const fileOfFull = (full: string): string => displayByFull.get(full) ?? full;
+    const orderedFulls = [...displayByFull.keys()];
+    const sortedFulls = [...orderedFulls].sort();
     const acquired: string[] = [];
     try {
       for (const full of sortedFulls) {
@@ -173,84 +173,90 @@ export class FileEditor {
       return fail((e as Error)?.message ?? String(e));
     }
     try {
-      const beforeByFile = new Map<string, string>();
-      for (const f of order) {
-        const full = fullByFile.get(f)!;
+      const beforeByFull = new Map<string, string>();
+      for (const full of orderedFulls) {
+        const f = fileOfFull(full);
         let st: { isFile(): boolean; size: number };
         try {
           st = await fs.stat(full);
         } catch (e) {
           if ((e as { code?: string })?.code === "ENOENT") {
-            return fail(`File does not exist: ${f}`, idxFor(f), f);
+            return fail(`File does not exist: ${f}`, editIndexByFull.get(full), f);
           }
           throw e;
         }
         if (!st.isFile()) {
-          return fail(`Not a file: ${f}`, idxFor(f), f);
+          return fail(`Not a file: ${f}`, editIndexByFull.get(full), f);
         }
         if (st.size > 4 * 1024 * 1024) {
-          return fail(`File too large to edit safely (>4MB): ${f}`, idxFor(f), f);
+          return fail(`File too large to edit safely (>4MB): ${f}`, editIndexByFull.get(full), f);
         }
-        beforeByFile.set(f, await fs.readFile(full, "utf-8"));
+        beforeByFull.set(full, await fs.readFile(full, "utf-8"));
       }
-      const afterByFile = new Map<string, string>(beforeByFile);
-      const matchesByFile = new Map<string, number>();
-      const strategiesByFile = new Map<string, ApplyEditResult["strategy"][]>();
-      for (const f of order) {
-        matchesByFile.set(f, 0);
-        strategiesByFile.set(f, []);
+      const afterByFull = new Map<string, string>(beforeByFull);
+      const matchesByFull = new Map<string, number>();
+      const strategiesByFull = new Map<string, ApplyEditResult["strategy"][]>();
+      for (const full of orderedFulls) {
+        matchesByFull.set(full, 0);
+        strategiesByFull.set(full, []);
       }
       for (let i = 0; i < edits.length; i++) {
         const e = edits[i];
-        const cur = afterByFile.get(e.file)!;
+        const full = fullByFile.get(e.file)!;
+        const cur = afterByFull.get(full)!;
         const r = applyEdit({ before: cur, search: e.search, replace: e.replace, replaceAll: !!e.replaceAll });
         if (!r.ok) {
           return fail(r.error ?? "search text not found", i, e.file);
         }
-        afterByFile.set(e.file, r.after);
-        matchesByFile.set(e.file, (matchesByFile.get(e.file) ?? 0) + r.matches);
-        strategiesByFile.get(e.file)!.push(r.strategy);
+        afterByFull.set(full, r.after);
+        matchesByFull.set(full, (matchesByFull.get(full) ?? 0) + r.matches);
+        strategiesByFull.get(full)!.push(r.strategy);
       }
-      for (const f of order) {
-        const after = afterByFile.get(f)!;
+      for (const full of orderedFulls) {
+        const f = fileOfFull(full);
+        const after = afterByFull.get(full)!;
         if (Buffer.byteLength(after, "utf-8") > 4 * 1024 * 1024) {
-          return fail(`Result too large to write safely (>4MB): ${f}`, idxFor(f), f);
+          return fail(`Result too large to write safely (>4MB): ${f}`, editIndexByFull.get(full), f);
         }
         if (opts?.validate) {
           try {
             await opts.validate(f, after);
           } catch (e) {
-            return fail((e as Error)?.message ?? String(e), idxFor(f), f);
+            return fail((e as Error)?.message ?? String(e), editIndexByFull.get(full), f);
           }
         }
       }
       const perFile: BatchFileResult[] = [];
       const written: string[] = [];
+      let currentFull: string | undefined;
       try {
-        for (const f of order) {
-          const before = beforeByFile.get(f)!;
-          const after = afterByFile.get(f)!;
+        for (const full of orderedFulls) {
+          currentFull = full;
+          const before = beforeByFull.get(full)!;
+          const after = afterByFull.get(full)!;
           if (after !== before) {
-            await this.writeAtomic(fullByFile.get(f)!, after);
-            written.push(f);
+            await this.writeAtomic(full, after);
+            written.push(full);
           }
           perFile.push({
-            file: f,
+            file: fileOfFull(full),
             before,
             after,
-            matches: matchesByFile.get(f) ?? 0,
-            strategies: strategiesByFile.get(f) ?? [],
+            matches: matchesByFull.get(full) ?? 0,
+            strategies: strategiesByFull.get(full) ?? [],
             diff: diffLines(before, after),
           });
         }
       } catch (e) {
-        for (const f of written) {
+        let restored = 0;
+        for (const full of written) {
           try {
-            await this.writeAtomic(fullByFile.get(f)!, beforeByFile.get(f)!);
+            await this.writeAtomic(full, beforeByFull.get(full)!);
+            restored++;
           } catch { }
         }
-        const stash = edits.find((x) => !written.includes(x.file) && x.file !== undefined);
-        return fail(`Write failed: ${(e as Error)?.message ?? String(e)} (rolled back ${written.length} file(s))`, stash ? edits.indexOf(stash) : undefined);
+        const f = currentFull ? fileOfFull(currentFull) : undefined;
+        return fail(`Write failed: ${(e as Error)?.message ?? String(e)} (rolled back ${restored} of ${written.length} file(s))`, currentFull ? editIndexByFull.get(currentFull) : undefined, f);
       }
       return { ok: true, perFile };
     } finally {

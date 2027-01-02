@@ -21,6 +21,7 @@ export interface PromptContext {
 const VAR_RE = /\{\{\s*([\w.-]+)\s*\}\}/g;
 export function render(template: string, ctx: PromptContext): string {
   return template.replace(VAR_RE, (_, name) => {
+    if (!Object.prototype.hasOwnProperty.call(ctx, name)) return "";
     const v = (ctx as Record<string, unknown>)[name];
     return v === undefined || v === null ? "" : String(v);
   });
@@ -55,12 +56,14 @@ export async function loadWorkspacePrompts(root: string, includeRepositoryFiles 
   }
   try {
     const dir = path.join(wsDir, "prompts");
-    const entries = await fs.readdir(dir);
+    const entries = (await fs.readdir(dir)).sort();
     for (const e of entries) {
       if (!e.endsWith(".md")) continue;
       const p = path.join(dir, e);
-      const body = await fs.readFile(p, "utf-8");
-      out.push({ scope: "mode", path: p, body, meta: { trust: "repository", mode: e.replace(/\.md$/, "") } });
+      try {
+        const body = await fs.readFile(p, "utf-8");
+        out.push({ scope: "mode", path: p, body, meta: { trust: "repository", mode: e.replace(/\.md$/, "") } });
+      } catch { }
     }
   } catch { }
   return out;

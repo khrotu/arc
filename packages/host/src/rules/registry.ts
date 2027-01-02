@@ -39,7 +39,7 @@ export class RuleRegistry {
       try {
         const raw = await fs.readFile(path.join(this.workspaceRoot, file), "utf-8");
         const parsed = parseRule(name, raw, "workspace");
-        if (parsed) this.rules.set(`cross-tool:${name}`, parsed);
+        if (parsed && !this.rules.has(parsed.name)) this.rules.set(parsed.name, parsed);
       } catch { }
     }
   }

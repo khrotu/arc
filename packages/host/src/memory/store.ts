@@ -33,7 +33,7 @@ export async function addMemory(workspaceRoot: string, category: string, content
   return chain(`${workspaceRoot}::${scope}`, async () => {
     const entries = await loadMemory(workspaceRoot, scope);
     const entry: MemoryEntry = {
-      category,
+      category: sanitizeCategory(category),
       content,
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
@@ -46,7 +46,7 @@ export async function addMemory(workspaceRoot: string, category: string, content
 export async function editMemory(workspaceRoot: string, index: number, content: string, scope: "workspace" | "global" = "workspace"): Promise<boolean> {
   return chain(`${workspaceRoot}::${scope}`, async () => {
     const entries = await loadMemory(workspaceRoot, scope);
-    if (index < 0 || index >= entries.length) return false;
+    if (!Number.isInteger(index) || index < 0 || index >= entries.length) return false;
     entries[index].content = content;
     entries[index].updatedAt = new Date().toISOString();
     await saveMemory(workspaceRoot, entries, scope);
@@ -56,7 +56,7 @@ export async function editMemory(workspaceRoot: string, index: number, content: 
 export async function deleteMemory(workspaceRoot: string, index: number, scope: "workspace" | "global" = "workspace"): Promise<boolean> {
   return chain(`${workspaceRoot}::${scope}`, async () => {
     const entries = await loadMemory(workspaceRoot, scope);
-    if (index < 0 || index >= entries.length) return false;
+    if (!Number.isInteger(index) || index < 0 || index >= entries.length) return false;
     entries.splice(index, 1);
     await saveMemory(workspaceRoot, entries, scope);
     return true;

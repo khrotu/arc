@@ -118,12 +118,17 @@ function coreStub(name: string): ToolFn {
   return async () => ({ ok: false, output: `'${name}' is dispatched by the agent core, not the tool table` });
 }
 let cachedRoutes: ToolRoute[] | undefined;
+let cachedRouteMap: Map<string, ToolRoute> | undefined;
 export function getToolRoutes(): ToolRoute[] {
-  if (!cachedRoutes) cachedRoutes = buildToolRoutes();
+  if (!cachedRoutes) {
+    cachedRoutes = buildToolRoutes();
+    cachedRouteMap = new Map(cachedRoutes.map((r) => [r.name, r]));
+  }
   return cachedRoutes;
 }
 export async function dispatchTool(name: string, args: Record<string, unknown>, ctx: ToolContext): Promise<ToolResult> {
-  const route = getToolRoutes().find((r) => r.name === name);
+  getToolRoutes();
+  const route = cachedRouteMap!.get(name);
   if (route) return route.invoke(args, ctx);
   const fallback = tools[name];
   if (!fallback) return { ok: false, output: `Unknown tool '${name}'` };

@@ -1,0 +1,34 @@
+{
+  "tasks": [
+    {
+      "slug": "chase-circle",
+      "function": "solve_chase_circle",
+      "seed": 3001
+    },
+    {
+      "slug": "moving-items",
+      "function": "solve_moving_items",
+      "seed": 3002
+    },
+    {
+      "slug": "simon-says",
+      "function": "solve_simon_says",
+      "seed": 3003
+    },
+    {
+      "slug": "tic-tac-toe",
+      "function": "solve_tic_tac_toe",
+      "seed": 3004
+    },
+    {
+      "slug": "drag-cube",
+      "function": "solve_drag_cube",
+      "seed": 3005
+    },
+    {
+      "slug": "book-flight",
+      "function": "solve_book_flight",
+      "seed": 3006
+    }
+  ]
+}

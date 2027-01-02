@@ -1,0 +1,49 @@
+If you responded 'Yes' to any disability test above, what is the anticipated duration? 
+1-4 weeks 
+5-8 weeks 
+9-12 weeks 
+more than 12 
+weeks 
+If you responded Anticipated Duration 'more than 12 weeks' to any disability test above, please explain why the 
+task/activity limitations are likely to persist beyond 12 weeks. 
+Please explain: 
+Part 7 
+Further 
+Investigations 
+or 
+Consultations 
+a) 
+Have there been any examinations, investigations, or consultations not previously reported by you? 
+No 
+Yes (please specify findings and results) 
+b) Are further examinations, investigations or consultations contemplated or required? 
+No 
+Yes (please specify) 
+Part 8 
+Prior and 
+Concurrent 
+Conditions 
+a) Prior to the accident, did the applicant have any disease, condition or injury that affected his/her ability to 
+perform the activities listed in Part 6? 
+No 
+Unknown 
+Yes (please explain) 
+If yes, is the applicant currently receiving any disability benefits for the pre-existing disease, condition or injury? 
+No 
+Unknown 
+Yes (please explain) 
+If you treated the applicant for similar conditions prior to the accident, please describe (include date of onset, 
+any subsequent interventions, and status at the time of the accident). 
+b) Since the automobile accident, has the applicant developed any disease, condition or injury, not related to the 
+accident, that could affect his/her disability? 
+No 
+Unknown 
+Yes (please explain) 
+PRINT 
+RESET 
+SAVE 
+Effective (2016-06-01) 
+AF-125E 
+@ King's Printer for Ontario 
+OCF-3 
+Page 4 of 5

@@ -1,0 +1,133 @@
+OCF-21 - Version A - page 2 
+This form may be used for billing goods and services that have been previously approved by the insurer through an OCF-18. 
+This form may not be used for Minor Injury Guideline (use Version C - pages 2 and 3) or for goods and services that have not been previously approved (use Version B - pages 2 and 3). 
+Effective July 1, 2026, auto insurers are the first payors for medical and rehabilitation benefits. This change does not apply to medication expenses, which should be submitted to 
+supplementary health insurance plans first. 
+Injuries and Sequelae 
+Description 
++Code 
+Injury details are not required if they are the same as those on an approved plan. 
++ Refer to the User Manual at www.hcaiinfo.ca for coding. 
+Ref 
+*Type 
+A 
+B 
+C 
+D 
+E 
+F 
+Providers 
+Last Name 
+First Name 
+Provider details are not required if they are the same as those on an approved plan. 
++ Refer to the User Manual at www.hcaiinfo.ca for coding. 
+Regulated 
+(College Registration 
+Number) 
+Unregulated 
+(If applicable, or 
+blank) 
+Hourly Rate 
+For Insurer's 
+Use 
+*G/S 
+Ref 
+Month (yyyy-mm): 
+1 
+2 
+3 
+4 
+5 
+6 
+7 
+8 
+9 
+10 
+11 
+12 
+13 
+14 
+15 
+16 
+17 
+18 
+19 
+20 
+21 
+22 
+23 
+24 
+25 
+26 
+27 
+28 
+29 
+30 
+31 
+Tax 
+Cost/ 
+Day 
+Total 
+Count 
+Total 
+Cost 
+* Refer to the previously approved plan for each good and service reference number (G/S Ref). 
+Enter the Provider Reference from the previously approved plan or the Provider table above at the intersection of the date of service and the G/S Ref indicating the provider who rendered 
+or prescribed the service or good. 
+Enter amounts that have or will be paid by "other" insurers, which will be 
+deducted from this invoice total. 
+Enter amounts assigned to "other" insurers on prior invoices that were not paid. 
+Amount will be added to this invoice total. 
+Note: Auto Insurers may request EOB for amounts added to invoice total. 
+Chiropractic: 
+Other Insurance 
+(for goods and services on 
+this invoice) 
+Physiotherapy: 
+Massage Therapy: 
+1Other Service Type: 
+Total: 
+1Please Specify Other 
+Service Type: 
+MOH 
+Insurer 1 
+Insurer 2 
+MOH 
+Insurer 1 
+Account Activity since Last Invoice 
+(if interest is being charged) 
+Sub-Total: 
+MOH: 
+Prior Balance: 
+Other Insurer 1+2: 
+Payment Received from Auto Insurer: 
+Tax (if applicable): 
+2Overdue Amount: 
+2Interest: 
+2The insurer shall pay interest on overdue outstanding balances as required by the Statutory 
+Accident Benefits Schedule. 
+Auto Insurer Total: 
+Insurer 2 
+Make cheque payable to: 
+*** Other Information: 
+Are there any attachments? 
+Yes 
+No 
+Send any attachments directly to the insurer 
+If yes, how many? 
+Reviewed By: 
+Approved By: 
+Payee Name: 
+Payment Amount: 
+Total: 
+For insurer's use only 
+Interest: 
+Grand Total: 
+RESET 
+SAVE 
+AF-134E (2026) 
+PRINT 
+C King's Printer 
+for Ontario 
+OCF-21 
+Page 3 of 7

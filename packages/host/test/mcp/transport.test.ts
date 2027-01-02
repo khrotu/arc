@@ -3,115 +3,8 @@ import * as http from "node:http";
 import { McpClient } from "../../src/mcp/client";
 import type { AddressInfo } from "node:net";
 import type { McpServerNotification } from "../../src/mcp/client";
-interface FakeMcpServer {
-  url: string;
-  close: () => Promise<void>;
-  push: (event: string, data: string) => void;
-  closeStream: () => void;
-  toolList: { name: string; description?: string; inputSchema?: Record<string, unknown> }[];
-  resourceList: { uri: string; name?: string; description?: string; mimeType?: string }[];
-  promptList: { name: string; description?: string; arguments?: { name: string; description?: string; required?: boolean }[] }[];
-  callLog: { name: string; args: Record<string, unknown> }[];
-  readResourceLog: string[];
-  getPromptLog: { name: string; args?: Record<string, unknown> }[];
-  pending: Map<string, http.ServerResponse>;
-}
-function startFakeMcp(opts: { onInitialize?: () => void; sendEndpointAfterInit?: boolean } = {}): Promise<FakeMcpServer> {
-  const toolList = [
-    { name: "echo", description: "Echoes input", inputSchema: { type: "object", properties: { text: { type: "string" } }, required: ["text"] } },
-  ];
-  const resourceList = [
-    { uri: "file://hello.txt", name: "hello", mimeType: "text/plain" },
-  ];
-  const promptList = [
-    { name: "greet", description: "Greet someone", arguments: [{ name: "who", required: true }] },
-  ];
-  const state: FakeMcpServer = {
-    url: "",
-    close: async () => {},
-    push: () => {},
-    closeStream: () => {},
-    toolList,
-    resourceList,
-    promptList,
-    callLog: [],
-    readResourceLog: [],
-    getPromptLog: [],
-    pending: new Map(),
-  };
-  return new Promise<FakeMcpServer>((resolve) => {
-    const server = http.createServer(async (req, res) => {
-      try {
-        if (req.method === "GET" && req.headers.accept?.includes("text/event-stream")) {
-          res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache", connection: "keep-alive" });
-          if (opts.sendEndpointAfterInit !== false) {
-            const port = (server.address() as AddressInfo).port;
-            res.write(`event: endpoint\ndata: http://127.0.0.1:${port}/msg\n\n`);
-          }
-          state.push = (event, data) => {
-            res.write(`event: ${event}\ndata: ${data}\n\n`);
-          };
-          state.closeStream = () => {
-            res.end();
-          };
-          req.on("close", () => {
-            state.pending.clear();
-          });
-          return;
-        }
-        if (req.method === "POST") {
-          let body = "";
-          req.on("data", (c: Buffer) => (body += c.toString()));
-          req.on("end", () => {
-            const reqJson = JSON.parse(body);
-            const id = reqJson.id;
-            const method = reqJson.method;
-            let result: unknown = null;
-            if (method === "initialize") {
-              result = { protocolVersion: "2024-11-05", capabilities: { tools: {}, resources: {}, prompts: {} }, serverInfo: { name: "fake", version: "0.0.1" } };
-              opts.onInitialize?.();
-            } else if (method === "notifications/initialized") {
-              res.writeHead(202).end();
-              return;
-            } else if (method === "tools/list") {
-              result = { tools: state.toolList };
-            } else if (method === "resources/list") {
-              result = { resources: state.resourceList };
-            } else if (method === "prompts/list") {
-              result = { prompts: state.promptList };
-            } else if (method === "tools/call") {
-              const args = reqJson.params?.arguments ?? {};
-              state.callLog.push({ name: reqJson.params.name, args });
-              result = { content: [{ type: "text", text: `called ${reqJson.params.name} with ${JSON.stringify(args)}` }] };
-            } else if (method === "resources/read") {
-              state.readResourceLog.push(reqJson.params.uri);
-              result = { contents: [{ uri: reqJson.params.uri, text: `content of ${reqJson.params.uri}` }] };
-            } else if (method === "prompts/get") {
-              state.getPromptLog.push({ name: reqJson.params.name, args: reqJson.params.arguments });
-              result = { messages: [{ role: "user", content: { type: "text", text: `Hello, ${reqJson.params.arguments?.who ?? "world"}` } }] };
-            } else if (method === "ping") {
-              result = {};
-            }
-            res.writeHead(200, { "content-type": "application/json" });
-            res.end(JSON.stringify({ jsonrpc: "2.0", id, result }));
-          });
-          return;
-        }
-        res.writeHead(404).end();
-      } catch (e) {
-        res.writeHead(500).end((e as Error).message);
-      }
-    });
-    server.listen(0, "127.0.0.1", () => {
-      const port = (server.address() as AddressInfo).port;
-      state.url = `http://127.0.0.1:${port}/sse`;
-      state.close = async () => {
-        await new Promise<void>((r) => server.close(() => r()));
-      };
-      resolve(state);
-    });
-  });
-}
+import { startFakeMcp, type FakeMcpServer } from "./fake-server";
+import { waitFor } from "../util/helpers";
 describe("McpClient HTTP/SSE transport", () => {
   let state: FakeMcpServer;
   let client: McpClient;
@@ -137,7 +30,7 @@ describe("McpClient HTTP/SSE transport", () => {
     const result = await client.callTool("echo", { text: "hi" });
     expect(state.callLog).toEqual([{ name: "echo", args: { text: "hi" } }]);
     const arr = Array.isArray(result) ? (result as { type: string; text: string }[]) : ((result as { content?: { type: string; text: string }[] }).content ?? []);
-    expect(arr[0].text).toContain("echo");
+    expect(arr[0].text).toContain("called echo");
     expect(arr[0].text).toContain("hi");
   });
   it("lists resources and reads a resource", async () => {
@@ -161,7 +54,7 @@ describe("McpClient HTTP/SSE transport", () => {
     client.on("notification", (n) => received.push(n));
     await client.start();
     state.push("message", JSON.stringify({ jsonrpc: "2.0", method: "notifications/tools/list_changed" }));
-    await new Promise((r) => setTimeout(r, 50));
+    await waitFor(() => received.length > 0);
     expect(received.map((n) => n.method)).toContain("notifications/tools/list_changed");
   });
   it("supports health-check pings", async () => {
@@ -171,21 +64,83 @@ describe("McpClient HTTP/SSE transport", () => {
   });
 });
 describe("McpClient HTTP/SSE reconnection", () => {
-  it("schedules reconnect when the stream is closed by the server", async () => {
-    let state = await startFakeMcp();
+  it("reconnects and reinitializes when the stream is closed by the server", async () => {
+    const state = await startFakeMcp();
     const client = new McpClient(
       { name: "fake", enabled: true, transport: { type: "http", url: state.url } },
       { reconnectInitialMs: 50, reconnectMaxMs: 100, healthIntervalMs: 0 },
     );
-    await client.start();
-    expect(client.getStatus()).toBe("ready");
-    state.closeStream();
-    await new Promise((r) => setTimeout(r, 300));
-    expect(["reconnecting", "ready", "starting"]).toContain(client.getStatus());
-    await client.stop();
-    await state.close();
+    try {
+      await client.start();
+      expect(client.getStatus()).toBe("ready");
+      state.closeStream();
+      await waitFor(() => state.initializeCount >= 2 && client.getStatus() === "ready", 4000);
+      expect((await client.listTools()).map((t) => t.name)).toEqual(["echo"]);
+    } finally {
+      await client.stop();
+      await state.close();
+    }
   });
-});describe("McpClient SSE transport type and traffic capture", () => {
+  it("retries reconnect after a failed SSE reconnect attempt", async () => {
+    let getCount = 0;
+    let firstStream: http.ServerResponse | undefined;
+    const server = http.createServer((req, res) => {
+      if (req.method === "GET" && req.headers.accept?.includes("text/event-stream")) {
+        getCount++;
+        if (getCount === 2) {
+          res.writeHead(500).end();
+          return;
+        }
+        const port = (server.address() as AddressInfo).port;
+        res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache", connection: "keep-alive" });
+        res.write(`event: endpoint\ndata: http://127.0.0.1:${port}/msg\n\n`);
+        if (getCount === 1) firstStream = res;
+        return;
+      }
+      if (req.method === "POST") {
+        let body = "";
+        req.on("data", (c: Buffer) => { body += c.toString(); });
+        req.on("end", () => {
+          const j = JSON.parse(body) as { id?: number | string; method?: string };
+          if (j.method === "notifications/initialized") {
+            res.writeHead(202).end();
+            return;
+          }
+          const result = j.method === "initialize"
+            ? { protocolVersion: "2024-11-05", capabilities: {} }
+            : j.method === "tools/list"
+              ? { tools: [{ name: "echo" }] }
+              : {};
+          res.writeHead(200, { "content-type": "application/json" });
+          res.end(JSON.stringify({ jsonrpc: "2.0", id: j.id, result }));
+        });
+        return;
+      }
+      res.writeHead(404).end();
+    });
+    await new Promise<void>((r) => server.listen(0, "127.0.0.1", () => r()));
+    const port = (server.address() as AddressInfo).port;
+    const client = new McpClient(
+      { name: "sse-retry", enabled: true, transport: { type: "sse", url: `http://127.0.0.1:${port}/sse` } },
+      { reconnectInitialMs: 20, reconnectMaxMs: 40, healthIntervalMs: 0 },
+    );
+    try {
+      await client.start();
+      expect(client.getStatus()).toBe("ready");
+      expect((await client.listTools()).map((t) => t.name)).toEqual(["echo"]);
+      firstStream?.end();
+      await waitFor(() => getCount >= 3 && client.getStatus() === "ready", 5000);
+      expect((await client.listTools()).map((t) => t.name)).toEqual(["echo"]);
+    } finally {
+      await client.stop();
+      await new Promise<void>((r) => {
+        server.close(() => r());
+        server.closeAllConnections();
+      });
+    }
+  }, 15_000);
+});
+describe("McpClient SSE transport type and traffic capture", () => {
   it("connects with an explicit sse transport and emits traffic entries", async () => {
     const state = await startFakeMcp();
     const traffic: { dir: string; info: string }[] = [];
@@ -220,7 +175,7 @@ describe("McpClient HTTP/SSE reconnection", () => {
         return;
       }
       let body = "";
-      req.on("data", (c: Buffer) => (body += c.toString()));
+      req.on("data", (c: Buffer) => { body += c.toString(); });
       req.on("end", () => {
         const reqJson = JSON.parse(body);
         if (req.headers.authorization !== "Bearer test-token-123") {
@@ -243,7 +198,10 @@ describe("McpClient HTTP/SSE reconnection", () => {
       expect(sawAuth).toBe(true);
     } finally {
       await client.stop();
-      await new Promise<void>((r) => server.close(() => r()));
+      await new Promise<void>((r) => {
+        server.close(() => r());
+        server.closeAllConnections();
+      });
     }
   });
 });

@@ -96,13 +96,13 @@ export function pickModel(registry: ModelRegistry, opts: ModelPickOptions): Mode
     if (m && m.tier === opts.tier && fitsModelPrice(registry, m, opts)) return m;
   }
   if (!hasPriceLimit(opts)) return registry.firstByTier(opts.tier);
-  const matching = registry.list().filter((m) => m.tier === opts.tier && fitsModelPrice(registry, m, opts));
-  if (!matching.length) return;
-  return matching.sort((a, b) => {
-    const pa = modelPricing(registry, a);
-    const pb = modelPricing(registry, b);
-    return (pa.input + pa.output) - (pb.input + pb.output);
-  })[0];
+  const priced = registry
+    .list()
+    .filter((m) => m.tier === opts.tier && fitsModelPrice(registry, m, opts))
+    .map((m) => ({ m, p: modelPricing(registry, m) }));
+  if (!priced.length) return;
+  priced.sort((a, b) => (a.p.input + a.p.output) - (b.p.input + b.p.output));
+  return priced[0].m;
 }
 export function pickForTier(
   registry: ModelRegistry,
@@ -193,7 +193,8 @@ async function tryEach<T>(
       const t0 = Date.now();
       let keyIdx = 0;
       for (;;) {
-        const effProv = keys.length > 1 ? { ...prov, apiKey: keys[keyIdx % keys.length] } : prov;
+        const key = keys.length ? keys[keyIdx % keys.length] : undefined;
+        const effProv = key !== undefined && prov.apiKey !== key ? { ...prov, apiKey: key } : prov;
         try {
           const out = await fn(ref, effProv, attempt++);
           perf.recordSuccess(ref.id, model.id, Date.now() - t0);
@@ -254,13 +255,11 @@ function timeoutFor(pid: string, mid: string, userMs: number | undefined, minMs:
   const adaptive = Math.round(lat * 3);
   return Math.max(minMs, Math.min(maxMs, adaptive));
 }
-function wrapStall(handle: StreamHandle, pid: string, stallMs: number, firstByteMs: number, primed = false): StreamHandle {
+function wrapStall(handle: StreamHandle, pid: string, stallMs: number): StreamHandle {
   const q = new AsyncEventQueue<StreamEvent>();
   let dead = false;
   let sTimer: ReturnType<typeof setTimeout> | undefined;
-  let fbTimer: ReturnType<typeof setTimeout> | undefined;
-  let got = false;
-  const kill = () => { if (sTimer) { clearTimeout(sTimer); sTimer = undefined; } if (fbTimer) { clearTimeout(fbTimer); fbTimer = undefined; } };
+  const kill = () => { if (sTimer) { clearTimeout(sTimer); sTimer = undefined; } };
   const onStall = () => {
     kill();
     if (dead) return;
@@ -269,33 +268,17 @@ function wrapStall(handle: StreamHandle, pid: string, stallMs: number, firstByte
     handle.abort();
     q.close();
   };
-  const onFirstByteTimeout = () => {
-    if (!got && !dead) {
-      q.push({ type: "error", message: `Provider ${pid} timed out (${firstByteMs}ms)` });
-      handle.abort(); q.close();
-    }
-  };
   void (async () => {
     try {
-      let fbExtensions = 0;
-      if (primed) {
-        got = true;
-      } else {
-        fbTimer = setTimeout(onFirstByteTimeout, firstByteMs);
-      }
       for await (const ev of handle.events) {
         if (dead) break;
         if (ev.type === "ping") {
-          if (got && sTimer) {
+          if (sTimer) {
             clearTimeout(sTimer);
             sTimer = setTimeout(onStall, stallMs);
-          } else if (!got && fbTimer && fbExtensions++ < 30) {
-            clearTimeout(fbTimer);
-            fbTimer = setTimeout(onFirstByteTimeout, firstByteMs);
           }
           continue;
         }
-        if (!got) { got = true; if (fbTimer) { clearTimeout(fbTimer); fbTimer = undefined; } }
         q.push(ev);
         if (ev.type === "done" || ev.type === "error") { kill(); q.close(); return; }
         if (sTimer) clearTimeout(sTimer);
@@ -317,11 +300,11 @@ export async function routeStream(
     const stallMs = timeoutFor(ref.id, model.id, opts?.stallMs, MIN_STALL_MS, MAX_STALL_MS, DEFAULT_STALL_MS);
     const fbMs = timeoutFor(ref.id, model.id, opts?.firstByteMs, MIN_FB_MS, MAX_FB_MS, DEFAULT_FB_MS);
     const raw = await create({ model, provider: prov, ref, attempt: n });
-    const primed = await primeFirstEvent(raw, ref.id, model.id, fbMs);
-    return wrapStall(primed, ref.id, stallMs, fbMs, true);
+    const primed = await primeFirstEvent(raw, ref.id, fbMs);
+    return wrapStall(primed, ref.id, stallMs);
   }, { rerank: opts?.rerank, preferProviderId: opts?.preferProviderId, promptTokens: opts?.promptTokens });
 }
-async function primeFirstEvent(raw: StreamHandle, pid: string, mid: string, firstByteMs: number): Promise<StreamHandle> {
+async function primeFirstEvent(raw: StreamHandle, pid: string, firstByteMs: number): Promise<StreamHandle> {
   const iter = raw.events[Symbol.asyncIterator]();
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timeout = new Promise<"timeout">((resolve) => {
@@ -333,7 +316,6 @@ async function primeFirstEvent(raw: StreamHandle, pid: string, mid: string, firs
     if (raced === "timeout") {
       try { raw.abort(); } catch { }
       try { await iter.return?.(); } catch { }
-      perf.recordStall(pid, mid);
       throw new StallError(`Provider ${pid} timed out waiting for first byte (${firstByteMs}ms)`, pid, firstByteMs);
     }
     const first = raced as IteratorResult<StreamEvent>;

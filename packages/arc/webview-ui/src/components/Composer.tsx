@@ -4,9 +4,9 @@ import ModelPicker from "./ModelPicker";
 import ModePicker from "./ModePicker";
 import EffortPicker, { type Effort } from "./EffortPicker";
 import { TodoList, type TodoItemUI } from "./TodoList";
-import type { ModelDescriptor } from "@arc/host/protocol";
+import type { ComposerDraft, ModelDescriptor } from "@arc/host/protocol";
 type Attachment = { uri: string; preview?: string };
-type PasteBlock = { id: number; name: string; text: string; expanded: boolean };
+type PasteBlock = ComposerDraft["pastes"][number];
 const PASTE_COLLAPSE_CHARS = 1000;
 const pasteMarker = (name: string) => `[${name}]`;
 const PASTE_MARKER_RE = /\[Pasted content \d+\]/g;
@@ -146,6 +146,8 @@ function AttachParent({ label, children }: { label: string; children: ReactNode 
   );
 }
 type Props = {
+  draft: Partial<ComposerDraft>;
+  onDraft: (patch: Partial<ComposerDraft>) => void;
   onSend: (text: string, attachments?: Attachment[], images?: string[]) => void;
   onStop?: () => void;
   onGuidance?: (text: string) => void;
@@ -172,7 +174,6 @@ type Props = {
   onRejectPolished?: () => void;
   polishLevel?: "off" | "basic" | "polish";
   onPolish?: (text: string) => void;
-  autoMode?: boolean;
   routing?: boolean;
   routePending?: { modelLabel: string; confidence?: number } | null;
   onAcceptRouted?: () => void;
@@ -230,20 +231,22 @@ function DiffReview({ diffs, open, onToggle, onResolveDiff, onResolveAllDiffs, o
           Review {n} {n === 1 ? "file" : "files"}
         </button>
         <span className="arc-spacer" />
-        <button
-          className="arc-btn-ghost"
-          onClick={() => onResolveAllDiffs?.("reject")}
-          title={`Revert all ${n} ${n === 1 ? "file" : "files"}`}
-        >
-          Reject
-        </button>
-        <button
-          className="arc-btn"
-          onClick={() => onResolveAllDiffs?.("accept")}
-          title={`Keep all ${n} ${n === 1 ? "file" : "files"}`}
-        >
-          Accept
-        </button>
+        {open ? <>
+          <button
+            className="arc-btn-ghost"
+            onClick={() => onResolveAllDiffs?.("reject")}
+            title={`Revert all ${n} ${n === 1 ? "file" : "files"}`}
+          >
+            {n === 1 ? "Revert" : "Revert all"}
+          </button>
+          <button
+            className="arc-btn"
+            onClick={() => onResolveAllDiffs?.("accept")}
+            title={`Keep all ${n} ${n === 1 ? "file" : "files"}`}
+          >
+            {n === 1 ? "Keep" : "Keep all"}
+          </button>
+        </> : <DiffStat added={diffs.reduce((sum, d) => sum + d.added, 0)} removed={diffs.reduce((sum, d) => sum + d.removed, 0)} />}
         <button
           className="arc-iconbtn"
           onClick={onToggle}
@@ -291,57 +294,54 @@ function DiffReview({ diffs, open, onToggle, onResolveDiff, onResolveAllDiffs, o
   );
 }
 export default function Composer({
+  draft, onDraft,
   onSend, onStop, onGuidance, streaming, disabled, pendingAttachment, onAttach, placeholder, autoFocus = true, queued, onCancelQueue, onRevertQueue, onUpdateQueue, onQueueModeChange, prefillText, prefillSeq, prefillAttachments, prefillImages,
   todos, todosOpen, onToggleTodos, polishing, polishPending, onRejectPolished, polishLevel, onPolish,
-  autoMode, routing, routePending, onAcceptRouted, onRejectRouted,
+  routing, routePending, onAcceptRouted, onRejectRouted,
   approval, approvalMenuOpen, onToggleApprovalMenu, onRespondApproval, approvalCommand, approvalPrefix,
   clarification, onAnswerClarification, onDismissClarification,
   suggestions, suggestionsOpen, onToggleSuggestions, onUnloadSuggestion, onDismissSuggestion,
   diffs, onResolveDiff, onResolveAllDiffs, onOpenFile,
   variant, models, currentModelId, onSelectModel, modes, currentMode, onSelectMode, effort, onSelectEffort,
 }: Props) {
-  const [text, setText] = useState("");
-  const [attachments, setAttachments] = useState<Attachment[]>([]);
-  const [images, setImages] = useState<string[]>([]);
-  const [pastes, setPastes] = useState<PasteBlock[]>([]);
+  const { text = "", attachments = [], images = [], pastes = [] } = draft;
+  const imagesRef = useRef(images);
+  imagesRef.current = images;
   const [enlarged, setEnlarged] = useState<string | null>(null);
-  const [actionsOpen, setActionsOpen] = useState(false);
-  const [diffsOpen, setDiffsOpen] = useState(true);
+  const [showDiffs, setShowDiffs] = useState<boolean>();
+  const [panel, setPanel] = useState<"review" | "plan" | null>(null);
+  const needsInput = !!approval || !!clarification;
+  const diffsOpen = needsInput ? panel === "review" : showDiffs ?? !streaming;
+  const planOpen = needsInput ? panel === "plan" : todosOpen;
+  useEffect(() => { setPanel(null); }, [needsInput]);
+  useEffect(() => { if (!diffs?.length) setShowDiffs(undefined); }, [diffs?.length]);
   const [editingQueue, setEditingQueue] = useState(false);
   const [queueDraft, setQueueDraft] = useState("");
   const queueLocked = !!queued;
-  const pasteIdRef = useRef(0);
   const ref = useRef<HTMLDivElement>(null);
   const textRef = useRef("");
-  const actionsRef = useRef<HTMLDivElement>(null);
-  useEffect(() => { if (autoFocus) ref.current?.focus(); }, [autoFocus]);
+  useEffect(() => { if (autoFocus && !disabled) ref.current?.focus(); }, [autoFocus, disabled]);
   const syncFromDom = useCallback(() => {
     const el = ref.current;
     if (!el) return;
     const v = readEditable(el);
     textRef.current = v;
-    setText(v);
-  }, []);
+    onDraft({ text: v });
+  }, [onDraft]);
   useLayoutEffect(() => {
     if (prefillText !== undefined && prefillText !== null) {
-      setText(prefillText);
+      const patch: Partial<ComposerDraft> = prefillText ? { text: prefillText } : { text: "", attachments: [], images: [], pastes: [] };
       if (prefillAttachments) {
-        setAttachments((prev) => {
-          const uris = new Set(prev.map((a) => a.uri));
-          return [...prev, ...prefillAttachments.filter((a) => !uris.has(a.uri))];
-        });
+        const uris = new Set(attachments.map((a) => a.uri));
+        patch.attachments = [...attachments, ...prefillAttachments.filter((a) => !uris.has(a.uri))];
       }
-      if (prefillImages) {
-        setImages((prev) => {
-          const seen = new Set(prev);
-          return [...prev, ...prefillImages.filter((i) => !seen.has(i))];
-        });
-      }
+      if (prefillImages) patch.images = [...new Set([...images, ...prefillImages])];
+      onDraft(patch);
       ref.current?.focus();
     }
   }, [prefillText, prefillSeq]);
   useLayoutEffect(() => {
-    if (polishPending) setText(polishPending.polished);
+    if (polishPending) onDraft({ text: polishPending.polished });
   }, [polishPending]);
   useLayoutEffect(() => {
     const el = ref.current;
@@ -352,21 +352,11 @@ export default function Composer({
     }
   });
   useEffect(() => {
-    if (!actionsOpen) return;
-    const handler = (e: MouseEvent) => {
-      if (actionsRef.current && !actionsRef.current.contains(e.target as Node)) {
-        setActionsOpen(false);
-      }
-    };
-    document.addEventListener("mousedown", handler);
-    return () => document.removeEventListener("mousedown", handler);
-  }, [actionsOpen]);
-  useEffect(() => {
     if (pendingAttachment) {
-      setAttachments((prev) => [
-        ...prev.filter((a) => a.preview !== pendingAttachment),
+      onDraft({ attachments: [
+        ...attachments.filter((a) => a.preview !== pendingAttachment),
         { uri: pendingAttachment, preview: pendingAttachment },
-      ]);
+      ] });
     }
   }, [pendingAttachment]);
   const routeActive = !!routing || !!routePending;
@@ -379,16 +369,12 @@ export default function Composer({
     return out.trim();
   }, [text, pastes]);
   const removePaste = useCallback((id: number, name: string) => {
-    setPastes((prev) => prev.filter((x) => x.id !== id));
     const marker = pasteMarker(name);
-    setText((t) => t.includes(marker) ? t.split(marker).join("") : t);
-  }, []);
+    onDraft({ pastes: pastes.filter((x) => x.id !== id), text: text.split(marker).join("") });
+  }, [onDraft, pastes, text]);
   const clearInputs = useCallback(() => {
-    setText("");
-    setAttachments([]);
-    setImages([]);
-    setPastes([]);
-  }, []);
+    onDraft({ text: "", attachments: [], images: [], pastes: [] });
+  }, [onDraft]);
   const submit = useCallback(() => {
     const t = fullText();
     if (!t || disabled) return;
@@ -398,12 +384,12 @@ export default function Composer({
       return;
     }
     onSend(t, attachments.length ? attachments : undefined, images.length ? images : undefined);
-    if (!autoMode) {
-      clearInputs();
-    }
-  }, [fullText, disabled, attachments, images, onSend, polishLevel, polishing, polishPending, onPolish, autoMode, routeActive, clearInputs]);
-  const acceptRoute = () => {
-    onAcceptRouted?.();
+  }, [fullText, disabled, attachments, images, onSend, polishLevel, polishing, polishPending, onPolish, routeActive]);
+  const hasAttachments = !!(attachments.length || images.length);
+  const steer = () => {
+    const t = fullText();
+    if (!t || !onGuidance || !streaming || hasAttachments || queueLocked || routeActive || polishing) return;
+    onGuidance(t);
     clearInputs();
   };
   const rejectRoute = () => {
@@ -517,14 +503,30 @@ export default function Composer({
     : null;
   const planBodyRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    if (!todosOpen || !planBodyRef.current) return;
+    if (!planOpen || !planBodyRef.current) return;
     const el = planBodyRef.current.querySelector<HTMLElement>(".arc-todo-sidebar-item-in_progress");
     el?.scrollIntoView({ block: "center" });
-  }, [todosOpen, todos]);
+  }, [planOpen, todos]);
+  const [approvalTitle, ...approvalDetails] = (approval?.description || "Approval required").split("\n\n");
+  const commandPrompt = approvalTitle === "Run shell.run?" ? "Run this command?"
+    : approvalTitle === "Run shell.backgroundRun?" ? "Run in the background?" : undefined;
+  const approvalBody = commandPrompt && approvalCommand ? approvalCommand : approvalDetails.join("\n\n") || approvalCommand;
+  const approvalBodyRef = useRef<HTMLDivElement>(null);
+  const [moreBelow, setMoreBelow] = useState(false);
+  useLayoutEffect(() => {
+    const el = approvalBodyRef.current;
+    if (!el) return;
+    el.scrollTop = 0;
+    const measure = () => setMoreBelow(el.scrollHeight - el.scrollTop > el.clientHeight + 1);
+    measure();
+    window.addEventListener("resize", measure);
+    el.addEventListener("scroll", measure);
+    return () => { window.removeEventListener("resize", measure); el.removeEventListener("scroll", measure); };
+  }, [approvalBody]);
   const queuePanel = queued ? (
     <div className="arc-composer-queue">
       <div className="arc-composer-queue-bar">
-        <span className="arc-composer-queue-text is-dim">{queued.text}</span>
+        <span className="arc-composer-queue-text" title={queued.text}><strong>Queued</strong> {queued.text}</span>
         {queued.attachmentCount > 0 && (
           <span className="arc-composer-qattach" title={queued.attachmentNames.join("\n")}>
             <Paperclip size={11} />
@@ -566,7 +568,7 @@ export default function Composer({
       {polishPending && (
         <div className="arc-composer-polish">
           <div className="arc-composer-polish-actions">
-            <button className="arc-btn-ghost" onClick={() => { onRejectPolished?.(); setText(polishPending.original); }}>Revert</button>
+            <button className="arc-btn-ghost" onClick={() => { onRejectPolished?.(); onDraft({ text: polishPending.original }); }}>Revert</button>
             <button className="arc-btn" onClick={submit}>Send</button>
           </div>
         </div>
@@ -577,7 +579,7 @@ export default function Composer({
             <span className="arc-composer-route-label">
               Routed to <strong>{routePending.modelLabel}</strong>
             </span>
-            <button className="arc-btn" onClick={acceptRoute}>Accept</button>
+            <button className="arc-btn" onClick={onAcceptRouted}>Send</button>
             <button className="arc-btn-ghost" onClick={rejectRoute}>Reject</button>
           </div>
         </div>
@@ -632,21 +634,22 @@ export default function Composer({
         </div>
       )}
       {approval && (
-        <div className="arc-composer-approval">
+        <div className="arc-composer-approval" role="group" aria-label="Approval required">
           <div className="arc-composer-approval-head">
             <span className="arc-approval-dot" />
-            <span className="arc-composer-approval-q">{(approval.description ?? "Approval required").split("\n\n")[0]}</span>
+            <span className="arc-composer-approval-q" role="status">{commandPrompt ?? approvalTitle}</span>
             {approval.queueCount > 1 && <span className="arc-composer-approval-meta">+{approval.queueCount - 1}</span>}
           </div>
-          {(approval.description ?? "").includes("\n\n") && (
-            <div className="arc-composer-approval-body">{(approval.description ?? "").split("\n\n").slice(1).join("\n\n")}</div>
+          {approvalBody && (
+            <div className="arc-composer-approval-body" ref={approvalBodyRef} tabIndex={0}>{approvalBody}</div>
           )}
+          {approvalBody && moreBelow && <span className="arc-approval-scroll-hint">Scroll for more</span>}
           <div className="arc-composer-approval-actions">
             <div className="arc-approval-allow-group">
-              <button className="arc-approval-allow" onClick={() => onRespondApproval?.(true)} autoFocus>
+              <button className="arc-approval-allow" onClick={() => onRespondApproval?.(true)}>
                 Allow once
               </button>
-              <button
+              {approvalCommand && <button
                 className="arc-approval-allow-caret"
                 onClick={() => onToggleApprovalMenu?.()}
                 aria-expanded={approvalMenuOpen}
@@ -654,15 +657,15 @@ export default function Composer({
                 title="More approval options"
               >
                 <ChevronDown size={13} />
-              </button>
+              </button>}
               {approvalMenuOpen && (
                 <div className="arc-approval-menu" role="menu">
-                  <button role="menuitem" onClick={() => { if (approvalCommand) onRespondApproval?.(true, approvalCommand); onToggleApprovalMenu?.(); }}>
-                    Allow session
+                  <button role="menuitem" onClick={() => { if (approvalCommand) onRespondApproval?.(true, approvalCommand); }}>
+                    Allow for this session
                   </button>
-                  <button role="menuitem" onClick={() => { if (approvalPrefix) onRespondApproval?.(true, undefined, approvalPrefix); onToggleApprovalMenu?.(); }}>
-                    Allow prefix
-                  </button>
+                  {approvalPrefix && <button role="menuitem" onClick={() => onRespondApproval?.(true, undefined, approvalPrefix)}>
+                    Allow prefix: {approvalPrefix}
+                  </button>}
                 </div>
               )}
             </div>
@@ -676,23 +679,23 @@ export default function Composer({
         <DiffReview
           diffs={diffs}
           open={diffsOpen}
-          onToggle={() => setDiffsOpen((o) => !o)}
+          onToggle={() => needsInput ? setPanel(diffsOpen ? null : "review") : setShowDiffs(!diffsOpen)}
           onResolveDiff={onResolveDiff}
           onResolveAllDiffs={onResolveAllDiffs}
           onOpenFile={onOpenFile}
         />
       )}
       {todos && todos.length > 0 && (
-        <div className={`arc-composer-plan ${todosOpen ? "is-open" : ""}`}>
-          <button className="arc-composer-plan-head" onClick={onToggleTodos}>
-            {todosOpen && <span className="arc-composer-plan-title">Plan</span>}
-            {!todosOpen && currentTodo && (
+        <div className={`arc-composer-plan ${planOpen ? "is-open" : ""}`}>
+          <button className="arc-composer-plan-head" aria-expanded={!!planOpen} onClick={() => needsInput ? setPanel(planOpen ? null : "plan") : onToggleTodos?.()}>
+            {(planOpen || !currentTodo) && <span className="arc-composer-plan-title">Plan</span>}
+            {!planOpen && currentTodo && (
               <span className={`arc-composer-plan-current ${currentTodo.state === "in_progress" ? "is-active" : ""}`}>{currentTodo.text}</span>
             )}
             {todoCount && <span className="arc-composer-plan-count">{todoCount.done}/{todoCount.all}</span>}
-            <ChevronDown size={11} className={`arc-composer-plan-chevron ${todosOpen ? "is-open" : ""}`} />
+            <ChevronDown size={11} className={`arc-composer-plan-chevron ${planOpen ? "is-open" : ""}`} />
           </button>
-          {todosOpen && (
+          {planOpen && (
             <div className="arc-composer-plan-body" ref={planBodyRef}>
               <TodoList items={todos} level={0} />
             </div>
@@ -740,7 +743,7 @@ export default function Composer({
             <span key={a.uri} className="arc-attach-pill">
               <Paperclip size={11} />
               <span className="arc-attach-pill-text">{a.preview ?? a.uri}</span>
-              <button className="arc-attach-pill-x" onClick={() => setAttachments((p) => p.filter((x) => x.uri !== a.uri))} aria-label="Remove">
+              <button className="arc-attach-pill-x" onClick={() => onDraft({ attachments: attachments.filter((x) => x.uri !== a.uri) })} aria-label="Remove">
                 <X size={11} />
               </button>
             </span>
@@ -756,7 +759,7 @@ export default function Composer({
                 className="arc-image-chip-x"
                 title="Remove image"
                 aria-label={`Remove image ${i + 1}`}
-                onClick={() => setImages((prev) => prev.filter((_, j) => j !== i))}
+                onClick={() => onDraft({ images: images.filter((_, j) => j !== i) })}
               ><X size={14} /></button>
             </span>
           ))}
@@ -769,7 +772,7 @@ export default function Composer({
             return (
               <div key={p.id} className="arc-paste">
                 <span className="arc-attach-pill is-paste">
-                  <button className="arc-paste-pill" onClick={() => setPastes((prev) => prev.map((x) => x.id === p.id ? { ...x, expanded: !x.expanded } : x))} aria-expanded={p.expanded} title={p.expanded ? "Collapse pasted content" : "Expand and edit pasted content"}>
+                  <button className="arc-paste-pill" onClick={() => onDraft({ pastes: pastes.map((x) => x.id === p.id ? { ...x, expanded: !x.expanded } : x) })} aria-expanded={p.expanded} title={p.expanded ? "Collapse pasted content" : "Expand and edit pasted content"}>
                     <span className="arc-attach-pill-text">{p.name} | {lines} {lines === 1 ? "line" : "lines"}</span>
                     <ChevronDown size={11} className={p.expanded ? "is-open" : ""} />
                   </button>
@@ -781,7 +784,7 @@ export default function Composer({
                   <textarea
                     className="arc-paste-editor"
                     value={p.text}
-                    onChange={(e) => setPastes((prev) => prev.map((x) => x.id === p.id ? { ...x, text: e.target.value } : x))}
+                    onChange={(e) => onDraft({ pastes: pastes.map((x) => x.id === p.id ? { ...x, text: e.target.value } : x) })}
                     rows={Math.min(10, Math.max(3, p.text.split("\n").length))}
                     aria-label="Edit pasted content"
                   />
@@ -797,8 +800,9 @@ export default function Composer({
         contentEditable={!disabled && !polishing && !routeActive && !queueLocked}
         role="textbox"
         aria-multiline="true"
+        aria-disabled={!!(disabled || polishing || routeActive || queueLocked)}
         aria-label={placeholder ?? "Ask Arc anything..."}
-        data-placeholder={placeholder ?? "Ask Arc anything..."}
+        data-placeholder={queueLocked ? "" : placeholder ?? "Ask Arc anything..."}
         suppressContentEditableWarning
         onInput={syncFromDom}
         onPaste={(e) => {
@@ -809,7 +813,11 @@ export default function Composer({
                 const blob = items[i].getAsFile();
                 if (!blob) continue;
                 const reader = new FileReader();
-                reader.onload = () => setImages((prev) => [...prev, reader.result as string]);
+                reader.onload = () => {
+                  if (!ref.current || imagesRef.current.length >= 10) return;
+                  imagesRef.current = [...imagesRef.current, reader.result as string];
+                  onDraft({ images: imagesRef.current });
+                };
                 reader.readAsDataURL(blob);
                 e.preventDefault();
               }
@@ -821,9 +829,9 @@ export default function Composer({
           const el = ref.current;
           if (!el) return;
           if (plain.length >= PASTE_COLLAPSE_CHARS) {
-            const id = ++pasteIdRef.current;
+            const id = (pastes.at(-1)?.id ?? 0) + 1;
             const name = `Pasted content ${id}`;
-            setPastes((prev) => [...prev, { id, name, text: plain, expanded: false }]);
+            onDraft({ pastes: [...pastes, { id, name, text: plain, expanded: false }] });
             insertNodesAtCaret(el, [makeMarkerSpan(pasteMarker(name))]);
           } else {
             insertPlainAtCaret(el, plain);
@@ -831,10 +839,10 @@ export default function Composer({
           syncFromDom();
         }}
         onKeyDown={(e) => {
-          if (e.key === "Enter" && e.ctrlKey && onGuidance) {
+          if (e.nativeEvent.isComposing || disabled || polishing || queueLocked || routeActive) return;
+          if (e.key === "Enter" && e.ctrlKey && streaming && onGuidance) {
             e.preventDefault();
-            const t = fullText();
-            if (t) { onGuidance(t); clearInputs(); }
+            steer();
           } else if (e.key === "Enter" && !e.shiftKey) {
             e.preventDefault(); submit();
           }
@@ -886,32 +894,16 @@ export default function Composer({
           )}
         </div>
         {streaming ? (
-          <div className="arc-send-group" ref={actionsRef}>
+          <div className="arc-send-group">
             <button className="arc-composer-send is-stop" onClick={onStop} title="Stop">
               <Square size={12} strokeWidth={2.5} />
             </button>
-            {fullText() ? (
+            {fullText() && !queueLocked && !routeActive && !polishing && (
               <>
-                <span className="arc-send-sep" />
-                <button className="arc-composer-send" onClick={submit} title="Send (queues after current turn)">
-                  <ArrowUp size={15} strokeWidth={2.5} />
-                </button>
-                <span className="arc-send-sep" />
-                <button className="arc-composer-send is-chevron" onClick={() => setActionsOpen((o) => !o)} title="More actions">
-                  <ChevronDown size={12} strokeWidth={2.5} />
-                </button>
-                {actionsOpen && (
-                  <div className="arc-send-dropdown">
-                    <button className="arc-send-dropdown-item" onClick={() => { setActionsOpen(false); const t = fullText(); if (t && onGuidance) { onGuidance(t); clearInputs(); } }} disabled={!fullText()}>
-                      Steer
-                    </button>
-                    <button className="arc-send-dropdown-item" onClick={() => { setActionsOpen(false); const t = fullText(); if (t) { onSend(t, attachments.length ? attachments : undefined, images.length ? images : undefined); clearInputs(); } }} disabled={!fullText()}>
-                      Queue
-                    </button>
-                  </div>
-                )}
+                {onGuidance && <button className="arc-btn-ghost" onClick={steer} disabled={hasAttachments} title={hasAttachments ? "Queue to include attachments" : "Guide the current run (Ctrl+Enter)"}>Steer</button>}
+                <button className="arc-composer-send" onClick={submit} title="Queue after this run (Enter)">Queue</button>
               </>
-            ) : null}
+            )}
           </div>
         ) : (
           <button className="arc-composer-send" onClick={submit} disabled={disabled || polishing || routeActive || queueLocked || !fullText()} title="Send (Enter)">

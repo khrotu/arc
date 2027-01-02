@@ -5,7 +5,7 @@ import { classifyWorkspacePath } from "../security/path-policy.js";
 import type { ApprovalsConfig, ApprovalPreset, SessionApprovals, AutoApproveLevel } from "./types.js";
 import { PRESETS } from "./types.js";
 export function resolvePreset(preset: ApprovalPreset): ApprovalsConfig {
-  return PRESETS[preset] ?? PRESETS.dev;
+  return Object.prototype.hasOwnProperty.call(PRESETS, preset) ? PRESETS[preset] : PRESETS.dev;
 }
 const LEVEL_ORDER: Record<AutoApproveLevel, number> = { safe: 0, allowlist: 1, all: 2 };
 const POLICY: Record<string, AutoApproveLevel | null> = {
@@ -35,8 +35,8 @@ const TOOL_OVERRIDES: Record<string, AutoApproveLevel | null> = {
 };
 export function policyLevelFor(toolName: string, category: string): AutoApproveLevel | null {
   const key = `${toolName}|${category}`;
-  if (key in TOOL_OVERRIDES) return TOOL_OVERRIDES[key];
-  return POLICY[category] ?? null;
+  if (Object.prototype.hasOwnProperty.call(TOOL_OVERRIDES, key)) return TOOL_OVERRIDES[key];
+  return Object.prototype.hasOwnProperty.call(POLICY, category) ? POLICY[category] : null;
 }
 export function resolveApproval(
   config: ApprovalsConfig,
@@ -59,13 +59,21 @@ export function resolveApproval(
   if (category === "shell.safe" || category === "shell.other") {
     policyCategory = extra?.command && isAllowed(session, extra.command) ? "shell.safe" : category;
   }
+  if (category === "mcp") {
+    const mcpConfig = (taskConfig as Partial<ApprovalsConfig> | undefined)?.mcp as
+      | { default?: unknown; perServer?: Record<string, unknown> }
+      | undefined;
+    if (mcpConfig && typeof mcpConfig === "object") {
+      const perServer = mcpConfig.perServer && typeof mcpConfig.perServer === "object" ? mcpConfig.perServer : undefined;
+      if (extra?.mcpServer && perServer && Object.prototype.hasOwnProperty.call(perServer, extra.mcpServer)) {
+        const configured = perServer[extra.mcpServer];
+        if (configured === "auto" || configured === "ask") return configured;
+      }
+      if (mcpConfig.default === "auto" || mcpConfig.default === "ask") return mcpConfig.default;
+    }
+  }
   const policy = policyLevelFor(toolName, policyCategory);
   if (policy !== null && LEVEL_ORDER[policy] <= LEVEL_ORDER[session.autoApproveMode]) return "auto";
-  if (category === "mcp" && extra?.mcpServer) {
-    const perServer = taskConfig.mcp.perServer[extra.mcpServer];
-    if (perServer) return perServer;
-    return taskConfig.mcp.default;
-  }
   if (category === "read") {
     return taskConfig[policyCategory as "read" | "read.external"] ?? "ask";
   }
@@ -85,19 +93,21 @@ function classifyWrite(filePath: string | undefined, workspaceRoot: string | und
   return classifyWorkspacePath(workspaceRoot, filePath).external ? "write.external" : "write.local";
 }
 const CFG_DIRS = [".arc", ".vscode", ".cursor", ".claude"];
-const CFG_FILES = [".arcignore", ".arcmodes", ".arcrules", ".arcrules.md", "AGENTS.md", "CLAUDE.md"];
+const CFG_FILES = [".arcignore", ".arcmodes", ".arcrules", ".arcrules.md", "agents.md", "claude.md"];
 function isProtectedPath(workspaceRoot: string, filePath: string): boolean {
-  const rel = path.relative(workspaceRoot, path.resolve(workspaceRoot, filePath)).replace(/\\/g, "/");
-  if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) return false;
+  const rel = path.relative(path.resolve(workspaceRoot), path.resolve(workspaceRoot, filePath)).replace(/\\/g, "/");
+  if (!rel || rel === ".." || rel.startsWith("../") || path.isAbsolute(rel)) return false;
   const parts = rel.split("/");
-  if (CFG_DIRS.includes(parts[0])) return true;
-  const base = parts[parts.length - 1];
+  if (CFG_DIRS.includes(parts[0].toLowerCase())) return true;
+  const base = parts[parts.length - 1].toLowerCase();
   return CFG_FILES.includes(base) || base.startsWith(".arcrules.") || base.endsWith(".code-workspace");
 }
+const CHAINED_COMMAND = /[;&|`\r\n]|\$\(/;
 function isAllowed(session: SessionApprovals, command: string): boolean {
   const trimmed = command.trim();
   const allowed = [...session.sessionCommandAllowlist, ...session.commandPrefixMemory.map((m) => m.prefix)];
-  return allowed.some((p) => trimmed === p || trimmed.startsWith(p + " "));
+  const chained = CHAINED_COMMAND.test(trimmed);
+  return allowed.some((p) => trimmed === p || (!chained && trimmed.startsWith(p + " ")));
 }
 export function initSession(): SessionApprovals {
   return {
@@ -110,18 +120,30 @@ export async function loadApprovalsMemory(workspaceRoot: string): Promise<{ pref
   try {
     const p = path.join(getWorkspaceArcDir(workspaceRoot), "approvals.json");
     const raw = await fs.readFile(p, "utf-8");
-    const parsed = JSON.parse(raw);
-    if (Array.isArray(parsed)) return parsed;
-    return [];
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter((e): e is Record<string, unknown> => !!e && typeof e === "object")
+      .filter((e) => typeof e.prefix === "string" && e.prefix.length > 0 && typeof e.createdAt === "string")
+      .map((e) => ({ prefix: e.prefix as string, createdAt: e.createdAt as string }));
   } catch {
     return [];
   }
 }
-export async function saveApprovalPrefix(workspaceRoot: string, prefix: string): Promise<void> {
-  const existing = await loadApprovalsMemory(workspaceRoot);
-  if (existing.some((e) => e.prefix === prefix)) return;
-  existing.push({ prefix, createdAt: new Date().toISOString() });
-  const dir = getWorkspaceArcDir(workspaceRoot);
-  await fs.mkdir(dir, { recursive: true });
-  await fs.writeFile(path.join(dir, "approvals.json"), JSON.stringify(existing, null, 2), "utf-8");
+const approvalSaves = new Map<string, Promise<void>>();
+export function saveApprovalPrefix(workspaceRoot: string, prefix: string): Promise<void> {
+  const prior = approvalSaves.get(workspaceRoot) ?? Promise.resolve();
+  const next = prior.then(async () => {
+    const existing = await loadApprovalsMemory(workspaceRoot);
+    if (existing.some((e) => e.prefix === prefix)) return;
+    existing.push({ prefix, createdAt: new Date().toISOString() });
+    const dir = getWorkspaceArcDir(workspaceRoot);
+    await fs.mkdir(dir, { recursive: true });
+    await fs.writeFile(path.join(dir, "approvals.json"), JSON.stringify(existing, null, 2), "utf-8");
+  });
+  const tracked = next.then(() => undefined, () => undefined).finally(() => {
+    if (approvalSaves.get(workspaceRoot) === tracked) approvalSaves.delete(workspaceRoot);
+  });
+  approvalSaves.set(workspaceRoot, tracked);
+  return next;
 }

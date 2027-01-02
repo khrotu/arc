@@ -63,7 +63,9 @@ function decodePdfHex(hex: string): string {
     }
     return out;
   }
-  return String.fromCharCode(...bytes);
+  let out = "";
+  for (let i = 0; i < bytes.length; i += 4096) out += String.fromCharCode(...bytes.slice(i, i + 4096));
+  return out;
 }
 function readParen(s: string, start: number): { raw: string; end: number } | undefined {
   let depth = 1;
@@ -180,15 +182,15 @@ export function inflateAsyncCapped(rawStream: Buffer, timeoutMs = 5000): Promise
     }
   });
 }
-export function extractPdfText(buf: Buffer, maxChars = MAX_PDF_TEXT_CHARS): PdfExtractResult {
+function validatePdf(buf: Buffer): void {
   if (buf.length > MAX_PDF_BYTES) {
     throw new Error(`PDF is ${(buf.length / 1048576).toFixed(1)}MB (>8MB)`);
   }
   if (buf.length < 5 || buf.subarray(0, 4).toString("latin1") !== "%PDF") {
     throw new Error("Not a PDF file (missing %PDF header)");
   }
-  const latin1 = buf.toString("latin1");
-  const pages = countPages(latin1);
+}
+function createPdfTextSink(maxChars: number): { push(t: string): boolean; total(): number; finish(): { text: string; truncated: boolean; charsTotal: number } } {
   const parts: string[] = [];
   let total = 0;
   let truncated = false;
@@ -206,10 +208,20 @@ export function extractPdfText(buf: Buffer, maxChars = MAX_PDF_TEXT_CHARS): PdfE
     total += clean.length;
     return true;
   };
+  return {
+    push,
+    total: () => total,
+    finish: () => ({
+      text: parts.join("").replace(/[ \t]+\n/g, "\n").replace(/\n{3,}/g, "\n\n").trim(),
+      truncated: truncated || total >= maxChars,
+      charsTotal: total,
+    }),
+  };
+}
+function* pdfStreamChunks(latin1: string, buf: Buffer): Generator<{ dict: string; rawStream: Buffer }> {
   let streams = 0;
   let pos = 0;
-  let stopped = false;
-  while (pos < latin1.length && streams < MAX_STREAMS_TO_SCAN && !stopped) {
+  while (pos < latin1.length && streams < MAX_STREAMS_TO_SCAN) {
     const sIdx = latin1.indexOf("stream", pos);
     if (sIdx < 0) break;
     let dataStart = sIdx + 6;
@@ -220,7 +232,17 @@ export function extractPdfText(buf: Buffer, maxChars = MAX_PDF_TEXT_CHARS): PdfE
     streams++;
     const dictStart = Math.max(0, sIdx - 400);
     const dict = latin1.slice(dictStart, sIdx);
-    const rawStream = buf.subarray(dataStart, Math.min(eIdx, dataStart + MAX_INFLATED_STREAM_BYTES * 2));
+    yield { dict, rawStream: buf.subarray(dataStart, Math.min(eIdx, dataStart + MAX_INFLATED_STREAM_BYTES * 2)) };
+    pos = eIdx + 9;
+  }
+}
+export function extractPdfText(buf: Buffer, maxChars = MAX_PDF_TEXT_CHARS): PdfExtractResult {
+  validatePdf(buf);
+  const latin1 = buf.toString("latin1");
+  const pages = countPages(latin1);
+  const sink = createPdfTextSink(maxChars);
+  let stopped = false;
+  for (const { dict, rawStream } of pdfStreamChunks(latin1, buf)) {
     let textChunk: string | undefined;
     if (/\/FlateDecode/.test(dict)) {
       const inflated = inflateSyncCapped(rawStream);
@@ -229,58 +251,26 @@ export function extractPdfText(buf: Buffer, maxChars = MAX_PDF_TEXT_CHARS): PdfE
       textChunk = rawStream.toString("latin1");
     }
     if (textChunk) {
-      extractTextOps(textChunk, push);
-      if (total >= maxChars) stopped = true;
+      extractTextOps(textChunk, sink.push);
+      if (sink.total() >= maxChars) {
+        stopped = true;
+        break;
+      }
     }
-    pos = eIdx + 9;
   }
-  if (total === 0 && !stopped) {
-    extractTextOps(latin1, push);
+  if (sink.total() === 0 && !stopped) {
+    extractTextOps(latin1, sink.push);
   }
-  const text = parts.join("").replace(/[ \t]+\n/g, "\n").replace(/\n{3,}/g, "\n\n").trim();
-  return { text, pages, truncated: truncated || total >= maxChars, charsTotal: total };
+  return { pages, ...sink.finish() };
 }
 export async function extractPdfTextAsync(buf: Buffer, maxChars = MAX_PDF_TEXT_CHARS): Promise<PdfExtractResult> {
-  if (buf.length > MAX_PDF_BYTES) {
-    throw new Error(`PDF is ${(buf.length / 1048576).toFixed(1)}MB (>8MB)`);
-  }
-  if (buf.length < 5 || buf.subarray(0, 4).toString("latin1") !== "%PDF") {
-    throw new Error("Not a PDF file (missing %PDF header)");
-  }
+  validatePdf(buf);
   const latin1 = buf.toString("latin1");
   const pages = countPages(latin1);
-  const parts: string[] = [];
-  let total = 0;
-  let truncated = false;
-  const push = (t: string): boolean => {
-    if (!t) return true;
-    const clean = t.replace(/\0/g, "");
-    if (!clean.trim()) return true;
-    if (total + clean.length > maxChars) {
-      parts.push(clean.slice(0, maxChars - total));
-      total = maxChars;
-      truncated = true;
-      return false;
-    }
-    parts.push(clean);
-    total += clean.length;
-    return true;
-  };
+  const sink = createPdfTextSink(maxChars);
   let streams = 0;
-  let pos = 0;
   let stopped = false;
-  while (pos < latin1.length && streams < MAX_STREAMS_TO_SCAN && !stopped) {
-    const sIdx = latin1.indexOf("stream", pos);
-    if (sIdx < 0) break;
-    let dataStart = sIdx + 6;
-    if (latin1[dataStart] === "\r" && latin1[dataStart + 1] === "\n") dataStart += 2;
-    else if (latin1[dataStart] === "\n" || latin1[dataStart] === "\r") dataStart += 1;
-    const eIdx = latin1.indexOf("endstream", dataStart);
-    if (eIdx < 0) break;
-    streams++;
-    const dictStart = Math.max(0, sIdx - 400);
-    const dict = latin1.slice(dictStart, sIdx);
-    const rawStream = buf.subarray(dataStart, Math.min(eIdx, dataStart + MAX_INFLATED_STREAM_BYTES * 2));
+  for (const { dict, rawStream } of pdfStreamChunks(latin1, buf)) {
     let textChunk: string | undefined;
     if (/\/FlateDecode/.test(dict)) {
       const inflated = await inflateAsyncCapped(rawStream);
@@ -289,15 +279,17 @@ export async function extractPdfTextAsync(buf: Buffer, maxChars = MAX_PDF_TEXT_C
       textChunk = rawStream.toString("latin1");
     }
     if (textChunk) {
-      extractTextOps(textChunk, push);
-      if (total >= maxChars) stopped = true;
+      extractTextOps(textChunk, sink.push);
+      if (sink.total() >= maxChars) {
+        stopped = true;
+        break;
+      }
     }
+    streams++;
     if (streams % 16 === 0) await yieldToEventLoop();
-    pos = eIdx + 9;
   }
-  if (total === 0 && !stopped) {
-    extractTextOps(latin1, push);
+  if (sink.total() === 0 && !stopped) {
+    extractTextOps(latin1, sink.push);
   }
-  const text = parts.join("").replace(/[ \t]+\n/g, "\n").replace(/\n{3,}/g, "\n\n").trim();
-  return { text, pages, truncated: truncated || total >= maxChars, charsTotal: total };
+  return { pages, ...sink.finish() };
 }

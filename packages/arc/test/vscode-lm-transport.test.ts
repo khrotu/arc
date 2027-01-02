@@ -13,6 +13,8 @@ const store = vi.hoisted(() => ({
   sendImpl: undefined as undefined | ((messages: FakeSentMessage[], options: FakeSendOptions) => unknown),
   modelListeners: [] as (() => void)[],
   noDataPart: false,
+  selectError: undefined as Error | undefined,
+  ctsList: [] as { token: object; cancel: () => void; dispose: () => void }[],
 }));
 vi.mock("vscode", () => {
   class LanguageModelTextPart {
@@ -52,9 +54,12 @@ vi.mock("vscode", () => {
       token = {};
       cancel = vi.fn();
       dispose = vi.fn();
+      constructor() {
+        store.ctsList.push(this);
+      }
     },
     lm: {
-      selectChatModels: vi.fn(() => Promise.resolve(store.models)),
+      selectChatModels: vi.fn(() => store.selectError ? Promise.reject(store.selectError) : Promise.resolve(store.models)),
       onDidChangeChatModels: vi.fn((listener: () => void) => {
         store.modelListeners.push(listener);
         return { dispose: vi.fn() };
@@ -129,6 +134,8 @@ beforeEach(() => {
   store.sendImpl = undefined;
   store.modelListeners = [];
   store.noDataPart = false;
+  store.selectError = undefined;
+  store.ctsList = [];
   vi.clearAllMocks();
 });
 describe("listVscodeLmModels", () => {
@@ -195,12 +202,199 @@ describe("createVscodeLmTransport", () => {
     store.models = [];
     const t = createVscodeLmTransport({ warmupMs: 10_000 });
     const pending = t.stream(req()).then(collect);
-    await new Promise((r) => setTimeout(r, 10));
+    for (let i = 0; i < 10 && store.modelListeners.length === 0; i++) await Promise.resolve();
+    expect(store.modelListeners).toHaveLength(1);
     store.models = [fakeModel()];
     for (const l of store.modelListeners) l();
     const events = await pending;
     expect(events.filter((e) => e.type === "text")).toHaveLength(2);
     expect(events.at(-1)).toEqual({ type: "done" });
+  });
+  it("re-selects models when the warmup timer fires", async () => {
+    vi.useFakeTimers();
+    try {
+      store.models = [];
+      const t = createVscodeLmTransport({ warmupMs: 50 });
+      const pending = t.stream(req()).then(collect);
+      await Promise.resolve();
+      await Promise.resolve();
+      store.models = [fakeModel()];
+      await vi.advanceTimersByTimeAsync(50);
+      const events = await pending;
+      expect(events.filter((e) => e.type === "text")).toHaveLength(2);
+      expect(events.at(-1)).toEqual({ type: "done" });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+  it("reports selection failures from VS Code with the underlying message", async () => {
+    store.selectError = new Error("host disabled");
+    const t = createVscodeLmTransport({ warmupMs: 5 });
+    await expect(t.stream(req())).rejects.toThrow(/VS Code language models are unavailable: host disabled/);
+  });
+  it("maps tool result and assistant tool call history into VS Code message parts", async () => {
+    store.models = [fakeModel()];
+    const t = createVscodeLmTransport({ warmupMs: 5 });
+    await collect(
+      await t.stream(
+        req("m1", "copilot/krill-code-1", [
+          { id: "u1", role: "user", content: "read a.ts", ts: 1 },
+          {
+            id: "a1",
+            role: "assistant",
+            content: "reading",
+            ts: 2,
+            toolCalls: [{ id: "c1", name: "file.read", args: { path: "a.ts" } }],
+          },
+          { id: "t1", role: "tool", content: "file body", toolCallId: "c1", ts: 3 },
+        ]),
+      ),
+    );
+    const messages = store.sent[0].messages;
+    expect(messages).toHaveLength(3);
+    expect(messages[1]).toMatchObject({ role: 2 });
+    const assistantParts = messages[1].content as { value?: string; callId?: string; name?: string }[];
+    expect(assistantParts).toHaveLength(2);
+    expect(assistantParts[0]).toMatchObject({ value: "reading" });
+    expect(assistantParts[1]).toMatchObject({ callId: "c1", name: "fileread", input: { path: "a.ts" } });
+    expect(messages[2]).toMatchObject({ role: 1 });
+    const resultParts = messages[2].content as { callId?: string; content?: { value?: string }[] }[];
+    expect(resultParts).toHaveLength(1);
+    expect(resultParts[0].callId).toBe("c1");
+    expect(resultParts[0].content?.[0]).toMatchObject({ value: "file body" });
+  });
+  it("falls back to zero usage when token counting fails", async () => {
+    store.models = [
+      fakeModel({
+        countTokens: vi.fn(async () => {
+          throw new Error("no tokenizer");
+        }),
+      }),
+    ];
+    const t = createVscodeLmTransport({ warmupMs: 5 });
+    const events = await collect(await t.stream(req()));
+    expect(events.at(-1)).toEqual({ type: "done" });
+    expect(events.at(-2)).toEqual({ type: "usage", usage: { prompt: 0, completion: 0, thinking: 0, cost: 0 } });
+  });
+  it("emits an error event for mid-stream failures", async () => {
+    const { LanguageModelTextPart } = await import("vscode");
+    const TextPart = LanguageModelTextPart as unknown as new (value: string) => unknown;
+    store.sendImpl = () => ({
+      stream: (async function* () {
+        yield new TextPart("partial");
+        throw new Error("stream broke");
+      })(),
+    });
+    store.models = [fakeModel()];
+    const t = createVscodeLmTransport({ warmupMs: 5 });
+    const events = await collect(await t.stream(req()));
+    expect(events).toEqual([
+      { type: "text", delta: "partial" },
+      { type: "error", message: "stream broke" },
+    ]);
+  });
+  it("rejects an empty message history before calling the model", async () => {
+    store.models = [fakeModel()];
+    const t = createVscodeLmTransport({ warmupMs: 5 });
+    await expect(t.stream(req("m1", "copilot/krill-code-1", []))).rejects.toThrow(/message history is empty/);
+    expect(store.sent).toHaveLength(0);
+  });
+  it("rejects immediately when the request signal is already aborted", async () => {
+    store.models = [fakeModel()];
+    const controller = new AbortController();
+    controller.abort();
+    const request = req();
+    request.signal = controller.signal;
+    const t = createVscodeLmTransport({ warmupMs: 5 });
+    await expect(t.stream(request)).rejects.toMatchObject({ name: "AbortError", message: "Aborted" });
+  });
+  it("stops emitting events and disposes the cancellation token when aborted", async () => {
+    const { LanguageModelTextPart } = await import("vscode");
+    const TextPart = LanguageModelTextPart as unknown as new (value: string) => unknown;
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    store.sendImpl = () => ({
+      stream: (async function* () {
+        yield new TextPart("hello");
+        await gate;
+        yield new TextPart("ignored");
+      })(),
+    });
+    store.models = [fakeModel()];
+    const t = createVscodeLmTransport({ warmupMs: 5 });
+    const handle = await t.stream(req());
+    const iterator = handle.events[Symbol.asyncIterator]();
+    expect((await iterator.next()).value).toEqual({ type: "text", delta: "hello" });
+    handle.abort();
+    expect(store.ctsList).toHaveLength(1);
+    expect(store.ctsList[0].cancel).toHaveBeenCalled();
+    release();
+    const rest = [];
+    for (let step = await iterator.next(); !step.done; step = await iterator.next()) rest.push(step.value);
+    expect(rest).toEqual([]);
+    expect(store.ctsList[0].dispose).toHaveBeenCalled();
+  });
+  it("cancels the VS Code request when the request signal aborts mid-stream and emits nothing further", async () => {
+    const { LanguageModelTextPart } = await import("vscode");
+    const TextPart = LanguageModelTextPart as unknown as new (value: string) => unknown;
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    store.sendImpl = () => ({
+      stream: (async function* () {
+        yield new TextPart("one");
+        await gate;
+        yield new TextPart("two");
+      })(),
+    });
+    store.models = [fakeModel()];
+    const controller = new AbortController();
+    const request = req();
+    request.signal = controller.signal;
+    const t = createVscodeLmTransport({ warmupMs: 5 });
+    const handle = await t.stream(request);
+    const iterator = handle.events[Symbol.asyncIterator]();
+    expect((await iterator.next()).value).toEqual({ type: "text", delta: "one" });
+    controller.abort();
+    expect(store.ctsList[0].cancel).toHaveBeenCalledTimes(1);
+    handle.abort();
+    expect(store.ctsList[0].cancel).toHaveBeenCalledTimes(1);
+    release();
+    const rest = [];
+    for (let step = await iterator.next(); !step.done; step = await iterator.next()) rest.push(step.value);
+    expect(rest).toEqual([]);
+    expect(store.ctsList[0].dispose).toHaveBeenCalled();
+  });
+  it("surfaces AbortError when sendRequest rejects after the request signal aborts", async () => {
+    let rejectSend: (error: Error) => void = () => {};
+    let markStarted: () => void = () => {};
+    const started = new Promise<void>((resolve) => {
+      markStarted = resolve;
+    });
+    store.models = [
+      fakeModel({
+        sendRequest: vi.fn(() => {
+          markStarted();
+          return new Promise((_, reject) => {
+            rejectSend = reject;
+          });
+        }),
+      }),
+    ];
+    const controller = new AbortController();
+    const request = req();
+    request.signal = controller.signal;
+    const t = createVscodeLmTransport({ warmupMs: 5 });
+    const pending = t.stream(request);
+    await started;
+    controller.abort();
+    expect(store.ctsList[0].cancel).toHaveBeenCalledTimes(1);
+    rejectSend(new Error("provider canceled"));
+    await expect(pending).rejects.toMatchObject({ name: "AbortError", message: "Aborted" });
+    expect(store.ctsList[0].dispose).toHaveBeenCalled();
   });
   it("reports a stale binding distinctly from an empty model set", async () => {
     store.models = [fakeModel()];
@@ -284,6 +478,20 @@ describe("createVscodeLmTransport", () => {
     await expect(getVscodeLmVisionSupport(model, "p1", { warmupMs: 5 })).resolves.toBe(true);
     store.models = [];
     await expect(getVscodeLmVisionSupport(model, "p1", { warmupMs: 5 })).resolves.toBe(false);
+  });
+  it("reports no vision support without the data-part API and falls back to model.id when provider is missing", async () => {
+    const model = req("m1", "copilot/krill-code-1").model;
+    store.noDataPart = true;
+    store.models = [fakeModel()];
+    await expect(getVscodeLmVisionSupport(model, "p1", { warmupMs: 5 })).resolves.toBe(false);
+    store.noDataPart = false;
+    const fallbackModel = {
+      ...model,
+      id: "copilot/krill-code-1",
+      providers: [{ id: "other", kind: "vscode-lm", remoteModel: "copilot/ignored", priority: 0 }],
+    } as ModelDescriptor;
+    store.models = [fakeModel()];
+    await expect(getVscodeLmVisionSupport(fallbackModel, "p1", { warmupMs: 5 })).resolves.toBe(true);
   });
   it("maps sendRequest rejections to classified messages", async () => {
     store.models = [

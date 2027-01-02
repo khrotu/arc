@@ -1,0 +1,37 @@
+{
+  "kind": "pre-existing-conditions",
+  "conditions": [
+    {
+      "name": "hematuria",
+      "status": "not related"
+    },
+    {
+      "name": "influenza vaccine allergy",
+      "status": "not related"
+    },
+    {
+      "name": "grief reaction",
+      "status": "exacerbated"
+    },
+    {
+      "name": "degenerative disc disease",
+      "status": "aggravated"
+    },
+    {
+      "name": "hypertension",
+      "status": "not related"
+    },
+    {
+      "name": "supratentorial white matter",
+      "status": "not related"
+    },
+    {
+      "name": "multinodular goiter",
+      "status": "not related"
+    },
+    {
+      "name": "scoliosis",
+      "status": "not addressed"
+    }
+  ]
+}

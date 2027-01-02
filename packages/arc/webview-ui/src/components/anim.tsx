@@ -12,11 +12,11 @@ export function Expand({ open, children, style }: { open: boolean; children: Rea
         display: "grid",
         gridTemplateRows: open ? "1fr" : "0fr",
         opacity: open ? 1 : 0,
-        transition: `grid-template-rows 320ms ${cssEase}, opacity 250ms ${cssEase}`,
+        transition: `grid-template-rows var(--arc-dur) ${cssEase}, opacity 120ms ${cssEase}`,
         ...style,
       }}
       onTransitionEnd={(e) => {
-        if (e.propertyName === "grid-template-rows" && !open) {
+        if (e.target === e.currentTarget && e.propertyName === "grid-template-rows" && !open) {
           setVisible(false);
         }
       }}
@@ -30,7 +30,7 @@ export function FadeSlideIn({ children, className }: { children: ReactNode; clas
     <div
       className={className}
       style={{
-        animation: "arc-fade-slide-in 300ms cubic-bezier(0.34, 1.56, 0.64, 1) forwards",
+        animation: "arc-fade-slide-in var(--arc-dur) var(--arc-ease)",
       }}
     >
       {children}
@@ -42,7 +42,7 @@ export function ScaleIn({ children, style }: { children: ReactNode; style?: CSSP
     <span
       style={{
         display: "inline-flex",
-        animation: "arc-scale-in 350ms cubic-bezier(0.34, 1.3, 0.64, 1) forwards",
+        animation: "arc-scale-in var(--arc-dur) var(--arc-ease)",
         ...style,
       }}
     >
@@ -57,7 +57,7 @@ export function RotateArrow({ open, size = 13 }: { open: boolean; size?: number 
       className="arc-proc-chevron"
       style={{
         transform: `rotate(${rot}deg)`,
-        transition: `transform 250ms ${cssEase}`,
+        transition: `transform var(--arc-dur) ${cssEase}`,
         display: "inline-flex",
       }}
     >

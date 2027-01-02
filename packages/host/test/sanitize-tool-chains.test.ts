@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { sanitizeToolChains } from "../src/agent/agent";
-import { toApiToolName, fromApiToolName } from "../src/providers/transport";
+import { clearSanitizeCache } from "../src/providers/transport";
 import type { ChatMessage } from "../src/protocol/protocol";
 function msg(over: Partial<ChatMessage> & { id: string }): ChatMessage {
   return { role: "user", content: "", ts: 0, ...over };
@@ -78,18 +78,19 @@ describe("sanitizeToolChains", () => {
     const out = sanitizeToolChains(msgs);
     expect(out.find((m) => m.id === "a")!.toolCalls).toEqual([{ id: "c0", name: "x", args: {} }]);
   });
-});
-describe("tool name codec", () => {
-  it("round-trips slashes, underscores, and dunder names", () => {
-    for (const name of ["a/b", "x_y", "mcp__fs__echo"]) {
-      expect(fromApiToolName(toApiToolName(name))).toBe(name);
-    }
-  });
-  it("drops dots one-way; the resolver table restores them", () => {
-    expect(toApiToolName("file.read")).toBe("fileread");
-    expect(fromApiToolName("fileread")).toBe("fileread");
-  });
-  it("emits API-safe names", () => {
-    expect(toApiToolName("file.read")).toMatch(/^[A-Za-z0-9_-]+$/);
+  it("memoizes repeated calls and refreshes when the array grows", () => {
+    clearSanitizeCache();
+    const msgs: ChatMessage[] = [
+      msg({ id: "a", role: "assistant", content: "", toolCalls: [{ id: "t1", name: "file.read", args: {} }] }),
+      msg({ id: "r", role: "tool", content: "out", toolCallId: "t1" }),
+    ];
+    const once = sanitizeToolChains(msgs);
+    const twice = sanitizeToolChains(msgs);
+    expect(twice).toEqual(once);
+    expect(twice).not.toBe(once);
+    msgs.push(msg({ id: "u", role: "user", content: "more" }));
+    const grown = sanitizeToolChains(msgs);
+    expect(grown).toHaveLength(once.length + 1);
+    clearSanitizeCache();
   });
 });

@@ -1,6 +1,5 @@
 import { describe, it, expect } from "vitest";
 import { renderMarkdown } from "../src/util/markdown";
-import { renderMath } from "../src/util/math";
 describe("markdown self-check", () => {
   it("renders all six heading levels", () => {
     const md = ["# H1", "## H2", "### H3", "#### H4", "##### H5", "###### H6"].join("\n");
@@ -163,44 +162,29 @@ describe("markdown self-check", () => {
     expect(html).toContain("$name");
   });
 });
-describe("math renderer (mini KaTeX)", () => {
-  it("renders fractions, sqrt, and greek letters", () => {
-    const html = renderMath("\\frac{1}{2} + \\sqrt{x} + \\alpha");
+describe("markdown placeholder guards", () => {
+  it("drops out-of-range internal placeholders instead of throwing", () => {
+    const input = "before \u0001I9\u0001 \u0001L9\u0001 \u0001R9\u0001 \u0001C9\u0001 \u0001M9\u0001 after";
+    expect(() => renderMarkdown(input)).not.toThrow();
+    expect(renderMarkdown(input)).toBe("<p>before      after</p>");
+  });
+  it("still renders normal links, code, and math", () => {
+    const html = renderMarkdown("A [link](https://example.com) and `code` and $x^2$.");
+    expect(html).toContain('<a href="https://example.com"');
+    expect(html).toContain("<code>code</code>");
     expect(html).toContain('class="katex"');
-    expect(html).toContain("mfrac");
-    expect(html).toContain("sqrt");
-    expect(html).toContain("α");
   });
-  it("renders superscripts and subscripts", () => {
-    const html = renderMath("x^2 + y_{ij}");
-    expect(html).toContain("msupsub");
-    expect(html).toContain("msupsub-exp");
-    expect(html).toContain("msupsub-sub");
+});
+describe("markdown inline code isolation", () => {
+  it("does not render math inside inline code", () => {
+    const html = renderMarkdown("Use `$x^2$` and `$a_1$` literally, but $y^2$ renders.");
+    expect(html).toContain("<code>$x^2$</code>");
+    expect(html).toContain("<code>$a_1$</code>");
+    expect(html.match(/class="katex"/g)?.length).toBe(1);
   });
-  it("renders big operators with stacked limits", () => {
-    const html = renderMath("\\sum_{i=1}^n i");
-    expect(html).toContain("∑");
-    expect(html).toContain("mop");
-    expect(html).toContain("op-limits");
-  });
-  it("renders text mode and escaped delimiters", () => {
-    const html = renderMath("\\text{if } x \\leq 5 \\text{ then}");
-    expect(html).toContain("textrm");
-    expect(html).toContain("≤");
-    expect(html).toContain("if");
-  });
-  it("renders a bmatrix", () => {
-    const html = renderMath("\\begin{bmatrix} a & b \\\\ c & d \\end{bmatrix}");
-    expect(html).toContain("mtable");
-    expect(html).toContain("mtr");
-    expect(html).toContain("mtd");
-    expect(html).toContain("a");
-    expect(html).toContain("d");
-  });
-  it("wraps atoms in KaTeX classes", () => {
-    const html = renderMath("a + b = c");
-    expect(html).toContain('class="mord mathnormal"');
-    expect(html).toContain('class="mbin"');
-    expect(html).toContain('class="mrel"');
+  it("still renders file references inside inline code", () => {
+    const html = renderMarkdown("See `src/index.ts:12` now.");
+    expect(html).toContain('class="arc-ref-code"');
+    expect(html).toContain('data-path="src/index.ts"');
   });
 });

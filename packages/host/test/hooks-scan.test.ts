@@ -39,5 +39,6 @@ describe("pre-write hook secret scanning", () => {
     const result = await runPreWriteHooks("a.ts", "AKIAIOSFODNN7EXAMPLE", root);
     expect(result.ok).toBe(false);
     expect(result.errors.join(" ")).toContain("AWS access key");
+    expect(result.errors.join(" ")).toContain("do not commit tokens");
   });
 });

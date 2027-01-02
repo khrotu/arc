@@ -1,10 +1,19 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, afterEach } from "vitest";
 import * as os from "node:os";
 import * as path from "node:path";
 import * as fs from "node:fs/promises";
 import { tools, type ToolContext } from "../src/agent/tools";
+import { getWorkspaceArcDir } from "../src/arc-dir";
+const roots: string[] = [];
+afterEach(async () => {
+  for (const dir of roots.splice(0)) {
+    await fs.rm(dir, { recursive: true, force: true });
+    await fs.rm(getWorkspaceArcDir(dir), { recursive: true, force: true });
+  }
+});
 async function makeNotebook(): Promise<{ dir: string; file: string }> {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "arc-notebook-tools-"));
+  roots.push(dir);
   const file = "sample.ipynb";
   const doc = {
     cells: [
@@ -80,10 +89,29 @@ describe("notebook.* tools", () => {
   });
   it("notebook.read surfaces an error for a malformed notebook file", async () => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), "arc-notebook-tools-"));
+    roots.push(dir);
     const file = "broken.ipynb";
     await fs.writeFile(path.join(dir, file), "{ not json", "utf-8");
     const ctx = { root: dir } as unknown as ToolContext;
     const r = await tools["notebook.read"].fn({ path: file }, ctx);
     expect(r.ok).toBe(false);
+  });
+  it("refuses notebook operations on .arcignore paths", async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), "arc-notebook-ignore-"));
+    roots.push(dir);
+    await fs.writeFile(path.join(dir, ".arcignore"), "secret.ipynb\n", "utf-8");
+    await fs.writeFile(path.join(dir, "secret.ipynb"), JSON.stringify({ cells: [], metadata: {}, nbformat: 4, nbformat_minor: 5 }), "utf-8");
+    const ctx = { root: dir, workspacePath: dir } as unknown as ToolContext;
+    const read = await tools["notebook.read"].fn({ path: "secret.ipynb" }, ctx);
+    expect(read.ok).toBe(false);
+    expect(read.output).toContain(".arcignore");
+    const edit = await tools["notebook.editCell"].fn({ path: "secret.ipynb", cellIndex: 0, source: "x" }, ctx);
+    expect(edit.ok).toBe(false);
+    expect(edit.output).toContain(".arcignore");
+    let executed = false;
+    const execCtx = { ...ctx, executeNotebookCell: async () => { executed = true; return { ok: true, output: "" }; } };
+    const exec = await tools["notebook.execute"].fn({ path: "secret.ipynb", cellIndex: 0 }, execCtx);
+    expect(exec.ok).toBe(false);
+    expect(executed).toBe(false);
   });
 });

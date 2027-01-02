@@ -1,6 +1,6 @@
 import * as vscode from "vscode";
 import * as path from "node:path";
-import { workspaceHash } from "@arc/host";
+import { workspaceHash } from "@arc/host/arc-dir";
 import { CHATS_FILE_NAME } from "./chats-codec.js";
 export function currentWorkspaceRoot(): string {
   return vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ?? process.cwd();

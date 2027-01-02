@@ -3,9 +3,10 @@ import * as path from "node:path";
 import { getArcDir } from "../arc-dir.js";
 import { makeProxyDispatcher } from "../util/proxy.js";
 import { readBodyLimited, safeFetch } from "../security/network.js";
-import { getLogger } from "../log/logger.js";
+import { getLogger, errText } from "../log/logger.js";
 import { LruCache } from "../util/lru.js";
-const LOG = getLogger("arc.host.provider");
+import { settled } from "../util/error.js";
+const LOG = getLogger("arc.host.provider.catalog");
 export interface CatalogSource {
   url: string;
   fileName: string;
@@ -43,6 +44,7 @@ export async function fetchCatalog<T>(opts: CatalogOptions, source: CatalogSourc
   const existing = inflight.get(cachePath);
   if (existing && !opts.force) return (await existing) as T[] | undefined;
   let taskRef: Promise<unknown[] | undefined> | undefined;
+  const isCurrent = (): boolean => inflight.get(cachePath) === taskRef;
   const task = (async (): Promise<unknown[] | undefined> => {
     let fallback: unknown[] | undefined = caches.get(cachePath)?.entries;
     try {
@@ -53,7 +55,7 @@ export async function fetchCatalog<T>(opts: CatalogOptions, source: CatalogSourc
       if (!staleVersion && fetched && rawEntries?.length) {
         const entries = rawEntries as unknown[];
         fallback = entries;
-        caches.set(cachePath, { at: fetched, entries });
+        if (isCurrent()) caches.set(cachePath, { at: fetched, entries });
         if (!opts.force && Date.now() - fetched < ttl) return entries as T[];
       }
     } catch { }
@@ -63,24 +65,37 @@ export async function fetchCatalog<T>(opts: CatalogOptions, source: CatalogSourc
       const res = opts.fetchImpl
         ? await opts.fetchImpl(source.url, init)
         : await safeFetch(source.url, init);
-      if (!res.ok) throw new Error(`${source.label} download failed (${res.status})`);
+      if (!res.ok) {
+        await settled(res.body?.cancel());
+        throw new Error(`${source.label} download failed (${res.status})`);
+      }
       const raw = JSON.parse(await readBodyLimited(res, source.maxBytes)) as { v?: unknown };
       if (source.version !== undefined && raw.v !== undefined && raw.v !== source.version) {
         throw new Error(`${source.label} version mismatch (${String(raw.v)})`);
       }
       const entries = parse(raw);
       if (!entries.length) throw new Error(`empty ${source.label} payload`);
+      if (!isCurrent()) return entries;
       lastErrors.delete(source.label);
       caches.set(cachePath, { at: Date.now(), entries });
       try {
-        await fs.promises.mkdir(path.dirname(cachePath), { recursive: true, mode: 0o700 });
+        const dir = path.dirname(cachePath);
+        const tmp = `${cachePath}.tmp.${process.pid}.${Math.floor(Math.random() * 0xffffffff).toString(16)}`;
         const payload = { fetched: Date.now(), ...(source.version !== undefined ? { v: source.version } : {}), data: entries };
-        await fs.promises.writeFile(cachePath, JSON.stringify(payload), { encoding: "utf-8", mode: 0o600 });
-      } catch { }
+        await fs.promises.mkdir(dir, { recursive: true, mode: 0o700 });
+        try {
+          await fs.promises.writeFile(tmp, JSON.stringify(payload), { encoding: "utf-8", mode: 0o600 });
+          if (isCurrent()) await fs.promises.rename(tmp, cachePath);
+        } finally {
+          await settled(fs.promises.unlink(tmp));
+        }
+      } catch (e) {
+        LOG.debug("Catalog cache write failed for %s: %s", source.label, errText(e));
+      }
       return entries;
     } catch (e) {
-      lastErrors.set(source.label, (e as Error)?.message ?? String(e));
-      if (opts.force) LOG.warning("Catalog reload failed: %s", source.label);
+      if (isCurrent()) lastErrors.set(source.label, (e as Error)?.message ?? String(e));
+      LOG.warning("Catalog reload failed for %s: %s", source.label, errText(e));
       return fallback as T[] | undefined;
     } finally {
       if (inflight.get(cachePath) === taskRef) inflight.delete(cachePath);

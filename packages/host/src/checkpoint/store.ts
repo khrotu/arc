@@ -96,31 +96,42 @@ export class CheckpointStore {
         const lst = await fs.lstat(abs).catch(() => undefined);
         if (lst?.isSymbolicLink()) return;
       } catch { }
-      let content: Buffer;
+      let st: Awaited<ReturnType<typeof fs.stat>>;
       try {
-        const st = await fs.stat(abs);
-        if (!st.isFile()) {
-          if (!(rel in map)) map[rel] = "__none__";
-          return;
-        }
-        const cached = this.hashCache.get(abs);
-        if (cached && cached.mtimeMs === st.mtimeMs && cached.size === st.size) {
-          try {
-            await settled(fs.stat(this.blobPath(cached.hash)));
-            map[rel] = cached.hash;
-            return;
-          } catch { }
-        }
-        content = await fs.readFile(abs);
-        const h = CheckpointStore.hash(content);
-        this.hashCache.set(abs, { mtimeMs: st.mtimeMs, size: st.size, hash: h });
-        map[rel] = h;
-        await fs.mkdir(path.dirname(this.blobPath(h)), { recursive: true, mode: 0o700 });
-        await this.writeBlob(h, content);
-      } catch {
-        map[rel] = "__none__";
+        st = await fs.stat(abs);
+      } catch (e) {
+        const code = (e as { code?: string })?.code;
+        if (code === "ENOENT" || code === "ENOTDIR") map[rel] = "__none__";
         return;
       }
+      if (!st.isFile()) {
+        if (!(rel in map)) map[rel] = "__none__";
+        return;
+      }
+      const cached = this.hashCache.get(abs);
+      if (cached && cached.mtimeMs === st.mtimeMs && cached.size === st.size) {
+        try {
+          await settled(fs.stat(this.blobPath(cached.hash)));
+          map[rel] = cached.hash;
+          return;
+        } catch { }
+      }
+      let content: Buffer;
+      try {
+        content = await fs.readFile(abs);
+      } catch (e) {
+        if ((e as { code?: string })?.code === "ENOENT") map[rel] = "__none__";
+        return;
+      }
+      const h = CheckpointStore.hash(content);
+      this.hashCache.set(abs, { mtimeMs: st.mtimeMs, size: st.size, hash: h });
+      try {
+        await fs.mkdir(path.dirname(this.blobPath(h)), { recursive: true, mode: 0o700 });
+        await this.writeBlob(h, content);
+      } catch (e) {
+        throw new Error(`Failed to persist checkpoint blob for ${rel}: ${(e as Error)?.message ?? String(e)}`);
+      }
+      map[rel] = h;
     });
     const snap: TurnSnapshot = { turnId, ts: Date.now(), files: map, root };
     const fresh = new Set(effectiveFiles);
@@ -504,6 +515,7 @@ export class CheckpointStore {
       await Promise.all(entries.map((e) => fs.unlink(path.join(dir, e))));
     } catch { }
     this.metaCache.delete(root);
+    await this.gcBlobs(root);
   }
   async compare(root: string, turnA: string, turnB: string): Promise<{ added: string[]; removed: string[]; modified: string[] }> {
     const snapA = await this.load(root, turnA);

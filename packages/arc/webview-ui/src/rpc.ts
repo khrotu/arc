@@ -36,7 +36,6 @@ export function createClient(): RpcClient {
   const client: RpcClient = {
     send(msg) {
       if (vscode) vscode.postMessage(msg);
-      else console.debug("%s %s", "arc.webview", "send deferred: no host");
     },
     on(l) {
       listeners.add(l);

@@ -77,6 +77,7 @@ export default function ModePicker({ modes, currentMode, onSelect, compact }: Pr
       {compact ? (
         <button
           className={`arc-mode-trigger arc-mode-trigger-compact ${open ? "is-open" : ""}`}
+          aria-label={currentLabel + " mode"}
           onClick={() => {
             if (!open) {
               const idx = visible.findIndex((m) => m.slug === currentMode);
@@ -111,10 +112,11 @@ export default function ModePicker({ modes, currentMode, onSelect, compact }: Pr
       )}
       {open && (
         <div className="arc-mode-dropdown">
-          <div className="arc-mode-dropdown-list" ref={listRef} onMouseLeave={() => setActiveIdx(-1)}>
+          <div className="arc-mode-dropdown-list" role="menu" aria-label="Mode" ref={listRef} onMouseLeave={() => setActiveIdx(-1)}>
             {official.map((m, i) => (
               <button
                 key={m.slug}
+                role="menuitemradio" aria-checked={m.slug === currentMode} title={m.description}
                 className={`arc-mode-dropdown-item ${m.slug === currentMode ? "is-selected" : ""} ${i === activeIdx ? "is-active" : ""}`}
                 onClick={() => { onSelect(m.slug); setOpen(false); }}
                 onMouseEnter={() => setActiveIdx(i)}
@@ -133,6 +135,7 @@ export default function ModePicker({ modes, currentMode, onSelect, compact }: Pr
                   return (
                     <button
                       key={m.slug}
+                      role="menuitemradio" aria-checked={m.slug === currentMode} title={m.description}
                       className={`arc-mode-dropdown-item ${m.slug === currentMode ? "is-selected" : ""} ${idx === activeIdx ? "is-active" : ""}`}
                       onClick={() => { onSelect(m.slug); setOpen(false); }}
                       onMouseEnter={() => setActiveIdx(idx)}

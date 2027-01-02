@@ -1,0 +1,21 @@
+{
+  "kind": "pre-existing-conditions",
+  "conditions": [
+    {
+      "name": "hyperlipidemia",
+      "status": "not related"
+    },
+    {
+      "name": "sulfa",
+      "status": "not related"
+    },
+    {
+      "name": "patellofemoral",
+      "status": "not related"
+    },
+    {
+      "name": "medial compartment",
+      "status": "not related"
+    }
+  ]
+}

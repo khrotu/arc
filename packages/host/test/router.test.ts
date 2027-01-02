@@ -1,9 +1,9 @@
-import { describe, it, expect, beforeAll } from "vitest";
+import { describe, it, expect, beforeAll, afterEach } from "vitest";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { loadDifficultyModel, estimateDifficulty } from "../src/model-router/tfidf.js";
-import { routePrompt, tierFallbackScore, qualityForPreset } from "../src/model-router/model-router.js";
+import { routePrompt, tierFallbackScore, qualityForPreset, qualityForEffort } from "../src/model-router/model-router.js";
 import { loadCalibrationModel, loadCapabilityModel, requiredScore } from "../src/model-router/calibration.js";
 import { loadDomainModel, classifyDomain, domainScores } from "../src/model-router/domain.js";
 import { lookupIntelligence, matchIntelligence, setAAList, getAAList, consolidateOpenRouterModels, ensureAAList, type AAModel } from "../src/model-router/aa.js";
@@ -121,6 +121,11 @@ describe("router quality preset", () => {
       expect(qualityForPreset(p, "none")).toBeGreaterThanOrEqual(0.6);
     }
   });
+  it("falls back to balanced and default effort values for unknown inputs", () => {
+    expect(qualityForPreset("unknown" as never, "high")).toBe(qualityForPreset("balanced", "high"));
+    expect(qualityForEffort("unknown" as never)).toBe(0.8);
+    expect(qualityForPreset("power", "none")).toBe(0.65);
+  });
 });
 describe("router v2 calibration", () => {
   it("produces a graded, domain-aware required score", () => {
@@ -195,6 +200,36 @@ describe("router v2 calibration", () => {
     const noTau = routePrompt(hard, model, fleet, ctx, { quality: 0.8 });
     const withTau = routePrompt(hard, model, fleet, ctx, { quality: 0.8, tau: 6 });
     expect(withTau.requiredScore).toBeGreaterThan(noTau.requiredScore);
+  });
+  it("classifies the domain from context and honors an explicit difficulty override", () => {
+    const model = loadModel();
+    const ctx = { calibration: loadCalib(), capability: loadCaps(), domainModel: loadDomains() };
+    const fleet = [{ modelId: "m", score: 60, cost: 1 }];
+    const routed = routePrompt("book a flight from new york to london for next friday and confirm the total", model, fleet, ctx, { quality: 0.8 });
+    expect(routed.domain).toBe("agentic");
+    const overridden = routePrompt("what is 2+2", model, fleet, { difficulty: 0.1, qualityBias: "off" });
+    expect(overridden.difficulty).toBe(0.1);
+    expect(overridden.requiredScore).toBeCloseTo(14 + 37 * 0.9, 5);
+  });
+  it("rejects malformed calibration, capability, and domain models", () => {
+    expect(() => loadCapabilityModel({
+      v: 1,
+      domains: ["code"],
+      default_q: 0.8,
+      anchor_scores: [1],
+      bars: { code: { edges: [0, 1], bars_by_q: { "0.8": [1] } } },
+    } as never)).toThrow(/bad bars/);
+    expect(() => loadCalibrationModel({
+      v: 1, type: "cal", edges: [0, 1], bars_by_q: { "0.8": [1] }, default_q: 0.8,
+      ling_score: 1, weak_score: 1, strong_score: 1,
+    } as never)).toThrow(/bad bars entry/);
+    const idfB64 = Buffer.from(new Float32Array([1]).buffer).toString("base64");
+    expect(() => loadDomainModel({
+      v: 1, vocab: { a: 0 }, classes: ["general"], coefs: ["!!!"], intercepts: [0], idf: idfB64,
+    } as never)).toThrow(/bad base64 payload/);
+    expect(() => loadDomainModel({
+      v: 1, vocab: { a: 0, b: 0 }, classes: ["general"], coefs: [idfB64], intercepts: [0], idf: idfB64,
+    } as never)).toThrow(/vocab\/idf size mismatch/);
   });
 });
 describe("router aa list", () => {
@@ -282,7 +317,16 @@ describe("openrouter consolidation", () => {
   });
 });
 describe("aa live loader", () => {
-  const dir = () => fs.mkdtempSync(path.join(os.tmpdir(), "arc-aa-"));
+  const dirs: string[] = [];
+  const dir = () => {
+    const d = fs.mkdtempSync(path.join(os.tmpdir(), "arc-aa-"));
+    dirs.push(d);
+    return d;
+  };
+  afterEach(() => {
+    for (const d of dirs.splice(0)) fs.rmSync(d, { recursive: true, force: true });
+    setAAList([]);
+  });
   const SEED_MODELS: AAModel[] = [{ name: "Krill Code 1", slug: "krill-code-1", provider: "krill-lm", score: 63 }];
   const FILLER = Array.from({ length: 60 }, (_, i) => ({ id: `v${i}/m${i}`, name: `V: M${i}`, created: 1788000000, benchmarks: { artificial_analysis: { intelligence_index: 10 + i / 10 } } }));
   const FIXTURE = JSON.stringify({ data: [...FILLER, { id: "krill-lm/krill-code-1", name: "Krill LM: Krill Code 1", created: 1788000000, benchmarks: { artificial_analysis: { intelligence_index: 63 } } }] });

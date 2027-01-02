@@ -1,6 +1,7 @@
 import { createElement } from "preact";
 import type { ReactElement } from "react";
 import { iconForModel, ICON_SVGS, DEFAULT_ICON } from "./model-icons";
+import { Layers } from "./icons";
 type Props = {
   modelId?: string;
   label?: string;
@@ -11,6 +12,7 @@ type Props = {
 };
 export default function ModelIcon({ modelId, label, remoteModel, size = 14, className, title }: Props): ReactElement {
   const name = iconForModel(remoteModel || modelId || "", label);
+  if (name === DEFAULT_ICON) return <Layers size={size} className={className} />;
   const svg = ICON_SVGS[name] ?? ICON_SVGS[DEFAULT_ICON];
   const stroke = svg[0] === 1;
   const paths = svg[2].map((p, i) =>

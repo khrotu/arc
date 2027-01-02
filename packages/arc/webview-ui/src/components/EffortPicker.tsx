@@ -60,6 +60,7 @@ export default function EffortPicker({ effort, onSelect, variant, compact }: Pro
       {compact ? (
         <button
           className={`arc-effort-trigger arc-effort-trigger-compact ${open ? "is-open" : ""}`}
+          aria-label={`Reasoning effort: ${current.label}`}
           onClick={() => setOpen((o) => !o)}
           title="Reasoning effort"
           aria-expanded={open}
@@ -87,10 +88,11 @@ export default function EffortPicker({ effort, onSelect, variant, compact }: Pro
               <Info size={12} />
             </span>
           </div>
-          <div className="arc-effort-dropdown-list" onMouseLeave={() => setActiveIdx(-1)}>
+          <div className="arc-effort-dropdown-list" role="listbox" aria-label="Reasoning effort" onMouseLeave={() => setActiveIdx(-1)}>
             {EFFORTS.map((e, i) => (
               <button
                 key={e.value}
+                role="option" aria-selected={e.value === effort}
                 className={`arc-effort-item ${e.value === effort ? "is-selected" : ""} ${i === activeIdx ? "is-active" : ""}`}
                 onClick={() => select(e.value)}
                 onMouseEnter={() => setActiveIdx(i)}

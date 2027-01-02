@@ -134,7 +134,7 @@ describe("renderForSummary", () => {
       m("last", "assistant", "FINAL STATE: almost done", 999),
     ];
     const out = renderForSummary(lines);
-    expect(out.length).toBeLessThan(125_000);
+    expect(out.length).toBeLessThanOrEqual(120_000);
     expect(out).toContain("ORIGINAL REQUEST");
     expect(out).toContain("FINAL STATE");
     expect(out).toContain("transcript omitted");

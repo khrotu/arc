@@ -1,11 +1,11 @@
 import * as vscode from "vscode";
-import { getLogger } from "@arc/host/log/logger";
+import { getLogger, errText, warnOnce } from "@arc/host/log/logger";
 import { getWorkspaceArcDir } from "@arc/host/arc-dir";
 import { refreshTokens, runAuthorizationFlow } from "@arc/host/mcp/oauth";
 import type { McpAggregator } from "@arc/host/mcp/mcp";
 import type { McpTransport, McpOAuthTokens } from "@arc/host/mcp/client";
 import { interpolateMcpEnv, mcpSecretKey, mcpOAuthSecretKey } from "./ext-utils.js";
-const LOG = getLogger("arc.mcp");
+const LOG = getLogger("arc.extension.mcp-io");
 let mcpSecrets: vscode.SecretStorage;
 export function initMcpIo(deps: { log: vscode.OutputChannel; secrets: vscode.SecretStorage }): void {
   void deps.log;
@@ -23,7 +23,10 @@ export function mcpOAuthDelegate(context: import("vscode").ExtensionContext, roo
     try {
       const raw = await context.secrets.get(secretKey);
       return raw ? (JSON.parse(raw) as McpOAuthSecret) : {};
-    } catch { return {}; }
+    } catch (e) {
+      warnOnce(LOG, `mcp-oauth-secret-read-${serverName}`, "MCP OAuth secret read failed for %s: %s", serverName, errText(e));
+      return {};
+    }
   };
   const write = async (value: McpOAuthSecret): Promise<void> => {
     await context.secrets.store(secretKey, JSON.stringify(value));
@@ -39,7 +42,8 @@ export function mcpOAuthDelegate(context: import("vscode").ExtensionContext, roo
           const refreshed = await refreshTokens({ tokenEndpoint: state.tokenEndpoint, refreshToken: tokens.refreshToken, client: state.client });
           await write({ ...state, tokens: refreshed });
           return refreshed.accessToken;
-        } catch {
+        } catch (e) {
+          warnOnce(LOG, `mcp-oauth-refresh-${serverName}`, "MCP OAuth token refresh failed for %s: %s", serverName, errText(e));
           return;
         }
       }
@@ -76,11 +80,12 @@ export async function hydrateMcp(mcp: McpAggregator, root: string) {
         transport = interpolateMcpEnv(transport);
         const secretKey = mcpSecretKey(root, name);
         const storedSecret = await mcpSecrets.get(secretKey);
-        const parsedSecret = storedSecret ? JSON.parse(storedSecret) as { headers?: Record<string, string>; env?: Record<string, string>; args?: string[] } : {};
+        const parsedSecret = storedSecret ? JSON.parse(storedSecret) as { headers?: Record<string, string>; env?: Record<string, string>; args?: string[]; cwd?: string } : {};
+        const hasStoredSecret = !!storedSecret;
         if (transport.type === "http" || transport.type === "sse") {
           const legacyHeaders = transport.headers;
           transport = { ...transport, headers: parsedSecret.headers ?? legacyHeaders };
-          if (legacyHeaders) await mcpSecrets.store(secretKey, JSON.stringify({ headers: legacyHeaders }));
+          if (!hasStoredSecret && legacyHeaders) await mcpSecrets.store(secretKey, JSON.stringify({ headers: legacyHeaders }));
           if (transport.auth === "oauth") {
             const oauthState = await mcpSecrets.get(mcpOAuthSecretKey(root, name));
             const parsed = oauthState ? (JSON.parse(oauthState) as McpOAuthSecret) : undefined;
@@ -89,15 +94,20 @@ export async function hydrateMcp(mcp: McpAggregator, root: string) {
         } else {
           const legacyEnv = transport.env;
           const legacyArgs = transport.args;
-          transport = { ...transport, args: parsedSecret.args ?? legacyArgs, env: parsedSecret.env ?? legacyEnv };
-          if (legacyEnv || legacyArgs?.length) await mcpSecrets.store(secretKey, JSON.stringify({ env: legacyEnv, args: legacyArgs }));
+          const legacyCwd = transport.cwd;
+          transport = { ...transport, args: parsedSecret.args ?? legacyArgs, env: parsedSecret.env ?? legacyEnv, ...(parsedSecret.cwd ?? legacyCwd ? { cwd: parsedSecret.cwd ?? legacyCwd } : {}) };
+          if (!hasStoredSecret && (legacyEnv || legacyArgs?.length || legacyCwd)) {
+            await mcpSecrets.store(secretKey, JSON.stringify({ env: legacyEnv, args: legacyArgs, ...(legacyCwd ? { cwd: legacyCwd } : {}) }));
+          }
         }
         await mcp.addServer({ name, enabled: def.enabled ?? true, transport });
       } catch (e) {
-        LOG.warning("MCP server start failed: %s", name);
+        LOG.warning("MCP server start failed for %s: %s", name, errText(e));
       }
     }
-  } catch { }
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== "ENOENT") LOG.warning("MCP config load failed for %s: %s", file, errText(e));
+  }
 }
 export async function persistMcpConfig(mcp: McpAggregator, root: string) {
   const fs = await import("node:fs/promises");
@@ -123,7 +133,7 @@ export async function persistMcpConfig(mcp: McpAggregator, root: string) {
       }
       transport = { type: transport.type, url: transport.url, ...(transport.auth === "oauth" ? { auth: "oauth" as const } : {}) };
     } else {
-      if ((transport.env && Object.keys(transport.env).length) || transport.args?.length) await mcpSecrets.store(secretKey, JSON.stringify({ env: transport.env, args: transport.args }));
+      if ((transport.env && Object.keys(transport.env).length) || transport.args?.length || transport.cwd) await mcpSecrets.store(secretKey, JSON.stringify({ env: transport.env, args: transport.args, ...(transport.cwd ? { cwd: transport.cwd } : {}) }));
       else await mcpSecrets.delete(secretKey);
       transport = { type: "stdio", command: transport.command };
     }

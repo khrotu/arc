@@ -1,6 +1,5 @@
 import { describe, it, expect } from "vitest";
 import { iconForModel } from "../src/components/model-icons";
-
 describe("iconForModel", () => {
   it("matches a single slug", () => {
     expect(iconForModel("anthropic/claude-opus-5.6")).toBe("anthropic");

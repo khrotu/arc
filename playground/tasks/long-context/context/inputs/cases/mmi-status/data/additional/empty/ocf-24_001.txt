@@ -1,0 +1,67 @@
+Return this form to: 
+Minor Injury Treatment Discharge 
+Report (OCF-24) 
+Use this form for accidents that occur on or after September 1, 2010 
+Claim Number: 
+Policy Number: 
+Date of Accident: 
+(YYYYMMDD) 
+To the Health Practitioner/Facility Consent: 
+It is the responsibility of the health practitioner/facility to ensure that the collection, use and disclosure of information submitted are authorized by a 
+consent form. Health practitioners /facilities should use the Ontario Claims Form 5 (OCF-5) Permission to Disclose Health Information as a 
+consent form. 
+Additional disclosure and consent may be required depending on the manner in which the information is used and disclosed. Collection, use and 
+disclosure of this information are subject to applicable privacy legislation. 
+This form is to be used in accordance with the treatment under the Minor Injury Guideline to discharge the insured person from the 
+Minor Injury Guideline. 
+Part 1 
+Insured 
+Person 
+Information 
+Date Of Birth (YYYYMMDD) 
+Gender: 
+Male 
+Part 2 
+Insurance 
+Company 
+Information 
+Part 3 
+Health 
+Practitioner 
+Information 
+and Signature 
+Last Name 
+Company Name 
+Adjuster Last Name 
+Name of Health Practitioner (please print) 
+Facility Name (if applicable) 
+Telephone Number 
+Extension 
+Female 
+First Name 
+Adjuster Telephone 
+Extension 
+Adjuster First Name 
+College Registration Number 
+AISI Facility Number (if applicable) 
+I CERTIFY THAT THE INFORMATION PROVIDED IS TRUE AND CORRECT. 
+I UNDERSTAND THAT IT IS AN OFFENCE UNDER THE INSURANCE ACT to knowingly make a false or misleading 
+statement or representation to an insurer under a contract of insurance. Regulated sectors may be subject to an 
+examination or inquiry about matters in connection with a licence and or unfair or deceptive act or practice. Non-compliance 
+with applicable regulations may result in enforcement actions ranging from an administrative monetary penalty to 
+prosecution under the Provincial Offences Act. 
+I FURTHER UNDERSTAND THAT IT IS AN OFFENCE UNDER THE FEDERAL CRIMINAL CODE for anyone, by deceit, 
+falsehood, or other dishonest act, to defraud or attempt to defraud an insurance company. This information will be used for 
+processing payments of claims; identifying and analysing the nature, effects and costs of goods and services that are 
+provided to automobile accident victims, by health care providers; PREVENTING, DETECTING AND SUPPRESSING 
+FRAUD. 
+Signature of Health Practitioner 
+Date (YYYYMMDD) 
+PRINT 
+RESET 
+SAVE 
+Effective (2016-06-01) 
+AF-123E 
+King's Printer for Ontario 
+OCF-24 
+Page 1 of 2

@@ -4,9 +4,10 @@ import type { RpcClient } from "../rpc";
 type SearchResult = { id: string; title: string; matches: string[] };
 type Props = {
   client: RpcClient;
+  chats: { id: string; title: string }[];
   onClose: () => void;
 };
-export default function ConversationSearch({ client, onClose }: Props) {
+export default function ConversationSearch({ client, chats, onClose }: Props) {
   const [query, setQuery] = useState("");
   const [results, setResults] = useState<SearchResult[]>([]);
   const [loading, setLoading] = useState(false);
@@ -14,6 +15,10 @@ export default function ConversationSearch({ client, onClose }: Props) {
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const latestQueryRef = useRef("");
+  const term = query.trim();
+  const visible: SearchResult[] = term ? results : chats.slice(0, 8).map(({ id, title }) => ({ id, title, matches: [] }));
+  let status = visible.length ? "Recent conversations" : "No conversations yet";
+  if (term) status = visible.length ? `${visible.length} ${visible.length === 1 ? "conversation" : "conversations"}` : `No conversations match "${term}"`;
   useEffect(() => {
     inputRef.current?.focus();
     const handler = (e: MessageEvent) => {
@@ -43,23 +48,25 @@ export default function ConversationSearch({ client, onClose }: Props) {
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose]);
   useEffect(() => {
-    const t = setTimeout(() => {
-      if (!query.trim()) { setResults([]); setLoading(false); return; }
-      setLoading(true);
-      latestQueryRef.current = query.trim();
-      client.send({ type: "chat/search", query: latestQueryRef.current });
-    }, 200);
+    latestQueryRef.current = term;
+    setResults([]);
+    setLoading(!!term);
+    if (!term) return;
+    const t = setTimeout(() => client.send({ type: "chat/search", query: term }), 160);
     return () => clearTimeout(t);
-  }, [query]);
+  }, [client, term]);
   useEffect(() => {
     setSelectedIdx(0);
-    listRef.current?.scrollTo(0, 0);
+    listRef.current?.parentElement?.scrollTo(0, 0);
   }, [results]);
   const handleKey = (e: React.KeyboardEvent) => {
-    if (e.key === "ArrowDown") { e.preventDefault(); setSelectedIdx((i) => Math.min(i + 1, results.length - 1)); }
-    else if (e.key === "ArrowUp") { e.preventDefault(); setSelectedIdx((i) => Math.max(i - 1, 0)); }
-    else if (e.key === "Enter" && results[selectedIdx]) { resume(results[selectedIdx].id); }
-    else if (e.key === "Escape") onClose();
+    if (loading || !visible.length || e.nativeEvent.isComposing) return;
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      const next = Math.max(0, Math.min(visible.length - 1, selectedIdx + (e.key === "ArrowDown" ? 1 : -1)));
+      setSelectedIdx(next);
+      listRef.current?.children[next]?.scrollIntoView({ block: "nearest" });
+    } else if (e.key === "Enter" && visible[selectedIdx]) resume(visible[selectedIdx].id);
   };
   const resume = (id: string) => {
     client.send({ type: "chat/resume", id });
@@ -67,16 +74,20 @@ export default function ConversationSearch({ client, onClose }: Props) {
   };
   return (
     <div className="arc-modal-overlay" onClick={onClose}>
-      <div className="arc-modal" role="dialog" aria-modal="true" aria-label="Search conversations" onClick={(e) => e.stopPropagation()}>
+      <div className="arc-modal arc-search" role="dialog" aria-modal="true" aria-label="Search conversations" onClick={(e) => e.stopPropagation()}>
         <header className="arc-modal-head">
           <Search size={16} />
-          <h2>Search conversations</h2>
           <div className="arc-search-input-wrap">
             <input
               ref={inputRef}
               className="arc-input"
               type="text"
-              placeholder="Search past conversations..."
+              aria-label="Search past conversations"
+              placeholder="Search conversations"
+              role="combobox"
+              aria-expanded={!!visible.length && !loading}
+              aria-controls="arc-search-options"
+              aria-activedescendant={visible[selectedIdx] ? `arc-match-${selectedIdx}` : undefined}
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               onKeyDown={handleKey}
@@ -85,30 +96,18 @@ export default function ConversationSearch({ client, onClose }: Props) {
           <button className="arc-iconbtn" onClick={onClose} title="Close" aria-label="Close"><X size={15} /></button>
         </header>
         <div className="arc-modal-body">
-          {loading && <div className="arc-search-loading">Searching...</div>}
-          {!loading && !query.trim() && (
-            <div className="arc-empty" style={{ padding: 48 }}>
-              <Search size={32} className="arc-empty-icon" style={{ opacity: 0.3 }} />
-              <p className="arc-empty-text">Type to search past conversations</p>
-            </div>
-          )}
-          {!loading && query.trim() && results.length === 0 && (
-            <div className="arc-empty" style={{ padding: 48 }}>
-              <Search size={32} className="arc-empty-icon" style={{ opacity: 0.3 }} />
-              <p className="arc-empty-text">No results for "{query}"</p>
-            </div>
-          )}
-          {!loading && results.length > 0 && (
-            <div className="arc-search-results" ref={listRef}>
-              {results.map((r, i) => (
+          <div className="arc-search-status" role="status">{loading ? "Searching..." : status}</div>
+          {!loading && visible.length > 0 && (
+            <div className="arc-search-results" ref={listRef} id="arc-search-options" role="listbox" aria-label="Conversations">
+              {visible.map((r, i) => (
                 <div
                   key={r.id}
                   className={`arc-search-result ${i === selectedIdx ? "is-active" : ""}`}
                   onClick={() => resume(r.id)}
                   onMouseEnter={() => setSelectedIdx(i)}
-                  role="button"
-                  tabIndex={0}
-                  onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); resume(r.id); } }}
+                  id={`arc-match-${i}`}
+                  role="option"
+                  aria-selected={i === selectedIdx}
                 >
                   <div className="arc-search-result-header">
                     <History size={13} className="arc-search-result-icon" />
@@ -117,7 +116,7 @@ export default function ConversationSearch({ client, onClose }: Props) {
                   </div>
                   {r.matches.slice(0, 3).map((m, j) => (
                     <div key={j} className="arc-search-result-match">
-                      {highlight(m, query)}
+                      {highlight(m, term)}
                     </div>
                   ))}
                 </div>

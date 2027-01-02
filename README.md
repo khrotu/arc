@@ -19,13 +19,14 @@ Arc is built for speed and precision. It combines a sophisticated multi-model or
 
 ## Efficiency
 
-| Extension | VSIX Size (as of December 26th, 2026) |
+| Extension | VSIX Size (as of January 2nd, 2027) |
 | :--- | :--- |
-| **Arc** | [**0.27 MB***](#faq-vsix-size) |
+| **Arc** | [**0.29 MB***](#faq-vsix-size) |
 | Cline | 14.39 MB |
 | Roo Code | 30.84 MB |
+| Zoo Code | 33.56 MB |
 | Continue | 114.16 MB |
-| Kilo Code | 140.85 MB |
+| Kilo Code | 150.01 MB |
 | Claude Code | 175.81 MB |
 | Codex | 472.85 MB |
 
@@ -37,11 +38,11 @@ By optimizing our dependency tree and focusing on native VS Code APIs, Arc stays
 
 ## Features
 
-### Specialties
+### Highlights
 
-- **One-click migration** from the tools you already use. Arc can automatically import chat histories, keys, MCP servers, skills, modes, rules, prompts, and memories (where available) from Cline, Continue, Kilo Code, OpenCode, Roo Code, and ZCode.
+- **One-click migration** from the tools you already use. Arc can automatically import chat histories, keys, MCP servers, skills, modes, rules, prompts, and memories (where available) from OpenCode, Kilo Code, ZCode, Zoo Code, Roo Code, Cline, Continue.
 - **Tiered model registry** (low/medium/high/max, capability only). Start a task on any model, and Arc can spawn subagents one tier lower for simple tasks or hand off the chat to a higher tier for difficult ones; handoff and subagent calls also accept price caps so the agent can weigh capability against cost.
-- **Auto mode (Beta)** automatically routes prompts to the cheapest model that can handle the task. Relying on an in-house fine-tuned model trained on nearly 78,000 prompts, Auto mode makes sub-millisecond on-device decisions at 0.883 AUC based on internal testing.
+- **Auto mode (Beta)** automatically routes prompts to the cheapest model that can handle the task. Relying on an in-house fine-tuned model trained on nearly 78,000 prompts, Auto mode makes sub-millisecond on-device decisions at 0.883 AUC based on internal testing. Optionally, Auto mode can be configured to use a cloud-hosted decisions model (currently only supports OpenRouter).
 - **Provider-agnostic** model aliases. One model alias can point to multiple providers, including 453 built-ins and custom providers, with multiple API keys per provider. Arc handles automatic failover, weighted load balancing, key rotation, and transparent switching on stall/error.
 
 ### Tools
@@ -51,7 +52,7 @@ By optimizing our dependency tree and focusing on native VS Code APIs, Arc stays
 <br>
 
 - **File Operations:** Read, write, edit, grep, and glob.
-- **Symbol Context:** Ranks the symbols in a workspace by following their callers and callees, allowing Arc to quickly adapt to your codebase while saving time and cost.
+- **Symbol Context:** Ranks the workspace symbols matching a query by following their callers and callees and returning the relevant code blocks, allowing Arc to quickly adapt to your codebase while saving time and cost.
 - **LSP Integration:** Check workspace diagnostics and identify file-specific problems.
 - **Notebook Support:** Read, write, and execute Jupyter notebook cells with workspace kernel integration.
 
@@ -61,7 +62,7 @@ By optimizing our dependency tree and focusing on native VS Code APIs, Arc stays
 <summary><strong>Execution & automation</strong></summary>
 <br>
 
-- **Shell Execution:** Run (background) commands, manage processes, write to shells, configure custom execution commands, and wait for a fixed delay, a specific time, a background process to finish, or a condition to become true. Arc can also be configured to use your terminal of choice, or integrated directly into VS Code's terminal.
+- **Shell Execution:** Run (background) commands, manage processes, and write to iteractive shells. Arc can also be configured to use your terminal of choice, or integrated directly into VS Code's terminal.
 - **Lifecycle Hooks:** Run shell commands automatically on agent events such as session start, message submission, tool calls, compaction, model handoffs, notifications, task completion, and subagent spawns. Hooks can gate or veto tool calls before they run, inject context, sync external systems, or trigger follow-up automation.
 - **Web Capabilities:** Fetch web page content and search the web with Arc's free built-in search provider. Can be optionally configured with Exa, Firecrawl, Parallel, or Tavily.
 
@@ -72,9 +73,8 @@ By optimizing our dependency tree and focusing on native VS Code APIs, Arc stays
 <br>
 
 - **Subagents & Handoff:** Spawn child agents, query parent agents, and hand off control between instances, with per-file locking to prevent concurrent edit conflicts.
-- **Testing & Session Management:** Run automatically detected test suites, manage custom skills, track session history/traces, and update task progress.
 - **Checkpoint Management:** List, compare, and revert to previous session checkpoints.
-- **Memory & Rules:** Read, list, create, and modify persistent memories and behavioral rules. Optional team stores extend this with shared memory locations.
+- **Memory Management:** Read, create, and modify persistent memories. Optional team stores extend this with shared memory locations.
 - **User Clarification:** Ask clarifying questions.
 
 </details>
@@ -86,6 +86,7 @@ By optimizing our dependency tree and focusing on native VS Code APIs, Arc stays
 - **Model Context Protocol:** Add MCP servers to call custom tools, resources, and prompts with sampling and roots capabilities, or browse and install servers from the official MCP registry in the built-in Marketplace.
 - **Playwright Integration:** Navigate, click, drag, type, hover, scroll, evaluate scripts, run raw Playwright code, capture screenshots, read page content, read DOM/console/network activity, handle dialogs, manage multiple tabs, intercept network requests, and wait for specific page states.
 - **Editor Integration:** Open inline chats at the cursor (Ctrl+L) to work with Arc from the file.
+- **Editor/SCM Commands:** Generate commit messages and explain/fix code with Arc from menu and quick-fixes.
 
 </details>
 
@@ -93,12 +94,13 @@ By optimizing our dependency tree and focusing on native VS Code APIs, Arc stays
 <summary><strong>Chat experience</strong></summary>
 <br>
 
+- **Composer Attachments:** Attach editor selections, files, problems, git diff/staged/changed, and GitHub PRs.
 - **Prompt Polishing:** Optionally polish prompts before sending, allowing grammar/spelling-only fixes or full rewriting.
 - **Attention sounds and notifications:** Optional sounds and system notifications for task completion, approval requests, and errors.
 - **Message rewind:** Revert to any earlier message to restore the files it changed, or edit a message to re-run the turn from that point.
 - **Conversation search:** Search past chats by content and reopen a result where it left off.
 - **Cost tracking:** Context and cost totals for the current chat, broken down by cache hits, cache misses, and output.
-- **Token-optimization:** Arc detects tools, MCP servers, skills, rules, and memories that haven't been used for a long time, and suggests unloading them to optimize token usage.
+- **Token-optimization:** Arc detects tools, MCP servers, skills, and memories that haven't been used for a long time, and suggests unloading them to optimize token usage.
 
 </details>
 
@@ -108,13 +110,13 @@ By optimizing our dependency tree and focusing on native VS Code APIs, Arc stays
 <summary><strong>Safety & security</strong></summary>
 <br>
 
-- **Prompt-injection protection.** Arc detects, optionally quarantines, and stops tool results, remote output, and high-confidence injections from reaching the model in the first place. Memory writes, skill files, and repository instructions are scanned on write to stop memory poisoning.
-- **Secret scanning at write time.** Every file modification runs through a pre-write hook that scans for keys and secrets before anything is ever written.
-- **Protected config writes.** Writes to config files always require explicit user approval, even with auto-approve enabled.
+- **Prompt-injection protection.** Arc detects, optionally quarantines, and stops tool results, remote output, and high-confidence injections from reaching the model in the first place. Memory writes, skill files, and repository instructions are scanned on load to stop memory poisoning.
+- **Secret scanning at write time.** File modifications run through a pre-write hook that scans for keys and secrets before anything is ever written.
+- **Protected config writes.** Writes to config files always require explicit user approval, even with auto-approve enabled. This is bypassed when using the "Allow everything" mode.
 - **OS sandboxing for shell commands.** Shell execution supports `sandbox-exec` on macOS, `bwrap` on Linux, and on Windows a custom, restricted-token sandbox (all privileges dropped, Low mandatory integrity, Job Object cleanup and UI limits).
 - **Authenticated audit log.** Session traces use an HMAC-SHA-256 chain whose head is anchored in VS Code SecretStorage. **Arc: Verify Audit Log** in the command palette detects anomalous logs, and **Arc: Export Audit Log** produces a copy for sharing.
 - **Encrypted chat history.** Chat history is stored in Arc's own encrypted, compact [`ARCX`](#faq-arcx-format) binary format by default, providing better storage efficiency and security than JSON or SQLite.
-- **Delete user data.** Settings can clear chat history, provider keys, checkpoints, and agent state in one step.
+- **Delete user data.** Permanently remove selected chat history, provider keys, checkpoints, and agent state, along with their stored secrets and audit data, directly from Arc.
 
 </details>
 
@@ -122,7 +124,7 @@ By optimizing our dependency tree and focusing on native VS Code APIs, Arc stays
 <summary><strong>Context management</strong></summary>
 <br>
 
-- **Structured context compression.** Arc compresses oversized tool outputs before the model reads them. Search results are ranked by relevance and deduplicated, diffs have their index headers and repeated context lines removed, and logs and JSON have escape codes and blank lines removed. Original outputs are stored locally by content hash and can be restored on demand.
+- **Structured context compression.** Arc compresses oversized tool outputs before the model reads them. It keeps the most relevant or important parts of searches, logs, and JSON, trims diffs and repetitive content, and removes escape codes and excess blank lines. Original outputs are stored locally by content hash and can be restored on demand.
 - **Cost-aware compaction.** Arc keeps an exponential moving average of prompt and completion tokens per model, then picks the compaction boundary from cost rather than token count alone, weighing cache hit and miss pricing, output pricing, summary size, and a configurable penalty for lost context. When it triggers, Arc summarizes the conversation midsection, replaces it with a single system message, and keeps the system prompt plus the last six messages intact. The safety margin is configurable per workspace.
 
 </details>
@@ -133,7 +135,7 @@ By optimizing our dependency tree and focusing on native VS Code APIs, Arc stays
 
 - **Content-addressed checkpoints.** Reverts stay fast by only storing the files that actually changed. Restoring writes blobs back, deletes newer metadata, and garbage-collects unreferenced blobs.
 - **Full agent resume.** Snapshots preserve browser tabs, MCP connections, and background processes, so sessions resume after VS Code restarts.
-- **Post-edit verification loop.** After each edit, lint and typecheck are automatically run via the LSP, and the agent autonomously fixes up to N times.
+- **Post-edit verification loop.** After each edit, LSP diagnostics are run, and the agent autonomously fixes up to N times.
 
 </details>
 
@@ -141,7 +143,7 @@ By optimizing our dependency tree and focusing on native VS Code APIs, Arc stays
 <summary><strong>Efficiency</strong></summary>
 <br>
 
-- **Prompt caching.** System prompts and conversation prefixes are structured with `cache_control` breakpoints to maximize Anthropic and OpenAI cache hits, reducing cost and latency for long-running sessions.
+- **Prompt caching.** Provider-specific prompt caching improves cache hits and reduces cost and latency for long-running sessions.
 - **Granular proxy fallback.** Set a proxy per category (provider API calls, web tools, or shell commands) or one global configuration.
 
 </details>
@@ -187,7 +189,7 @@ To some extent. Arc doesn't use proprietary VS Code APIs or platform-specific bi
 <summary><strong>What are <code>ARCX</code> files, and where are my API keys stored?</strong></summary>
 <br>
 
-`ARCX` is our custom binary format, used to store chat histories and checkpoint data, optimized for each use case. It's fast, secure, and acts as a deterrent for bad actors by looking weird. Your API keys (as well as encryption keys for `ARCX` files) are stored in VS Code's `SecretStorage`, which then uses your OS's secret manager.
+`ARCX` is our custom binary format, used to store chat histories and checkpoint data, optimized for each use case. It's fast, secure, and acts as a deterrent for bad actors by looking unfamiliar. Your API keys (as well as encryption keys for `ARCX` files) are stored in VS Code's `SecretStorage`, which then uses your OS's secret manager.
 
 </details>
 
@@ -200,7 +202,7 @@ Install from the [VS Code Marketplace](https://marketplace.visualstudio.com/item
 ```bash
 pnpm install
 node scripts/package-ext.mjs
-code --install-extension packages/arc/arc-code-0.7.4.vsix
+code --install-extension packages/arc/arc-code-0.8.1.vsix
 ```
 
 ### Development

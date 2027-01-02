@@ -3,6 +3,8 @@ import { mkdir, readFile, writeFile, rename } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
 import { existsSync, readFileSync } from "node:fs";
+import { createCliLogger } from "./scripts/cli-log.mjs";
+const LOG = createCliLogger("build.esbuild");
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const pkgJson = JSON.parse(readFileSync(resolve(__dirname, "package.json"), "utf-8"));
 const ARC_VERSION = typeof pkgJson.version === "string" && pkgJson.version ? pkgJson.version : "0.0.0-dev";
@@ -148,7 +150,7 @@ if (watch) {
       }
     }
   });
-  console.log("INFO build Watch started");
+  LOG.debug("Watch build started");
 } else {
   const r1 = await ctx1.rebuild();
   const r1h = await ctx1h.rebuild();
@@ -161,7 +163,7 @@ if (watch) {
       await cssWrite(code);
     }
   } catch (e) {
-    process.stderr.write(`ERROR build CSS write failed: ${e.message}\n`);
+    LOG.error("CSS write failed: %s", e.message);
     throw e;
   }
   if (wantMetafile) {
@@ -181,9 +183,9 @@ if (watch) {
         });
         if (res.code) await writeFile(out, res.code);
       }
-      console.log("INFO build Post-pass completed");
+      LOG.info("Post-pass completed");
     } catch (e) {
-      process.stderr.write(`WARNING build Post-pass skipped: ${e.message}\n`);
+      LOG.warning("Post-pass skipped: %s", e.message);
     }
   }
   await rename(`${hostOutfile}.tmp`, hostOutfile);

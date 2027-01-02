@@ -22,6 +22,24 @@ describe("parseVerifyToml", () => {
     const cfg = parseVerifyToml(`[[commands]]\nname = "incomplete"\n`);
     expect(cfg.commands).toEqual([]);
   });
+  it("strips inline comments while preserving hashes inside quoted strings", () => {
+    const cfg = parseVerifyToml([
+      'maxRetries = 2 # retry budget',
+      "[[commands]]",
+      'name = "lint"',
+      'command = "echo \'# not a comment\' # trailing" # comment',
+      "glob = 'src/#weird/*.ts'",
+    ].join("\n"));
+    expect(cfg.maxRetries).toBe(2);
+    expect(cfg.commands[0].command).toBe("echo '# not a comment' # trailing");
+    expect(cfg.commands[0].glob).toBe("src/#weird/*.ts");
+  });
+  it("clamps maxRetries to an integer between 0 and 10 and falls back on invalid values", () => {
+    expect(parseVerifyToml("maxRetries = -5\n").maxRetries).toBe(0);
+    expect(parseVerifyToml("maxRetries = 99\n").maxRetries).toBe(10);
+    expect(parseVerifyToml("maxRetries = 2.9\n").maxRetries).toBe(2);
+    expect(parseVerifyToml("maxRetries = nope\n").maxRetries).toBe(3);
+  });
 });
 describe("matchesVerifyGlob", () => {
   it("matches ** across directories", () => {
@@ -30,6 +48,10 @@ describe("matchesVerifyGlob", () => {
   it("matches single * within a segment", () => {
     expect(matchesVerifyGlob("src/a.ts", "src/*.ts")).toBe(true);
     expect(matchesVerifyGlob("src/a/b.ts", "src/*.ts")).toBe(false);
+  });
+  it("normalizes Windows separators and returns false for an invalid glob", () => {
+    expect(matchesVerifyGlob("src\\a\\b.ts", "**/*.ts")).toBe(true);
+    expect(matchesVerifyGlob("a.ts", "[")).toBe(false);
   });
 });
 describe("runVerification", () => {
@@ -51,6 +73,12 @@ describe("runVerification", () => {
     const result = await runVerification(process.cwd(), config, ["a.ts"]);
     expect(result.ok).toBe(false);
     expect(result.results[0].ok).toBe(false);
+  }, 15_000);
+  it("runs globbed commands when there are no changed files to filter by", async () => {
+    const config = { commands: [{ name: "globbed", command: "node -e \"process.exit(0)\"", glob: "**/*.ts" }], maxRetries: 3 };
+    const result = await runVerification(process.cwd(), config, []);
+    expect(result.ok).toBe(true);
+    expect(result.results).toHaveLength(1);
   }, 15_000);
 });
 describe("loadVerifyConfig", () => {

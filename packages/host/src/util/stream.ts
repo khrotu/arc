@@ -60,9 +60,10 @@ export interface StreamSseOptions {
   signal?: AbortSignal;
   maxBytes?: number;
 }
+const SSE_SEP_RE = /\r\n\r\n|\r\n\n|\r\n\r|\n\r\n|\r\r\n|\n\n|\n\r|\r\r/;
 function parseSseBlockText(block: string): SseBlock[] | null {
   const out: SseBlock[] = [];
-  const lines = block.split("\n");
+  const lines = block.split(/\r\n|\r|\n/);
   let cur = "";
   let evt = "";
   const flush = (): void => {
@@ -84,7 +85,6 @@ function parseSseBlockText(block: string): SseBlock[] | null {
     if (field === "data") {
       cur = cur ? `${cur}\n${value}` : value;
     } else if (field === "event") {
-      if (cur) flush();
       evt = value;
     }
   }
@@ -132,6 +132,7 @@ export async function* streamSSE(
         if (signal?.aborted) return;
         throw e;
       }
+      if (signal?.aborted) return;
       if (read.done) {
         const rest = decoder.decode();
         if (rest) buffer += rest;
@@ -139,16 +140,18 @@ export async function* streamSSE(
       }
       buffer += decoder.decode(read.value, { stream: true });
       if (buffer.length > maxBytes) throw new Error("SSE event exceeded 1 MiB");
-      let idx: number;
-      while ((idx = buffer.indexOf("\n\n")) !== -1) {
-        const block = buffer.slice(0, idx);
-        buffer = buffer.slice(idx + 2);
+      for (;;) {
+        const sep = SSE_SEP_RE.exec(buffer);
+        if (!sep) break;
+        if (sep.index + sep[0].length === buffer.length && sep[0].endsWith("\r")) break;
+        const block = buffer.slice(0, sep.index);
+        buffer = buffer.slice(sep.index + sep[0].length);
         const parsed = parseSseBlockText(block);
         if (!parsed) continue;
         for (const b of parsed) yield b;
       }
     }
-    if (buffer.length) {
+    if (buffer.length && !signal?.aborted) {
       const parsed = parseSseBlockText(buffer);
       if (parsed) for (const b of parsed) yield b;
     }
@@ -164,6 +167,7 @@ export function readableToAsyncIterable(stream: ReadableStream<Uint8Array>): Asy
   const reader = stream.getReader();
   const decoder = new TextDecoder("utf-8");
   let released = false;
+  let finished = false;
   const release = (): void => {
     if (released) return;
     released = true;
@@ -175,9 +179,11 @@ export function readableToAsyncIterable(stream: ReadableStream<Uint8Array>): Asy
     [Symbol.asyncIterator]() {
       return {
         async next() {
+          if (finished) return { value: undefined as unknown as string, done: true };
           try {
             const r = await reader.read();
             if (r.done) {
+              finished = true;
               release();
               const rest = decoder.decode();
               if (rest) return { value: rest, done: false };
@@ -185,11 +191,13 @@ export function readableToAsyncIterable(stream: ReadableStream<Uint8Array>): Asy
             }
             return { value: decoder.decode(r.value, { stream: true }), done: false };
           } catch (e) {
+            finished = true;
             release();
             throw e;
           }
         },
         async return() {
+          finished = true;
           try { await reader.cancel(); } catch { }
           release();
           return { value: undefined as unknown as string, done: true };

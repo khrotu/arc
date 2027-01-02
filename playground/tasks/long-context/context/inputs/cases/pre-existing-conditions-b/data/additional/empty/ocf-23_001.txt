@@ -1,0 +1,112 @@
+Return this form to: 
+To the Applicant: 
+Please provide information for the completion of Parts 1, 2 and 3. After your 
+health practitioner has reviewed your Treatment Confirmation Form with you, 
+sign Part 9. 
+Your health practitioner will complete all other parts of the form. 
+Collection, use and disclosure of this information are subject to all applicable 
+privacy legislation. Additional disclosure and consent may be required 
+depending on the manner in which the information is used and disclosed. 
+As indicated on the form, all attachments are sent directly to the insurer. 
+All fields must be completed subject to the following exceptions: 
+*required if known 
+** at least one field in this section 
+*** optional 
+Part 1 
+Applicant 
+Information 
+Date Of Birth (YYYYMMDD) 
+Treatment 
+Confirmation Form 
+(OCF-23) 
+Use this form for accidents that occur on or after September 1, 2010. 
+** Claim Number: 
+** Policy Number: 
+Date of Accident: 
+(YYYYMMDD) 
+To the Initiating Health Practitioner: 
+For accidents that occur on or after September 1, 2010, this form is to be used for goods and 
+services provided in accordance with the Minor Injury Guideline. 
+A Health Practitioner who is authorized by law to treat the impairment, who is authorized 
+under the applicable Guideline to complete this form, and who will be the Health Practitioner 
+responsible for providing the goods and services described in this form must sign Part 4. 
+Consent: It is the responsibility of Health Practitioners to ensure that their collection, use 
+and disclosure of information submitted are authorized by a consent form. The Ontario 
+Claims Form 5 (OCF-5) Permission to Disclose Health Information may be used as a 
+consent form. 
+Gender 
+Last Name 
+To be provided by 
+the applicant 
+First Name 
+Address 
+City 
+Part 2 
+Insurance 
+Company 
+Information 
+Company Name 
+*Adjuster Last Name 
+*Adjuster Telephone 
+*Telephone Number 
+Extension 
+Male 
+Female 
+*** Middle Name 
+Province 
+Postal Code 
+City or Town of Branch Office (if applicable) 
+*Adjuster First Name 
+Extension 
+To be provided by 
+the applicant 
+** Name of Policy Holder: 
+Same as Applicant 
+OR: 
+*Adjuster Fax 
+** Policy Holder Last Name 
+Part 
+3 
+Other 
+Insurance 
+Information 
+*Policy Holder First Name 
+OTHER INSURANCE: Is there other insurance coverage for any goods and services listed in this Treatment Confirmation Form? 
+I have made reasonable enquiries of the applicant and have determined that: 
+To be completed 
+by the Initiating 
+Health Practitioner 
+with Information 
+from the Applicant 
+NO There is no other insurance coverage identified 
+for these goods and services 
+YES There is other insurance coverage that is potentially 
+available to cover/partially cover these goods and services. 
+MOH 
+Is there Ministry of Health and Long-Term Care (MOH) coverage for any goods and services included in this plan? 
+Yes 
+No 
+Not applicable 
+*Other Insurer Name 
+*Other Insurance Plan Or Policy Number 
+Other 
+Insurer 
+1 
+*Name of Plan Member 
+*Other Insurer's Identifier 
+*Other Insurer Name 
+Other 
+Insurer 
+2 
+*Name of Plan Member 
+Effective Date (2016-10-01) 
+AF-120E 
+*Other Insurance Plan Or Policy Number 
+*Other Insurer's Identifier 
+RESET 
+SAVE 
+PRINT 
+@ King's Printer for Ontario 
+OCF-23 
+Page 
+1 of 5

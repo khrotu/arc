@@ -30,17 +30,44 @@ function lineStartOffsets(s: string): { start: number; termLen: number }[] {
   }
   return out;
 }
-function spliceAt(before: string, at: { index: number; length: number }, replace: string, strategy: ApplyEditResult["strategy"]): ApplyEditResult {
-  const after = before.slice(0, at.index) + replace + before.slice(at.index + at.length);
-  return { ok: true, after, matches: 1, strategy, diff: diffLines(before, after) };
+interface MatchSpan { index: number; length: number }
+function spliceSpans(before: string, spans: MatchSpan[], replace: string, strategy: ApplyEditResult["strategy"], replaceAll?: boolean): ApplyEditResult {
+  if (spans.length > 1 && !replaceAll) {
+    return {
+      ok: false,
+      after: before,
+      matches: 0,
+      strategy,
+      diff: diffLines(before, before),
+      error: "search text matches multiple locations; pass replaceAll:true to replace every occurrence",
+    };
+  }
+  const chosen: MatchSpan[] = [];
+  if (replaceAll) {
+    let end = -1;
+    for (const span of spans) {
+      if (span.index < end) continue;
+      chosen.push(span);
+      end = span.index + span.length;
+    }
+  } else if (spans.length) {
+    chosen.push(spans[0]);
+  }
+  let after = before;
+  for (let i = chosen.length - 1; i >= 0; i--) {
+    const at = chosen[i];
+    after = after.slice(0, at.index) + replace + after.slice(at.index + at.length);
+  }
+  return { ok: true, after, matches: chosen.length, strategy, diff: diffLines(before, after) };
 }
-function windowedMatch(haystack: string, needle: string): { index: number; length: number } | null {
+function windowedMatches(haystack: string, needle: string): MatchSpan[] {
   const needleLines = needle.split(NL);
   const nLines = needleLines.length;
-  if (nLines === 0) return null;
+  if (nLines === 0) return [];
   const hLines = haystack.split(NL);
-  if (hLines.length > 20_000 || nLines > 2_000 || hLines.length * nLines > 4_000_000) return null;
+  if (hLines.length > 20_000 || nLines > 2_000 || hLines.length * nLines > 4_000_000) return [];
   const lineStarts = lineStartOffsets(haystack);
+  const out: MatchSpan[] = [];
   for (let i = 0; i <= hLines.length - nLines; i++) {
     let all = true;
     for (let j = 0; j < nLines; j++) {
@@ -52,22 +79,23 @@ function windowedMatch(haystack: string, needle: string): { index: number; lengt
     if (all) {
       const last = lineStarts[i + nLines - 1];
       const end = (i + nLines < lineStarts.length ? lineStarts[i + nLines].start : haystack.length) - last.termLen;
-      return { index: lineStarts[i].start, length: end - lineStarts[i].start };
+      out.push({ index: lineStarts[i].start, length: end - lineStarts[i].start });
     }
   }
-  return null;
+  return out;
 }
-function windowedMatchLoose(haystack: string, needle: string): { index: number; length: number } | null {
+function windowedMatchesLoose(haystack: string, needle: string): MatchSpan[] {
   const hLines = haystack.split(NL);
   const nLines = needle.split(NL);
-  if (hLines.length > 20_000 || nLines.length > 2_000 || hLines.length * nLines.length > 4_000_000) return null;
+  if (hLines.length > 20_000 || nLines.length > 2_000 || hLines.length * nLines.length > 4_000_000) return [];
   const hKept: { line: string; idx: number }[] = [];
   hLines.forEach((line, idx) => {
     if (line.trim() !== "") hKept.push({ line, idx });
   });
   const nKept = nLines.map((l) => l.trim()).filter((l) => l !== "");
-  if (nKept.length === 0 || hKept.length < nKept.length) return null;
+  if (nKept.length === 0 || hKept.length < nKept.length) return [];
   const lineStarts = lineStartOffsets(haystack);
+  const out: MatchSpan[] = [];
   for (let i = 0; i <= hKept.length - nKept.length; i++) {
     let all = true;
     for (let j = 0; j < nKept.length; j++) {
@@ -82,41 +110,13 @@ function windowedMatchLoose(haystack: string, needle: string): { index: number; 
       if (last - first + 1 > nKept.length * 4 + 10) continue;
       const lastStart = lineStarts[last];
       const end = (last + 1 < lineStarts.length ? lineStarts[last + 1].start : haystack.length) - lastStart.termLen;
-      return { index: lineStarts[first].start, length: end - lineStarts[first].start };
+      out.push({ index: lineStarts[first].start, length: end - lineStarts[first].start });
     }
   }
-  return null;
-}
-const DIFF_OPEN = /^<<<<<<< SEARCH\s*$/;
-const DIFF_DIVIDER = /^=======\s*$/;
-const DIFF_CLOSE = /^>>>>>>> REPLACE\s*$/;
-const HAS_DIFF_MARKER = /<<<<<<< SEARCH\s*(?:\r\n|\r|\n)/;
-export function tryExtractDiffBlock(text: string): { search: string; replace: string } | null {
-  if (!text) return null;
-  if (!HAS_DIFF_MARKER.test(text) && !DIFF_OPEN.test(text)) return null;
-  const lines = text.split(/\r\n?|\n/);
-  let start = -1;
-  let div = -1;
-  let close = -1;
-  for (let i = 0; i < lines.length; i++) {
-    if (start < 0) {
-      if (DIFF_OPEN.test(lines[i])) start = i;
-    } else if (div < 0) {
-      if (DIFF_DIVIDER.test(lines[i])) div = i;
-    } else if (DIFF_CLOSE.test(lines[i])) {
-      close = i;
-      break;
-    }
-  }
-  if (start < 0 || div < 0 || close < 0) return null;
-  return { search: lines.slice(start + 1, div).join("\n"), replace: lines.slice(div + 1, close).join("\n") };
+  return out;
 }
 export function applyEdit(input: ApplyEditInput): ApplyEditResult {
   const { before, search, replace, replaceAll } = input;
-  const diff = tryExtractDiffBlock(search);
-  if (diff) {
-    return applyEdit({ before, search: diff.search, replace: diff.replace, replaceAll });
-  }
   if (!search) {
     return {
       ok: true,
@@ -133,8 +133,8 @@ export function applyEdit(input: ApplyEditInput): ApplyEditResult {
     const norm = normalizeLines(before);
     const normSearch = normalizeLines(search);
     if (norm.includes(normSearch)) {
-      const w = windowedMatch(before, search);
-      if (w) return spliceAt(before, w, replace, "trim");
+      const spans = windowedMatches(before, search);
+      if (spans.length) return spliceSpans(before, spans, replace, "trim", replaceAll);
       const normResult = finalize(norm, normSearch, normalizeLines(replace), replaceAll, "trim");
       if (normResult.ok && detectEol(before) === "\r\n") {
         const after = normResult.after.replace(/\n/g, "\r\n");
@@ -142,11 +142,11 @@ export function applyEdit(input: ApplyEditInput): ApplyEditResult {
       }
       return normResult;
     }
-    const wLoose = windowedMatchLoose(before, search);
-    if (wLoose) return spliceAt(before, wLoose, replace, "fuzzy");
+    const looseSpans = windowedMatchesLoose(before, search);
+    if (looseSpans.length) return spliceSpans(before, looseSpans, replace, "fuzzy", replaceAll);
   }
-  const w = windowedMatch(before, search);
-  if (w) return spliceAt(before, w, replace, "fuzzy");
+  const spans = windowedMatches(before, search);
+  if (spans.length) return spliceSpans(before, spans, replace, "fuzzy", replaceAll);
   return {
     ok: false,
     after: before,
@@ -168,7 +168,7 @@ function finalize(before: string, search: string, replace: string, replaceAll: b
     if (idx >= 0) {
       after = before.slice(0, idx) + replace + before.slice(idx + search.length);
       count = 1;
-      if (before.split(search).length - 1 > 1) {
+      if (before.indexOf(search, idx + search.length) !== -1) {
         return {
           ok: false,
           after: before,

@@ -1,6 +1,6 @@
 import * as path from "node:path";
 import * as vscode from "vscode";
-import { resolveTerminal } from "@arc/host";
+import { resolveTerminal } from "@arc/host/util/terminals";
 const OUTPUT_LIMIT = 1024 * 1024;
 const INTEGRATION_WAIT_MS = 15_000;
 const EXECUTION_TIMEOUT_MS = 600_000;
@@ -118,8 +118,10 @@ async function runOnce(context: vscode.ExtensionContext, command: string, cwd: s
   const drained = (async () => {
     try {
       for await (const chunk of execution.read()) {
-        out = (out + chunk).slice(-OUTPUT_LIMIT);
+        out += chunk;
+        if (out.length > OUTPUT_LIMIT * 2) out = out.slice(-OUTPUT_LIMIT);
       }
+      if (out.length > OUTPUT_LIMIT) out = out.slice(-OUTPUT_LIMIT);
     } catch { }
   })();
   const endListener: { current?: { dispose(): void } } = {};
@@ -132,7 +134,12 @@ async function runOnce(context: vscode.ExtensionContext, command: string, cwd: s
     });
     endListener.current = dEnd;
   });
-  const exit = await Promise.race([ended, delay(EXECUTION_TIMEOUT_MS).then(() => "timeout" as const)]);
+  let timeoutTimer: ReturnType<typeof setTimeout> | undefined;
+  const timedOut = new Promise<"timeout">((resolve) => {
+    timeoutTimer = setTimeout(() => resolve("timeout"), EXECUTION_TIMEOUT_MS);
+  });
+  const exit = await Promise.race([ended, timedOut]);
+  if (timeoutTimer) clearTimeout(timeoutTimer);
   if (exit === "timeout") {
     try {
       endListener.current?.dispose();

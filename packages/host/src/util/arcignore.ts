@@ -4,7 +4,6 @@ import { globToRegExpSource } from "./glob.js";
 import { LruCache } from "./lru.js";
 export interface ArcIgnore {
   patterns: string[];
-  dirPatterns: string[];
   negations: string[];
   raw: string[];
   isIgnored(relPath: string, isDir?: boolean): boolean;
@@ -31,6 +30,7 @@ function matchWithVariants(rel: string, pattern: string): boolean {
   }
   if (pattern.endsWith("/")) {
     pats.push(pattern.slice(0, -1));
+    pats.push(`${pattern}**`);
   }
   if (!pattern.includes("*") && !pattern.includes("?") && !pattern.endsWith("/")) {
     pats.push(`${pattern}/**`);
@@ -83,7 +83,6 @@ export function createArcIgnore(patterns: string[], negations: string[] = [], ra
   };
   return {
     patterns,
-    dirPatterns: patterns.filter((p) => p.endsWith("/")),
     negations,
     raw,
     isIgnored,

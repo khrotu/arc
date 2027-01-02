@@ -84,7 +84,13 @@ export async function discoverAuthorizationServer(serverUrl: string, wwwAuthenti
       resourceScopes = meta?.scopes_supported;
     }
   }
-  if (!issuer) issuer = new URL(serverUrl).origin;
+  if (!issuer) {
+    try {
+      issuer = new URL(serverUrl).origin;
+    } catch {
+      return;
+    }
+  }
   try {
     const issuerUrl = new URL(issuer);
     if (issuerUrl.protocol !== "https:") return;
@@ -120,7 +126,10 @@ export async function registerClient(registrationEndpoint: string, redirectUri: 
     }),
     signal: AbortSignal.timeout(15_000),
   });
-  if (!res.ok) throw new Error(`Dynamic client registration failed (HTTP ${res.status})`);
+  if (!res.ok) {
+    await settled(res.body?.cancel());
+    throw new Error(`Dynamic client registration failed (HTTP ${res.status})`);
+  }
   const json = JSON.parse(await readBodyLimited(res, 1024 * 1024)) as Record<string, unknown>;
   const clientId = typeof json.client_id === "string" ? json.client_id : undefined;
   if (!clientId) throw new Error("Dynamic client registration returned no client_id");
@@ -193,13 +202,21 @@ export async function runAuthorizationFlow(opts: OAuthFlowOptions): Promise<OAut
       const code = url.searchParams.get("code");
       const error = url.searchParams.get("error");
       const errorDesc = url.searchParams.get("error_description");
+      const stateMismatch = url.searchParams.get("state") !== state;
       const esc = (s: string): string => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+      const message = error
+        ? `Authorization failed: ${esc(error)}${errorDesc ? ` (${esc(errorDesc)})` : ""}`
+        : stateMismatch
+          ? "Authorization failed: state mismatch."
+          : !code
+            ? "Authorization failed: callback contained no code."
+            : "Authorization complete. You can close this tab.";
       res.writeHead(200, { "content-type": "text/html" });
-      res.end(`<!doctype html><html><body style="font-family:sans-serif;background:#1e1e1e;color:#ccc;display:flex;align-items:center;justify-content:center;height:100vh"><p>${error ? `Authorization failed: ${esc(error)}${errorDesc ? ` (${esc(errorDesc)})` : ""}` : "Authorization complete. You can close this tab."}</p></body></html>`);
+      res.end(`<!doctype html><html><body style="font-family:sans-serif;background:#1e1e1e;color:#ccc;display:flex;align-items:center;justify-content:center;height:100vh"><p>${message}</p></body></html>`);
       if (error) {
         settled = true;
         reject(new Error(`Authorization failed: ${error} (${errorDesc ?? ""})`));
-      } else if (url.searchParams.get("state") !== state) {
+      } else if (stateMismatch) {
         settled = true;
         reject(new Error("OAuth state mismatch."));
       } else if (code) {
@@ -211,13 +228,14 @@ export async function runAuthorizationFlow(opts: OAuthFlowOptions): Promise<OAut
       }
     });
   });
-  await opts.openExternal(authUrl.toString());
+  void codePromise.catch(() => {});
   const timeoutMs = opts.timeoutMs ?? 5 * 60_000;
   let timer: NodeJS.Timeout | undefined;
   const timeout = new Promise<never>((_, reject) => {
     timer = setTimeout(() => reject(new Error("Timed out waiting for OAuth authorization.")), timeoutMs);
   });
   try {
+    await opts.openExternal(authUrl.toString());
     const code = await Promise.race([codePromise, timeout]);
     const tokens = await exchangeCode({
       tokenEndpoint: metadata.token_endpoint!,
@@ -270,6 +288,6 @@ async function tokenRequest(endpoint: string, body: URLSearchParams): Promise<Mc
   }
   const tokens: McpOAuthTokens = { accessToken: json.access_token };
   if (typeof json.refresh_token === "string") tokens.refreshToken = json.refresh_token;
-  if (typeof json.expires_in === "number") tokens.expiresAt = Date.now() + json.expires_in * 1000;
+  if (typeof json.expires_in === "number" && Number.isFinite(json.expires_in)) tokens.expiresAt = Date.now() + json.expires_in * 1000;
   return tokens;
 }

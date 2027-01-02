@@ -30,7 +30,7 @@ export class ModelRegistry {
     this.currentModelId = id;
   }
   upsertModel(m: ModelDescriptor) {
-    this.models.set(m.id, m);
+    this.models.set(m.id, { ...m, tier: normalizeModelTier(m.tier) });
   }
   removeModel(id: string) {
     this.models.delete(id);

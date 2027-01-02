@@ -3,17 +3,19 @@ import {
   chargeStreamContent,
   createToolNameResolver,
   toApiToolName,
+  type StreamEvent,
+  type StreamHandle,
+  type StreamRequest,
+  type Transport,
+} from "@arc/host/providers/transport";
+import {
   toVscodeLmMessages,
   toVscodeLmTools,
   findVscodeLmModel,
   classifyVscodeLmError,
   VSCODE_LM_JUSTIFICATION,
-  type StreamEvent,
-  type StreamHandle,
-  type StreamRequest,
-  type Transport,
   type VscodeLmMessage,
-} from "@arc/host";
+} from "@arc/host/providers/vscode-lm";
 export interface VscodeLmModelInfo {
   id: string;
   name: string;
@@ -179,13 +181,19 @@ async function streamViaVscodeLm(req: StreamRequest, opts: { warmupMs?: number }
     description: t.description,
     ...(t.inputSchema ? { inputSchema: t.inputSchema } : {}),
   }));
+  let aborted = false;
+  let cancelRequested = false;
   const cts = new vscode.CancellationTokenSource();
   const onAbort = (): void => {
+    aborted = true;
+    if (cancelRequested) return;
+    cancelRequested = true;
     try {
       cts.cancel();
     } catch { }
   };
   req.signal?.addEventListener("abort", onAbort, { once: true });
+  if (req.signal?.aborted) onAbort();
   let response: vscode.LanguageModelChatResponse;
   try {
     response = await model.sendRequest(
@@ -198,14 +206,15 @@ async function streamViaVscodeLm(req: StreamRequest, opts: { warmupMs?: number }
     try {
       cts.dispose();
     } catch { }
+    if (aborted || req.signal?.aborted) throw abortError();
     throw new Error(classifyVscodeLmError(e).message);
   }
-  let aborted = false;
   const resolveToolName = createToolNameResolver(req.tools ?? []);
   const events = (async function* (): AsyncGenerator<StreamEvent> {
     const budget = { bytes: 0 };
     let text = "";
     try {
+      if (aborted) return;
       for await (const part of response.stream) {
         if (aborted) return;
         if (part instanceof vscode.LanguageModelTextPart) {
@@ -222,34 +231,37 @@ async function streamViaVscodeLm(req: StreamRequest, opts: { warmupMs?: number }
           };
         }
       }
+      if (aborted) return;
+      let prompt = 0;
+      let completion = 0;
+      for (const m of apiMessages) {
+        if (aborted) return;
+        try {
+          prompt += await model.countTokens(m);
+        } catch { }
+      }
+      if (text) {
+        if (aborted) return;
+        try {
+          completion = await model.countTokens(text);
+        } catch { }
+      }
+      if (aborted) return;
+      yield { type: "usage", usage: { prompt, completion, thinking: 0, cost: 0 } };
+      if (aborted) return;
+      yield { type: "done" };
     } catch (e) {
       if (!aborted) yield { type: "error", message: classifyVscodeLmError(e).message };
-      return;
     } finally {
       req.signal?.removeEventListener("abort", onAbort);
       try {
         cts.dispose();
       } catch { }
     }
-    let prompt = 0;
-    let completion = 0;
-    for (const m of apiMessages) {
-      try {
-        prompt += await model.countTokens(m);
-      } catch { }
-    }
-    if (text) {
-      try {
-        completion = await model.countTokens(text);
-      } catch { }
-    }
-    yield { type: "usage", usage: { prompt, completion, thinking: 0, cost: 0 } };
-    yield { type: "done" };
   })();
   return {
     events,
     abort: () => {
-      aborted = true;
       onAbort();
     },
   };

@@ -25,11 +25,11 @@ const SECRET_PATTERNS: [RegExp, string][] = [
   [/\bx-api-key\s*[:=]\s*['"]?[A-Za-z0-9._~+/=-]{8,}['"]?/gi, "x-api-key=[REDACTED]"],
   [/\bapi[_-]?key\s*[:=]\s*['"]?[A-Za-z0-9._~+/=-]{8,}['"]?/gi, "api_key=[REDACTED]"],
 ];
-export function redactSecrets(text: string, secrets: (string | undefined)[] = []): string {
+export function redactSecrets(text: string, secrets: (string | undefined)[] = [], maxLength = 4096): string {
   let redacted = text;
   for (const secret of secrets) {
     if (secret && secret.length >= 6) redacted = redacted.split(secret).join("[REDACTED]");
   }
   for (const [re, replacement] of SECRET_PATTERNS) redacted = redacted.replace(re, replacement);
-  return redacted.slice(0, 4096);
+  return maxLength >= 0 ? redacted.slice(0, maxLength) : redacted;
 }

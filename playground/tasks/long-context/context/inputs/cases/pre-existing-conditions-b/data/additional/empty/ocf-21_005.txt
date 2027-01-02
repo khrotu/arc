@@ -1,0 +1,89 @@
+OCF-21 - Version B - page 3 
+Version B - pages 2 and 3 are used together for billing goods and services that have not been previously approved by the insurer through an OCF-18. They may be used, at the 
+discretion of the provider, for billing any goods or services except for Minor Injury Guideline (use Version C - pages 2 and 3). 
+Effective July 1, 2026, auto insurers are the first payors for medical and rehabilitation benefits. This change does not apply to medication expenses, which should be submitted 
+to supplementary health insurance plans first. 
+OTHER INSURANCE: I have made reasonable enquiries of the claimant and have determined that: 
+NO 
+There is no other insurance coverage 
+identified for these goods and services 
+YES There is other insurance coverage that is potentially available to 
+cover/partially cover these goods and services. 
+MOH 
+Is there Ministry of Health (MOH) coverage for goods and services included in this invoice? 
+Yes 
+No 
+Not applicable 
+*Other Insurer Name 
+*Other Insurance Plan Or Policy Number 
+Other 
+Insurer 
+1 
+*Name of Plan Member 
+*Other Insurer's 
+Identifier 
+*Other Insurer 
+Name 
+*Other Insurance Plan Or Policy Number 
+Other 
+Insurer 
+2 
+*Name of Plan Member 
+*Other Insurer's Identifier 
+Other Insurance details are not required if they are the same as those on a pre-approved plan. 
+Enter amounts that have or will be paid by "other" insurers, which will be 
+deducted from this invoice total. 
+MOH 
+Insurer 1 
+Insurer 2 
+Enter amounts assigned to "other" insurers on prior invoices that were not paid. 
+Amount will be added to this invoice total. 
+Note: Auto Insurers may request EOB for amounts added to invoice total. 
+MOH 
+Insurer 1 
+Insurer 2 
+Chiropractic: 
+Other Insurance 
+(for goods and services on 
+this invoice) 
+Physiotherapy: 
+Massage Therapy: 
+1Other Service Type: 
+Total: 
+1Please Specify 
+Other Service Type: 
+Account Activity since Last Invoice 
+(if interest is being charged) 
+*Prior Balance: 
+*Payment Received from Auto Insurer: 
+2Overdue Amount: 
+2The insurer shall pay interest on overdue outstanding balances as required by the 
+Statutory Accident Benefits Schedule. 
+Make cheque payable to: 
+*** Other Information: 
+Sub-Total: 
+MOH: 
+Other Insurer 1+2: 
+Tax (if applicable): 
+2Interest: 
+Auto Insurer Total: 
+For insurer's use only 
+Reviewed By: 
+Approved By: 
+Payee Name: 
+Are there any attachments? 
+Yes 
+No 
+Send any attachments directly to the insurer 
+If yes, how many? 
+Payment Amount: 
+SAVE 
+RESET 
+Total 
+Interest 
+Grand Total 
+PRINT 
+AF-134E (2026) 
+C King's Printer for Ontario 
+OCF-21 
+Page 5 of 7

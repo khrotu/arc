@@ -100,19 +100,43 @@ async function resolveAndCheck(url: URL, policy: UrlPolicy): Promise<string[]> {
   }
   return literal;
 }
+const REDIRECT_STATUSES = [301, 302, 303, 307, 308];
+function headersWithout(init: RequestInit, names: string[]): Headers {
+  const headers = new Headers(init.headers);
+  for (const name of names) headers.delete(name);
+  return headers;
+}
 export async function safeFetch(raw: string | URL, init: RequestInit = {}, policy: UrlPolicy = {}): Promise<Response> {
   let url = raw instanceof URL ? new URL(raw.toString()) : new URL(raw);
+  let currentInit = init;
   let addresses = await resolveAndCheck(url, policy);
   for (let redirects = 0; redirects <= MAX_REDIRECTS; redirects++) {
-    const response = "dispatcher" in init
-      ? await fetch(url, { ...init, redirect: "manual" })
-      : await pinnedRequest(url, init, addresses);
-    if (![301, 302, 303, 307, 308].includes(response.status)) return response;
+    const response = "dispatcher" in currentInit
+      ? await fetch(url, { ...currentInit, redirect: "manual" })
+      : await pinnedRequest(url, currentInit, addresses);
+    if (!REDIRECT_STATUSES.includes(response.status)) return response;
     const location = response.headers.get("location");
     await settled(response.body?.cancel());
     if (!location) throw new Error("Redirect response is missing Location");
     if (redirects === MAX_REDIRECTS) throw new Error("Too many redirects");
-    url = new URL(location, url);
+    const nextUrl = new URL(location, url);
+    const hasBody = currentInit.body !== undefined && currentInit.body !== null;
+    const method = (currentInit.method ?? (hasBody ? "POST" : "GET")).toUpperCase();
+    let nextInit = currentInit;
+    const switchToGet = (response.status === 303 && method !== "HEAD") || ((response.status === 301 || response.status === 302) && method === "POST");
+    if (switchToGet) {
+      nextInit = {
+        ...currentInit,
+        method: "GET",
+        body: undefined,
+        headers: headersWithout(currentInit, ["content-type", "content-length", "transfer-encoding"]),
+      };
+    }
+    if (nextUrl.origin !== url.origin) {
+      nextInit = { ...nextInit, headers: headersWithout(nextInit, ["authorization", "proxy-authorization", "cookie"]) };
+    }
+    currentInit = nextInit;
+    url = nextUrl;
     addresses = await resolveAndCheck(url, policy);
   }
   throw new Error("Too many redirects");
@@ -143,7 +167,7 @@ async function pinnedRequest(url: URL, init: RequestInit, addresses: string[]): 
     const req = lib(
       url,
       {
-        method: init.method ?? "GET",
+        method: init.method ?? (init.body !== undefined && init.body !== null ? "POST" : "GET"),
         headers,
         lookup: pinnedLookup(addresses) as never,
       },

@@ -1,0 +1,16 @@
+{
+  "cases": [
+    {
+      "id": "schedule-followup"
+    },
+    {
+      "id": "todo-actions"
+    },
+    {
+      "id": "client-meeting-summary"
+    },
+    {
+      "id": "todo-emails"
+    }
+  ]
+}

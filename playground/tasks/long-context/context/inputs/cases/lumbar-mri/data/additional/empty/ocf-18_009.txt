@@ -1,0 +1,129 @@
+Applicant Name: 
+Provider Name: 
+Provider Fax: 
+OCF-18 
+Policy Number: 
+Claim Number: 
+Date of Accident: 
+Part 11 
+Health Care 
+Providers 
+Provider 
+Reference 
+A 
++Provider Type 
+Last Name 
+Provider 
+First Name 
+Regulated 
+(College Registration 
+Number) 
+Unregulated 
+(If applicable, or 
+blank) 
+Hourly Rate 
+(if 
+applicable) 
+B 
+C 
+D 
+E 
+F 
+Part 12 
+Proposed 
+Goods or 
+Services 
+Requiring 
+Insurer 
+Approval 
+G/S Ref 
+1 
+2 
+3 
+4 
+Description 
++Code 
++Attribute 
+Provider 
+Ref 
+Quantity 
+Estimated 
++Measure 
+Cost 
+Projected 
+Total 
+Count 
+Total 
+Cost 
+To the extent 
+possible, this 
+Treatment and 
+Assessment Plan 
+should include all 
+goods and 
+services (G/S) 
+contemplated by 
+the Regulated 
+Health 
+Professional 
+referred to in Part 
+5 
+for the period of 
+this Treatment 
+and Assessment 
+Plan 
+5 
+6 
+7 
+8 
+9 
+10 
+11 
+12 
+13 
+Estimated duration of this Plan: 
+*How many visits have you already provided: 
+Note: + Refer to the User Manual coding guidelines posted at www.hcaiinfo.ca. 
+Weeks 
+*visits 
+Sub-Total: 
+Minus MOH: 
+Minus Other Insurer 1+2: 
+Attributes codes are used to further qualify the service codes and are described in the manual. 
+TAX (if applicable): 
+Auto Insurer Total: 
+Applicant or Substitute Decision Maker confirms consent to proposed goods and services: 
+*Please indicate any additional comments regarding proposed goods and services: 
+Initials: 
+Are there any attachments? 
+Yes 
+If Yes, how many? 
+Send any attachments directly to the insurer 
+No 
+Part 13 
+Signature of 
+Insurer 
+*** | waive the requirement of the Applicant's signature. 
+I have reviewed this Treatment and Assessment Plan and based upon the information provided, I: 
+Approve this Treatment and Assessment Plan 
+Partially approve 
+Do not approve 
+The Statutory Accident Benefits Schedule states that the insurer shall, within 10 business days of receiving this Treatment and Assessment Plan, give 
+the applicant a notice stating the goods and services contemplated by the Treatment and Assessment Plan for which the insurer will or will not pay. 
+Name of Adjuster (please print) 
+Signature of Adjuster 
+Date (YYYYMMDD) 
+To the insurer: Please provide a copy of this page to the applicant, the Health Practitioner indicated in Part 4 and the Regulated Health Professional 
+indicated in Part 5. 
+Note: 
+The fee for completing this form should be billed to the insurer directly. 
+The Regulated Health Professional referred to in Part 5 will contact each of the health care providers listed in Part 11 and provide details of the services and 
+other charges that have been approved and are payable under this Treatment and Assessment Plan. 
+PRINT 
+RESET 
+@ King's Printer for Ontario 
+SAVE 
+AF-119E (2026) 
+OCF-18 
+Page 9 of 
+9

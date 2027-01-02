@@ -76,7 +76,17 @@ export class McpAggregator {
     entry.tools = [];
     entry.resources = [];
     entry.prompts = [];
-    if (entry.config.enabled) await this.startServer(entry);
+    if (entry.config.enabled) {
+      try {
+        await this.startServer(entry);
+      } catch (e) {
+        entry.config.enabled = false;
+        entry.client = undefined;
+        this.notify();
+        await this.save();
+        throw e;
+      }
+    }
     this.notify();
     return true;
   }
@@ -113,6 +123,10 @@ export class McpAggregator {
   private resolveServer(name: string): ServerEntry | undefined {
     return this.servers.get(name) ?? [...this.servers.values()].find((e) => e.config.name.toLowerCase() === name.toLowerCase());
   }
+  private keyFor(entry: ServerEntry): string | undefined {
+    for (const [key, candidate] of this.servers) if (candidate === entry) return key;
+    return;
+  }
   setPersistence(fn: McpPersistence) {
     this.persist = fn;
   }
@@ -122,10 +136,11 @@ export class McpAggregator {
     } catch { }
   }
   async addServer(config: McpServerConfig) {
-    const existing = this.servers.get(config.name);
+    const existing = this.resolveServer(config.name);
     if (existing) {
       await existing.client?.stop();
-      this.servers.delete(config.name);
+      const key = this.keyFor(existing);
+      if (key !== undefined) this.servers.delete(key);
     }
     const entry: ServerEntry = { config, tools: [], resources: [], prompts: [] };
     this.servers.set(config.name, entry);
@@ -140,20 +155,32 @@ export class McpAggregator {
     await this.save();
   }
   async removeServer(name: string) {
-    const s = this.servers.get(name);
+    const s = this.resolveServer(name);
     if (!s) return;
     await s.client?.stop();
-    this.servers.delete(name);
-    await this.removeHandler?.(name);
+    const key = this.keyFor(s);
+    if (key !== undefined) this.servers.delete(key);
+    await this.removeHandler?.(s.config.name);
     this.notify();
     await this.save();
   }
   async enableServer(name: string, enabled: boolean) {
-    const s = this.servers.get(name);
+    const s = this.resolveServer(name);
     if (!s) return;
     if (enabled && !s.client) {
       s.config.enabled = true;
-      await this.startServer(s);
+      try {
+        await this.startServer(s);
+      } catch (e) {
+        s.config.enabled = false;
+        s.client = undefined;
+        s.tools = [];
+        s.resources = [];
+        s.prompts = [];
+        this.notify();
+        await this.save();
+        throw e;
+      }
     } else if (!enabled && s.client) {
       await s.client.stop();
       s.client = undefined;
@@ -167,15 +194,31 @@ export class McpAggregator {
     this.notify();
     await this.save();
   }
+  private static copyTool(t: McpTool): McpTool {
+    return { ...t, ...(t.inputSchema ? { inputSchema: structuredClone(t.inputSchema) } : {}) };
+  }
+  private static copyPrompt(p: McpPrompt): McpPrompt {
+    return { ...p, ...(p.arguments ? { arguments: p.arguments.map((a) => ({ ...a })) } : {}) };
+  }
+  private static copyTransport(t: McpTransport): McpTransport {
+    if (t.type === "stdio") {
+      return {
+        ...t,
+        ...(t.args ? { args: [...t.args] } : {}),
+        ...(t.env ? { env: { ...t.env } } : {}),
+      };
+    }
+    return { ...t, ...(t.headers ? { headers: { ...t.headers } } : {}) };
+  }
   listServers(): McpServerInfo[] {
     return [...this.servers.values()].map((s) => ({
       name: s.config.name,
       enabled: s.config.enabled,
-      tools: s.tools,
+      tools: s.tools.map((t) => McpAggregator.copyTool(t)),
       toolCount: s.tools.length,
-      resources: s.resources,
-      prompts: s.prompts,
-      transport: s.config.transport,
+      resources: s.resources.map((r) => ({ ...r })),
+      prompts: s.prompts.map((p) => McpAggregator.copyPrompt(p)),
+      transport: McpAggregator.copyTransport(s.config.transport),
       status: s.client?.getStatus() ?? "idle",
     }));
   }
@@ -190,13 +233,13 @@ export class McpAggregator {
     return [...this.servers.values()].filter((s) => s.config.enabled);
   }
   listTools(): McpTool[] {
-    return this.active().flatMap((s) => s.tools);
+    return this.active().flatMap((s) => s.tools.map((t) => McpAggregator.copyTool(t)));
   }
   listResources(): McpResource[] {
-    return this.active().flatMap((s) => s.resources);
+    return this.active().flatMap((s) => s.resources.map((r) => ({ ...r })));
   }
   listPrompts(): McpPrompt[] {
-    return this.active().flatMap((s) => s.prompts);
+    return this.active().flatMap((s) => s.prompts.map((p) => McpAggregator.copyPrompt(p)));
   }
   private async invoke(server: string, op: (client: McpClient) => Promise<unknown>, requireEnabled = false): Promise<{ ok: boolean; output: unknown }> {
     const s = this.resolveServer(server);
@@ -231,7 +274,9 @@ export class McpAggregator {
     };
   }
   private notify() {
-    for (const l of this.listeners) l();
+    for (const l of this.listeners) {
+      try { l(); } catch { }
+    }
   }
   private async startServer(entry: ServerEntry) {
     const delegate = this.authDelegate?.(entry.config.name);
@@ -254,16 +299,31 @@ export class McpAggregator {
     client.on("unhealthy", () => this.notify());
     client.on("exit", () => this.notify());
     client.setRequestHandler((method, params) => this.handleServerRequest(entry, method, params));
-    await client.start();
+    try {
+      await client.start();
+    } catch (e) {
+      await client.stop().catch(() => {});
+      throw e;
+    }
     entry.client = client;
     const deadline = Date.now() + 10_000;
+    let inFlight: Promise<boolean> | undefined;
     for (;;) {
       const remaining = deadline - Date.now();
       if (remaining <= 0) break;
-      const refreshed = await Promise.race([
-        this.refreshEntry(entry).catch(() => false),
-        new Promise<boolean>((r) => setTimeout(() => r(false), remaining)),
-      ]);
+      if (!inFlight) {
+        inFlight = this.refreshEntry(entry).catch(() => false).finally(() => { inFlight = undefined; });
+      }
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      let refreshed = false;
+      try {
+        refreshed = await Promise.race([
+          inFlight,
+          new Promise<boolean>((r) => { timer = setTimeout(() => r(false), remaining); }),
+        ]);
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
       if (refreshed || Date.now() >= deadline) break;
       await new Promise((r) => setTimeout(r, 250));
     }
@@ -271,16 +331,18 @@ export class McpAggregator {
   private async refreshEntry(entry: ServerEntry): Promise<boolean> {
     if (!entry.client) return false;
     let ok = true;
-    const soft = async <T>(load: () => Promise<T[]>, set: (v: T[]) => void): Promise<void> => {
-      try {
-        set(await load());
-      } catch {
-        set([]);
-        ok = false;
-      }
-    };
     const client = entry.client;
     const name = entry.config.name;
+    const soft = async <T>(load: () => Promise<T[]>, set: (v: T[]) => void): Promise<void> => {
+      try {
+        const values = await load();
+        if (entry.client === client) set(values);
+      } catch (e) {
+        if (entry.client !== client) return;
+        if ((e as { code?: number })?.code === -32601) set([]);
+        else ok = false;
+      }
+    };
     await soft(() => client.listTools(), (v) => { entry.tools = v.map((t) => ({ ...t, server: name })); });
     await soft(() => client.listResources(), (v) => { entry.resources = v.map((r) => ({ ...r, server: name })); });
     await soft(() => client.listPrompts(), (v) => { entry.prompts = v.map((p) => ({ ...p, server: name })); });

@@ -1,5 +1,5 @@
 import { deflateSync, inflateSync } from "node:zlib";
-import { aesGcmEncrypt, aesGcmDecrypt } from "@arc/host/util";
+import { aesGcmEncrypt, aesGcmDecrypt } from "@arc/host/util/crypto";
 import type { ChatMeta, ChatSnapshot, ChatMessage, Role, ModelTier, TurnStatRecord } from "@arc/host";
 export const CHATS_FILE_NAME = "arc.chats.arcx";
 const MAGIC = Buffer.from("ARCX1", "ascii");

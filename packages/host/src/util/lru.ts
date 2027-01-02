@@ -116,7 +116,6 @@ export class LruCache<K, V> {
       const oldest = next.value;
       const s = this.slots.get(oldest);
       if (!s) break;
-      if (this.slots.size <= 1 && this.bytes <= this.maxBytes) break;
       this.drop(oldest, s);
     }
   }

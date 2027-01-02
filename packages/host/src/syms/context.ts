@@ -87,14 +87,24 @@ export function buildCodeContext(
   const byId = new Map(symbols.map((s) => [s.id, s]));
   const byName = new Map<string, CodeSymbol[]>();
   const callersByName = new Map<string, CodeSymbol[]>();
+  const callerIds = new Map<string, Set<string>>();
   for (const s of symbols) {
-    const arr = byName.get(s.name.toLowerCase()) ?? [];
+    const lower = s.name.toLowerCase();
+    const arr = byName.get(lower) ?? [];
     arr.push(s);
-    byName.set(s.name.toLowerCase(), arr);
+    byName.set(lower, arr);
     for (const c of s.calls) {
       const key = c.name.toLowerCase();
+      if (CROSS_FILE_BLOCKLIST.has(key)) continue;
+      let ids = callerIds.get(key);
+      if (!ids) {
+        ids = new Set();
+        callerIds.set(key, ids);
+      }
+      if (ids.has(s.id)) continue;
+      ids.add(s.id);
       const callers = callersByName.get(key) ?? [];
-      if (!callers.some((x) => x.id === s.id)) callers.push(s);
+      callers.push(s);
       callersByName.set(key, callers);
     }
   }

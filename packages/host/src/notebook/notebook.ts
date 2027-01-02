@@ -51,7 +51,8 @@ const MAX_NOTEBOOK_BYTES = 8 * 1024 * 1024;
 const MAX_CELL_TEXT = 24 * 1024;
 const MAX_IMAGES = 8;
 export function parseNotebook(raw: string): NotebookDocument {
-  if (raw.length > MAX_NOTEBOOK_BYTES) throw new Error(`Notebook too large (${(raw.length / 1048576).toFixed(1)}MB > 8MB)`);
+  const bytes = Buffer.byteLength(raw, "utf8");
+  if (bytes > MAX_NOTEBOOK_BYTES) throw new Error(`Notebook too large (${(bytes / 1048576).toFixed(1)}MB > 8MB)`);
   const doc = JSON.parse(raw) as NotebookDocument;
   if (!doc || !Array.isArray(doc.cells)) throw new Error("Invalid notebook: missing 'cells' array");
   return doc;
@@ -102,9 +103,15 @@ export function readCell(doc: NotebookDocument, index: number): CellDetail {
   return { index, cellType: cell.cell_type, source: truncateCellText(source), ...(output ? { output } : {}) };
 }
 export function editCellSource(doc: NotebookDocument, index: number, source: string): NotebookDocument {
-  requireCell(doc, index);
+  const cell = requireCell(doc, index);
+  const nextSource = splitSource(source);
+  const changed = joinSource(cell.source) !== joinSource(nextSource);
   const cells = doc.cells.slice();
-  cells[index] = { ...cells[index], source: splitSource(source) };
+  cells[index] = {
+    ...cell,
+    source: nextSource,
+    ...(changed && cell.cell_type === "code" ? { outputs: [], execution_count: null } : {}),
+  };
   return { ...doc, cells };
 }
 export function addCell(doc: NotebookDocument, index: number, cellType: "code" | "markdown" | "raw", source: string): NotebookDocument {

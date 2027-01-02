@@ -1,12 +1,25 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, afterEach } from "vitest";
 import { Agent, type AgentEventSink } from "../src/agent/agent";
 import { ModelRegistry } from "../src/routing/registry";
 import { CheckpointStore } from "../src/checkpoint/store";
 import { ModeRegistry } from "../src/modes/index";
 import { DEFAULT_APPROVALS, initSession } from "../src/approvals/index";
+import { getWorkspaceArcDir } from "../src/arc-dir";
 import * as os from "node:os";
 import * as path from "node:path";
 import * as fs from "node:fs/promises";
+const roots: string[] = [];
+async function makeTmp(): Promise<string> {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "arc-stream-"));
+  roots.push(dir);
+  return dir;
+}
+afterEach(async () => {
+  for (const root of roots.splice(0)) {
+    await fs.rm(root, { recursive: true, force: true });
+    await fs.rm(getWorkspaceArcDir(root), { recursive: true, force: true });
+  }
+});
 function makeSink() {
   const stepSnapshots: { output: string; pending: boolean | undefined }[] = [];
   let lastSteps: ProcessStep[] = [];
@@ -30,7 +43,7 @@ function makeSink() {
 }
 describe("Agent streaming tool output", () => {
   it("flushes chunked output to the step", async () => {
-    const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "arc-stream-"));
+    const tmp = await makeTmp();
     const registry = new ModelRegistry();
     registry.load({
       models: [{
@@ -55,14 +68,17 @@ describe("Agent streaming tool output", () => {
     const internal = agent as unknown as { makeChunkHandler: (t: typeof tc) => (s: "stdout" | "stderr", t: string) => void };
     const handler = internal.makeChunkHandler(tc);
     handler("stdout", "partial-1");
+    expect(sink.stepSnapshots.at(-1)?.output).toBe("partial-1");
     handler("stdout", "-partial-2");
+    expect(sink.stepSnapshots).toHaveLength(1);
     await new Promise((r) => setTimeout(r, 120));
     const steps = sink.stepSnapshots;
     const last = steps[steps.length - 1];
-    expect(last.output).toContain("partial-1-partial-2");
+    expect(steps).toHaveLength(2);
+    expect(last.output).toBe("partial-1-partial-2");
   });
-  it("throttles chunk flushes to 80ms", async () => {
-    const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "arc-stream-"));
+  it("coalesces rapid chunks into a single throttled flush", async () => {
+    const tmp = await makeTmp();
     const registry = new ModelRegistry();
     registry.load({
       models: [{
@@ -87,10 +103,13 @@ describe("Agent streaming tool output", () => {
     const internal = agent as unknown as { makeChunkHandler: (t: typeof tc) => (s: "stdout" | "stderr", t: string) => void };
     const handler = internal.makeChunkHandler(tc);
     handler("stdout", "a");
+    expect(sink.stepSnapshots.at(-1)?.output).toBe("a");
     handler("stdout", "b");
     handler("stdout", "c");
+    expect(sink.stepSnapshots).toHaveLength(1);
     await new Promise((r) => setTimeout(r, 120));
     const steps = sink.stepSnapshots;
+    expect(steps).toHaveLength(2);
     const last = steps[steps.length - 1];
     expect(last.output).toBe("abc");
   });

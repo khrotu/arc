@@ -2,7 +2,7 @@ import { useState, useEffect, memo, useCallback, useMemo, useRef } from "react";
 import { Expand, FadeSlideIn, ScaleIn, RotateArrow } from "./anim";
 import {
   ChevronRight, Bot, ArrowRight, Check, Circle, CircleDot,
-  HelpCircle, Sparkles, AlertTriangle, Terminal, ExternalLink, StopCircle, Maximize2,
+  HelpCircle, AlertTriangle, Terminal, ExternalLink, StopCircle, Maximize2,
 } from "./icons";
 import ModelIcon from "./ModelIcon";
 import type { ProcessStep as HostProcessStep, DiffHunk as HostDiffHunk, TodoItem as HostTodoItem } from "@arc/host/protocol";
@@ -11,15 +11,8 @@ export interface TodoItem extends HostTodoItem {}
 export type DiffHunk = HostDiffHunk;
 export interface ProcessStep extends HostProcessStep {
   noMark?: boolean;
+  awaitingApproval?: boolean;
 }
-const AnimatedNumber = memo(({ value }: { value: number }) => (
-  <span className="arc-proc-count">
-    <span key={value} style={{ display: "inline-block", animation: "arc-slide-down-in 250ms cubic-bezier(0.34, 1.56, 0.64, 1) forwards" }}>
-      {value}
-    </span>
-  </span>
-));
-AnimatedNumber.displayName = "AnimatedNumber";
 const KEYWORDS =
   /\b(clone|find|type|sort|gh|git|echo|cat|ls|cd|mkdir|rm|cp|mv|npm|pnpm|yarn|pip|python|node|grep|rg|curl|wget|head|tail|sed|awk|docker|make)\b/g;
 function highlight(text: string, isOutput?: boolean): string {
@@ -145,8 +138,7 @@ const DiffView = memo(({ hunks, filePath, onOpenFile, onOpenFullscreenDiff }: { 
     <div className="arc-diff">
       {filePath && (
         <div className="arc-diff-file">
-          <span className="arc-diff-file-icon">+</span>
-          <span className="arc-diff-file-name">{filePath}</span>
+          <span className="arc-diff-file-name" title={filePath}>{filePath}</span>
           {onOpenFile && (
             <button className="arc-diff-file-open" title="Open file" aria-label={`Open ${filePath}`} onClick={(e) => { e.stopPropagation(); onOpenFile(filePath!); }}>
               <ExternalLink size={12} />
@@ -193,23 +185,10 @@ function StatusDot({ type, interrupted, pending }: { type: StepType; interrupted
   if (interrupted) return <StopCircle className="arc-proc-dot-icon is-err" size={12} strokeWidth={2.25} />;
   if (type === "result") return <Check className="arc-proc-dot-icon is-ok" size={13} strokeWidth={2.5} />;
   if (type === "error") return <AlertTriangle className="arc-proc-dot-icon is-err" size={12} strokeWidth={2.25} />;
-  if (type === "handoff") return <ArrowRight className="arc-proc-dot-icon is-accent" size={12} strokeWidth={2.25} />;
   if (type === "clarification") return <HelpCircle className="arc-proc-dot-icon is-accent" size={12} strokeWidth={2.25} />;
-  if (type === "thought") return <Sparkles className="arc-proc-dot-icon is-muted" size={11} strokeWidth={2} />;
   if (type === "todo_list") return <CircleDot className="arc-proc-dot-icon is-muted" size={11} strokeWidth={2} />;
   return <span className={`arc-proc-dot${pending ? " is-live" : ""}`} />;
 }
-const HandoffBlock = memo(({ from, to, reason }: { from?: string; to?: string; reason?: string }) => (
-  <div className="arc-proc-handoff">
-    <div className="arc-proc-handoff-route">
-      <span className="arc-proc-handoff-from">{from}</span>
-      <ArrowRight size={12} className="arc-proc-handoff-arrow" />
-      <span className="arc-proc-handoff-to">{to}</span>
-    </div>
-    {reason && <div className="arc-proc-handoff-reason">{reason}</div>}
-  </div>
-));
-HandoffBlock.displayName = "HandoffBlock";
 const TodoListBlock = memo(({ todos }: { todos: TodoItem[] }) => (
   <ul className="arc-proc-todos">
     {todos.map((todo) => {
@@ -356,10 +335,12 @@ function rememberGroupTitle(id: string): boolean {
   return true;
 }
 const GroupNode = memo(({ step, onOpenFile, onOpenFullscreenDiff, toolTreeMode, groupSummaryMode = "count", requestAISummary, saveGroupTitle }: { step: ProcessStep; onOpenFile?: (path: string) => void; onOpenFullscreenDiff?: (payload: { filePath?: string; hunks: DiffHunk[] }) => void; toolTreeMode: ToolTreeMode; groupSummaryMode?: GroupSummaryMode; requestAISummary?: (groupId: string, titles: string[]) => Promise<string>; saveGroupTitle?: (stepId: string, title: string, mode: string) => void }) => {
-  const [open, setOpen] = useState(step.type === "subagent" || toolTreeMode === "auto");
+  const [expanded, setExpanded] = useState<boolean>();
   const childCount = step.children?.length || 0;
   const isToolGroup = step.type === "tool_group";
-  const ended = isToolGroup && !!step.children?.length && step.children.every((s) => s.pending === false);
+  const active = step.children?.find((s) => s.pending);
+  const ended = isToolGroup && !!childCount && !active;
+  const open = expanded ?? (step.type === "subagent" || (toolTreeMode === "auto" && !ended));
   const lastChildId = isToolGroup ? step.children?.[step.children.length - 1]?.id : undefined;
   const lastChildTitle = isToolGroup ? step.children?.[step.children.length - 1]?.groupTitle : undefined;
   const [aiTitle, setAiTitle] = useState("");
@@ -392,7 +373,8 @@ const GroupNode = memo(({ step, onOpenFile, onOpenFullscreenDiff, toolTreeMode, 
     }).catch(() => {});
     return () => { cancelled = true; };
   }, [step.id, ended, groupSummaryMode, requestAISummary, lastChildId, lastChildTitle]);
-  let groupTitle = step.title || "Called";
+  let groupTitle = isToolGroup ? `${childCount} tool calls` : step.title;
+  if (isToolGroup && !open && active) groupTitle = active.title;
   if (ended && isToolGroup && groupSummaryMode !== "count") {
     if (lastChildTitle) {
       groupTitle = lastChildTitle;
@@ -422,10 +404,10 @@ const GroupNode = memo(({ step, onOpenFile, onOpenFullscreenDiff, toolTreeMode, 
   return (
     <div className="arc-proc-group">
       <span ref={sentinelRef} className="arc-proc-group-sentinel" aria-hidden="true" />
-      <button ref={toggleRef} className={`arc-proc-group-toggle${open ? " is-open" : ""}`} onClick={() => setOpen((o) => !o)} aria-expanded={open}>
+      <button ref={toggleRef} className={`arc-proc-group-toggle${open ? " is-open" : ""}`} onClick={() => setExpanded(!open)} aria-expanded={open}>
         <span className="arc-proc-group-icon-wrap">
           <ChevronRight size={14} className="arc-proc-group-icon-chevron" style={{ transform: open ? "rotate(90deg)" : "rotate(0deg)" }} />
-          {step.type === "subagent" ? (
+          {active && !open ? <span className="arc-proc-dot is-live" /> : step.type === "subagent" ? (
             step.modelId ? (
               <ModelIcon modelId={step.modelId} label={step.modelLabel} remoteModel={step.modelSlug} size={14} className="arc-proc-group-icon" title={step.modelLabel} />
             ) : (
@@ -435,12 +417,8 @@ const GroupNode = memo(({ step, onOpenFile, onOpenFullscreenDiff, toolTreeMode, 
             <Terminal size={13} className="arc-proc-group-icon" />
           )}
         </span>
-        <span className="arc-proc-group-title">{groupTitle}</span>
-        {step.type === "tool_group" && (!ended || groupSummaryMode === "count") && (
-          <span className="arc-proc-group-meta">
-            <AnimatedNumber value={childCount} /> {childCount === 1 ? "tool" : "tools"}
-          </span>
-        )}
+        <span className="arc-proc-group-title" title={groupTitle}>{groupTitle}</span>
+        {isToolGroup && active && !open && <span className="arc-proc-group-meta">{childCount} calls</span>}
       </button>
       <Expand open={open && !!step.children}>
         {step.children && (
@@ -500,7 +478,7 @@ const ThoughtNode = memo(({ step }: { step: ProcessStep }) => {
       >
         <span className="arc-proc-row-mark"><StatusDot type="thought" interrupted={step.interrupted} pending={step.pending} /></span>
         <span className="arc-proc-title arc-proc-title-thought">
-          {step.pending ? <>Thinking<span className="arc-working-dots" /></> : `Thought for ${secs} seconds`}
+          {step.pending ? "Thinking" : `Thought for ${secs}s`}
         </span>
         {hasContent && (
           <RotateArrow open={showBody} />
@@ -520,13 +498,32 @@ const ProcessNode = memo(({ step, isActive, onToggle, onOpenFile, onOpenFullscre
   if (step.type === "tool_group") return <GroupNode step={step} onOpenFile={onOpenFile} onOpenFullscreenDiff={onOpenFullscreenDiff} toolTreeMode={toolTreeMode} groupSummaryMode={groupSummaryMode} requestAISummary={requestAISummary} saveGroupTitle={saveGroupTitle} />;
   if (step.type === "subagent") return <GroupNode step={step} onOpenFile={onOpenFile} onOpenFullscreenDiff={onOpenFullscreenDiff} toolTreeMode={toolTreeMode} />;
   if (step.type === "thought") return <ThoughtNode step={step} />;
+  if (step.type === "handoff") {
+    const route = step.fromModel && step.toModel ? `${step.fromModel} to ${step.toModel}` : step.title;
+    return (
+      <div className="arc-proc-node arc-proc-handoff">
+        <button className="arc-proc-row" title={route} aria-label={`Model handoff: ${route}`} aria-expanded={isActive} onClick={onToggle}>
+          <span className="arc-proc-bend" aria-hidden="true" />
+          {step.fromModel && step.toModel ? <>
+            <span className="arc-proc-handoff-from">{step.fromModel}</span>
+            <ArrowRight size={13} />
+            <span className="arc-proc-handoff-to">{step.toModel}</span>
+          </> : step.title}
+          <RotateArrow open={isActive} />
+        </button>
+        <Expand open={isActive}>
+          <div className="arc-proc-detail">{step.reason || step.content || step.output || step.title}</div>
+        </Expand>
+      </div>
+    );
+  }
   const isReadTool = step.toolName === "file.read";
   const isNoDetail = isReadTool || step.toolName === "web.fetch";
   const isWriteTool = step.toolName === "file.write";
   const isEditTool = step.toolName === "file.edit";
   const hasDiff = isWriteTool || isEditTool;
   const hasChildren = !!step.children?.length;
-  const hasDetails = hasChildren || (!isNoDetail && (!!step.command || !!step.output || !!step.content || !!step.todos || !!step.options || !!step.runAfterCommand || !!step.runAfterOutput || step.type === "handoff" || hasDiff));
+  const hasDetails = hasChildren || (!isNoDetail && (!!step.command || !!step.output || !!step.content || !!step.todos || !!step.options || !!step.runAfterCommand || !!step.runAfterOutput || hasDiff));
   return (
     <FadeSlideIn className={`arc-proc-node arc-proc-node-${step.type}`}>
       <button
@@ -544,7 +541,7 @@ const ProcessNode = memo(({ step, isActive, onToggle, onOpenFile, onOpenFullscre
             )}
           </span>
         )}
-        <span className="arc-proc-title">{step.title}{step.pending ? <span className="arc-working-dots" /> : null}{step.interrupted ? <span className="arc-proc-interrupted">(stopped)</span> : null}</span>
+        <span className="arc-proc-title" title={step.title}>{step.title}{step.interrupted ? <span className="arc-proc-interrupted">(stopped)</span> : null}</span>
         {hasDetails && (
           <RotateArrow open={isActive} />
         )}
@@ -603,7 +600,6 @@ const ProcessNode = memo(({ step, isActive, onToggle, onOpenFile, onOpenFullscre
               <ExpandableCode text={step.runAfterOutput} isOutput />
             </div>
           )}
-          {step.type === "handoff" && <HandoffBlock from={step.fromModel} to={step.toModel} reason={step.reason} />}
           {step.type === "todo_list" && step.todos && <TodoListBlock todos={step.todos} />}
           {step.type === "clarification" && <ClarificationBlock question={step.content} options={step.options} />}
           {hasChildren && step.children && (
@@ -622,54 +618,17 @@ const ProcessNode = memo(({ step, isActive, onToggle, onOpenFile, onOpenFullscre
 });
 ProcessNode.displayName = "ProcessNode";
 const StepList = memo(({ steps, onOpenFile, onOpenFullscreenDiff, toolTreeMode, groupSummaryMode, requestAISummary, saveGroupTitle }: { steps: ProcessStep[]; onOpenFile?: (path: string) => void; onOpenFullscreenDiff?: (payload: { filePath?: string; hunks: DiffHunk[] }) => void; toolTreeMode: ToolTreeMode; groupSummaryMode?: GroupSummaryMode; requestAISummary?: (groupId: string, titles: string[]) => Promise<string>; saveGroupTitle?: (stepId: string, title: string, mode: string) => void }) => {
-  const isEnded = useMemo(() => steps.length > 0 && steps.every((s) => s.pending === false), [steps]);
-  const [openIds, setOpenIds] = useState<Set<string>>(() => {
-    if (toolTreeMode === "collapsed") return new Set<string>();
-    const ids = new Set<string>();
-    for (const s of steps) if (s.children?.length) ids.add(s.id);
-    if (steps.length) ids.add(steps[steps.length - 1].id);
-    return ids;
-  });
-  const [prevLen, setPrevLen] = useState(steps.length);
-  const lastSigRef = useRef("");
-  useEffect(() => {
-    if (toolTreeMode === "collapsed") return;
-    if (isEnded) {
-      setOpenIds(new Set<string>());
-      setPrevLen(steps.length);
-      lastSigRef.current = "";
-      return;
-    }
-    const lenChanged = steps.length > prevLen;
-    const last = steps[steps.length - 1];
-    const sig = last ? `${last.id}:${last.diffHunks?.length ?? 0}:${(last.output ?? "").length}` : "";
-    const sigChanged = sig !== lastSigRef.current;
-    if (last && (lenChanged || sigChanged)) {
-      setOpenIds((prev) => {
-        if (prev.has(last.id)) return prev;
-        const next = new Set(prev);
-        next.add(last.id);
-        return next;
-      });
-    }
-    lastSigRef.current = sig;
-    setPrevLen(steps.length);
-  }, [steps, prevLen, toolTreeMode, isEnded]);
-  const handleToggle = useCallback((id: string) => {
-    setOpenIds((cur) => {
-      const next = new Set(cur);
-      if (next.has(id)) next.delete(id); else next.add(id);
-      return next;
-    });
-  }, []);
+  const [expanded, setExpanded] = useState<Map<string, boolean>>(() => new Map());
+  const active = toolTreeMode === "auto" ? steps.find((s) => s.pending && !s.awaitingApproval) : undefined;
+  const isOpen = (step: ProcessStep) => expanded.get(step.id) ?? (step === active);
   return (
     <>
       {steps.map((step) => (
         <ProcessNode
           key={step.id}
           step={step}
-          isActive={openIds.has(step.id)}
-          onToggle={() => handleToggle(step.id)}
+          isActive={isOpen(step)}
+          onToggle={() => setExpanded((prev) => new Map(prev).set(step.id, !isOpen(step)))}
           onOpenFile={onOpenFile}
           onOpenFullscreenDiff={onOpenFullscreenDiff}
           toolTreeMode={toolTreeMode}
@@ -684,9 +643,16 @@ const StepList = memo(({ steps, onOpenFile, onOpenFullscreenDiff, toolTreeMode, 
 StepList.displayName = "StepList";
 export default function ArcProcessUI({ steps = [], onOpenFile, onOpenFullscreenDiff, toolTreeMode = "auto", groupSummaryMode = "count", requestAISummary, saveGroupTitle }: { steps: ProcessStep[]; onOpenFile?: (path: string) => void; onOpenFullscreenDiff?: (payload: { filePath?: string; hunks: DiffHunk[] }) => void; toolTreeMode?: ToolTreeMode; groupSummaryMode?: GroupSummaryMode; requestAISummary?: (groupId: string, titles: string[]) => Promise<string>; saveGroupTitle?: (stepId: string, title: string, mode: string) => void }) {
   if (!steps.length) return null;
-  const rendered: ProcessStep[] = steps.length > 1
-    ? [{ id: `called-${steps[0].id}`, type: "tool_group", title: "Called", children: steps }]
-    : steps;
+  const rendered: ProcessStep[] = [];
+  for (let i = 0; i < steps.length;) {
+    const first = steps[i];
+    let end = i + 1;
+    if (first.type === "tool") {
+      while (steps[end]?.type === "tool") end++;
+    }
+    rendered.push(end === i + 1 ? first : { id: `called-${first.id}`, type: "tool_group", title: "", children: steps.slice(i, end) });
+    i = end;
+  }
   return (
     <div className="arc-proc">
       <StepList steps={rendered} onOpenFile={onOpenFile} onOpenFullscreenDiff={onOpenFullscreenDiff} toolTreeMode={toolTreeMode} groupSummaryMode={groupSummaryMode} requestAISummary={requestAISummary} saveGroupTitle={saveGroupTitle} />

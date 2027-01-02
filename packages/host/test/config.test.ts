@@ -1,8 +1,12 @@
-import { describe, it, expect } from "vitest";
-import { parseTomlSubset, parseFrontmatterData, assertShape, getConfig } from "../src/util/config";
-import * as os from "node:os";
+import { describe, it, expect, afterEach } from "vitest";
+import { assertShape, getConfig, parseFrontmatterData, parseTomlScalar, parseTomlSubset } from "../src/util/config";
 import * as path from "node:path";
 import * as fs from "node:fs/promises";
+import { createTempDirs } from "./util/helpers";
+const temp = createTempDirs();
+afterEach(async () => {
+  await temp.cleanup();
+});
 describe("TOML subset", () => {
   it("parses scalars, arrays, tables, and array-of-tables", () => {
     const doc = parseTomlSubset([
@@ -38,6 +42,11 @@ describe("TOML subset", () => {
     const doc = parseTomlSubset(`items = ["a", 'b', "c"]`);
     expect(doc.items).toEqual(["a", "b", "c"]);
   });
+  it("unescapes doubled backslashes in basic strings but not single-quoted strings", () => {
+    expect(parseTomlScalar('"a\\\\b"', { strings: "unescape" })).toBe("a\\b");
+    expect(parseTomlScalar("'C:\\' # comment")).toBe("C:\\");
+    expect(parseTomlScalar("\"a\\\"#b\" # comment", { strings: "unescape" })).toBe("a\"#b");
+  });
 });
 describe("parseFrontmatter", () => {
   it("splits frontmatter and body with quote stripping", () => {
@@ -54,6 +63,11 @@ describe("parseFrontmatter", () => {
     expect(data).toEqual({});
     expect(body).toBe("just text");
   });
+  it("stores prototype-named frontmatter keys as own properties", () => {
+    const parsed = parseFrontmatterData("---\n__proto__: x\n---\nbody");
+    expect(Object.prototype.hasOwnProperty.call(parsed.data, "__proto__")).toBe(true);
+    expect(parsed.data["__proto__"]).toBe("x");
+  });
 });
 describe("assertShape", () => {
   it("validates shapes and reports errors", () => {
@@ -66,15 +80,40 @@ describe("assertShape", () => {
     expect(assertShape({ a: "x", z: 1 }, { a: "string" }, { allowExtra: true }).ok).toBe(true);
     expect(assertShape({ tags: ["a"] }, { tags: "string[]" }).ok).toBe(true);
   });
+  it("rejects inherited Object.prototype names as unexpected keys and supports custom checks", () => {
+    expect(assertShape({ a: "x", toString: 1 }, { a: "string" }).ok).toBe(false);
+    expect(assertShape({ a: "x", constructor: 1 }, { a: "string" }).ok).toBe(false);
+    expect(assertShape({ a: "x" }, { a: "string" }).ok).toBe(true);
+    expect(assertShape({}, { toString: (v) => v === undefined }).ok).toBe(true);
+  });
 });
 describe("getConfig", () => {
   it("merges session-level arc.toml files", async () => {
-    const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "arc-config-"));
+    const tmp = await temp.dir("arc-config-");
     const ws = path.join(tmp, "ws");
     await fs.mkdir(path.join(ws, ".arc"), { recursive: true });
     await fs.writeFile(path.join(ws, ".arc", "arc.toml"), 'fromWorkspace = "yes"\n', "utf-8");
     const { data, files } = await getConfig("session", { workspaceRoot: ws });
     expect(data.fromWorkspace).toBe("yes");
     expect(files.some((f) => f.endsWith("arc.toml"))).toBe(true);
+  });
+  it("stores prototype-named tables as own properties without changing the merged prototype", async () => {
+    const tmp = await temp.dir("arc-config-proto-");
+    const ws = path.join(tmp, "ws");
+    await fs.mkdir(path.join(ws, ".arc"), { recursive: true });
+    await fs.writeFile(path.join(ws, ".arc", "arc.toml"), '[__proto__]\nfromProto = "yes"\n', "utf-8");
+    const { data } = await getConfig("session", { workspaceRoot: ws });
+    expect(Object.getPrototypeOf(data)).toBe(Object.prototype);
+    expect((data as Record<string, unknown>).fromProto).toBeUndefined();
+    expect(Object.prototype.hasOwnProperty.call(data, "__proto__")).toBe(true);
+  });
+  it("stores __proto__ and constructor tables as own parser properties without pollution", () => {
+    const doc = parseTomlSubset(['__proto__ = "x"', "[constructor]", 'polluted = "yes"'].join("\n"));
+    expect(({} as Record<string, unknown>).polluted).toBeUndefined();
+    expect(Object.getPrototypeOf(doc)).toBe(Object.prototype);
+    expect(Object.prototype.hasOwnProperty.call(doc, "__proto__")).toBe(true);
+    expect(doc["__proto__"]).toBe("x");
+    expect(Object.prototype.hasOwnProperty.call(doc, "constructor")).toBe(true);
+    expect((doc["constructor"] as Record<string, unknown>).polluted).toBe("yes");
   });
 });

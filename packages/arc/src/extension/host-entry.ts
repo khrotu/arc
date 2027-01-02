@@ -9,9 +9,19 @@ let coreContext: vscode.ExtensionContext | undefined;
 let coreLog: vscode.OutputChannel | undefined;
 let corePromise: Promise<CoreModule> | undefined;
 let coreFailed = false;
+function bootstrapLog(level: string, message: string, detail?: unknown): void {
+  if (!coreLog) return;
+  const header = `${new Date().toISOString()} ${typeof process !== "undefined" ? process.pid : 0} ${level} arc.extension.bootstrap [-]`;
+  const raw = detail instanceof Error ? (detail.stack ?? detail.message) : detail === undefined ? "" : String(detail);
+  const lines = [message, ...(raw ? [raw] : [])].flatMap((text) => text.split(/\r?\n/));
+  try {
+    coreLog.appendLine(lines.map((line) => `${header} ${line}`).join("\n"));
+  } catch { }
+}
 function fail(err: unknown): never {
   coreFailed = true;
   const message = err instanceof Error ? err.message : String(err);
+  bootstrapLog("CRITICAL", `Activation failed: ${message}`, err instanceof Error ? err.stack : undefined);
   try {
     void vscode.window.showErrorMessage(`Arc failed to activate: ${message}`);
   } catch { }
@@ -52,7 +62,8 @@ function loadCore(): Promise<CoreModule> {
 function dispatchCommand(id: string, ...args: unknown[]): unknown {
   return loadCore().then(
     (h) => h.dispatchCommand(id, ...args),
-    () => {
+    (err) => {
+      bootstrapLog("ERROR", `Command dispatch failed for ${id}`, err);
       if (!coreFailed) {
         try {
           void vscode.window.showErrorMessage("Arc is unavailable right now.");
@@ -80,7 +91,7 @@ export function activate(context: vscode.ExtensionContext): void {
       handleUri(uri: vscode.Uri) {
         void loadCore().then(
           (h) => h.handleNotificationUri(uri),
-          () => {},
+          (err) => bootstrapLog("ERROR", "Notification URI handling failed", err),
         );
       },
     }),
@@ -102,6 +113,7 @@ export async function deactivate(): Promise<void> {
   try {
     const h = await corePromise;
     await h.deactivateCore();
-  } catch {
+  } catch (e) {
+    bootstrapLog("ERROR", "Deactivation failed", e);
   }
 }

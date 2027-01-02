@@ -1,0 +1,62 @@
+{
+  "cases": [
+    {
+      "slug": "healthcare",
+      "root_causes": [
+        "VACUUM"
+      ],
+      "allowed_labels": [
+        "INSERT_LARGE_DATA",
+        "LOCK_CONTENTION",
+        "VACUUM",
+        "REDUNDANT_INDEX",
+        "FETCH_LARGE_DATA",
+        "MISSING_INDEXES"
+      ]
+    },
+    {
+      "slug": "iot",
+      "root_causes": [
+        "REDUNDANT_INDEX",
+        "VACUUM"
+      ],
+      "allowed_labels": [
+        "INSERT_LARGE_DATA",
+        "LOCK_CONTENTION",
+        "VACUUM",
+        "REDUNDANT_INDEX",
+        "FETCH_LARGE_DATA",
+        "MISSING_INDEXES"
+      ]
+    },
+    {
+      "slug": "music-streaming",
+      "root_causes": [
+        "INSERT_LARGE_DATA"
+      ],
+      "allowed_labels": [
+        "INSERT_LARGE_DATA",
+        "LOCK_CONTENTION",
+        "VACUUM",
+        "REDUNDANT_INDEX",
+        "FETCH_LARGE_DATA",
+        "MISSING_INDEXES"
+      ]
+    },
+    {
+      "slug": "file-sharing",
+      "root_causes": [
+        "FETCH_LARGE_DATA",
+        "INSERT_LARGE_DATA"
+      ],
+      "allowed_labels": [
+        "INSERT_LARGE_DATA",
+        "LOCK_CONTENTION",
+        "VACUUM",
+        "REDUNDANT_INDEX",
+        "FETCH_LARGE_DATA",
+        "MISSING_INDEXES"
+      ]
+    }
+  ]
+}

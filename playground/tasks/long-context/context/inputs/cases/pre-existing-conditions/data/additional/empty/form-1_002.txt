@@ -1,0 +1,62 @@
+Facility 
+Information 
+Facility Name 
+HCAI Facility Registry Number 
+*FSCO Licence Number (if applicable) 
+Service Address 
+City 
+Province 
+Postal Code 
+Telephone Number 
+*Extension 
+|*Fax 
+*Email Address 
+Part 1: 
+Level 1 
+Attendant Care 
+Level 1 attendant care is for routine personal care. Please assess the care requirements of the applicant for 
+each activity listed. Estimate the time it takes to perform each activity, and the number of times each week it 
+should be performed. Multiply the number of minutes by the number of times each week the activity should 
+be performed to get the total number of minutes per week for each activity. 
+Number 
+of 
+Minutes X 
+Times 
+per 
+week 
+= 
+Total 
+minutes 
+per week 
+Dress Upper Body (for example, underwear, shirt/blouse, sweater, tie, jacket, gloves, jewelry) 
+Lower Body (for example, underwear, disposable briefs, skirt/pants, socks, panty hose, slippers shoes) 
+Undress Upper Body (for example, underwear, shirt/blouse, sweater, tie, jacket, gloves, jewelry) 
+Lower Body (for example, underwear, disposable briefs, skirt/pants, socks, panty hose, slippers shoes) 
+Prosthetics applies to upper/lower limb prosthesis and stump sock(s) 
+exchanges terminal devices and adjusts prosthesis as required 
+ensures prosthesis is properly maintained and in good working condition 
+Orthotics assists dressing applicant using prescribed orthotics (for example, burn garment(s), brace(s), support(s), 
+splints, elastic stockings) 
+Grooming Face: wash, rinse, dry, morning and evening 
+Hands: wash, rinse, dry, morning and evening, before and after meals, and after elimination 
+Shaving: shaves applicant using electric/safety razor 
+Cosmetics: applies makeup as desired or required 
+Hair: 
+brushes/combs as required 
+shampoos, blow/towel dries 
+performs styling, set and comb-out 
+Fingernails: cleans and manicures as required 
+Toenails: cleans and trims as required 
+PRINT 
+RESET 
+SAVE 
+Subtotal 
+Subtotal 
+Subtotal 
+Subtotal 
+Subtotal 
+Effective (2016-10-01) @ Queen's Printer for Ontario, 2016 
+FSCO (1223E.1) 
+Form 1 
+Page 
+2 of 7

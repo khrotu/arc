@@ -12,9 +12,11 @@ export async function parseSkillMd(filePath: string, scope: "workspace" | "globa
   if (stat && stat.size > MAX_SKILL_MD_BYTES) return;
   const raw = await fs.readFile(filePath, "utf-8");
   const frontmatter = extractFrontmatter(raw);
-  const name = str(frontmatter?.name)?.trim() ?? path.basename(filePath, ".md");
+  const base = path.basename(filePath, ".md");
+  const fallbackName = path.basename(filePath) === "SKILL.md" ? path.basename(path.dirname(filePath)) : base;
+  const name = str(frontmatter?.name)?.trim() || fallbackName;
   if (!/^[a-z0-9-]+$/.test(name)) return;
-  const description = (str(frontmatter?.description)?.trim() ?? firstHeading(raw))?.slice(0, 2000);
+  const description = (str(frontmatter?.description)?.trim() || firstHeading(raw))?.slice(0, 2000);
   if (!name || !description) return;
   const skillDir = path.dirname(filePath);
   const shortDescription = description.slice(0, 120);

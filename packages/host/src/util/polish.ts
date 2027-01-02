@@ -33,6 +33,7 @@ export async function polishPrompt(
     const attempt = await tryOnce(registry, model, text, level, proxyUrl);
     attempts.push(attempt.attempt);
     if (attempt.outcome.ok) return { ok: true, polished: attempt.outcome.polished, attempts };
+    if (attempt.attempt.error === "identical") break;
   }
   return { ok: false, reason: attempts.some((a) => a.error === "identical") ? "identical" : "error", attempts };
 }

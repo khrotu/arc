@@ -31,7 +31,7 @@ describe("syms extract", () => {
   });
   it("extracts typed and single-arg arrow consts", () => {
     const syms = extractFileSymbols("a.ts", "const f: (a: string) => number = (a) => 1;\nconst g = (x) => x;\n");
-    expect(syms.map((s) => s.name)).toContain("f");
+    expect(syms.map((s) => s.name)).toEqual(expect.arrayContaining(["f", "g"]));
   });
   it("does not record control keywords as functions", () => {
     const syms = extractFileSymbols("a.cs", "foreach (var x in y) {\n  using (var z = q) {\n  }\n}\n");
@@ -51,6 +51,25 @@ describe("syms extract", () => {
     const syms = extractFileSymbols("app.py", "class Repo:\n    def save(self):\n        pass\n");
     expect(syms.map((s) => s.name)).toContain("save");
   });
+  it("clamps ranges to the real end of file", () => {
+    const text = "line1\nline2\nline3\nline4\n";
+    const syms = extractFileSymbols("a.ts", `export function last() {\n${text}}`);
+    const last = syms[syms.length - 1];
+    expect(last.endLine).toBe(6);
+    const one = extractFileSymbols("b.ts", "const status = compute();\nconst other = 1;\n");
+    expect(one[0].endLine).toBe(1);
+  });
+  it("records calls on braceless declaration lines", () => {
+    const syms = extractFileSymbols("a.ts", "const result = helper();\n");
+    expect(syms[0].name).toBe("result");
+    expect(syms[0].calls.map((c) => c.name)).toContain("helper");
+  });
+  it("models test-wrapper callbacks so nested calls resolve", () => {
+    const syms = extractFileSymbols("t/example.test.ts", "import { it, expect } from 'vitest';\nimport { helper } from './u';\nit('works', () => {\n  expect(helper()).toBe(1);\n});\n");
+    const itSym = syms.find((s) => s.name === "it")!;
+    expect(itSym.kind).toBe("function");
+    expect(itSym.calls.map((c) => c.name)).toContain("helper");
+  });
 });
 describe("syms rank", () => {
   it("surfaces exact symbol matches first", () => {
@@ -61,12 +80,17 @@ describe("syms rank", () => {
   it("extracts symbol tokens from prose", () => {
     expect(extractSymbolTokens("where is validateToken used?")).toContain("validatetoken");
   });
+  it("matches stopword-only keyword queries", () => {
+    const syms = extractFileSymbols("src/auth.ts", TS_SAMPLE);
+    const ranked = rankSymbols("function", syms, 5);
+    expect(ranked.some((r) => r.symbol.name === "validateToken")).toBe(true);
+  });
 });
 describe("syms context", () => {
   it("builds one-call context with callers and code", () => {
     const syms = extractFileSymbols("src/auth.ts", TS_SAMPLE);
     const ctx = buildCodeContext("login authentication", syms, () => TS_SAMPLE, { maxNodes: 10 });
-    expect(ctx.entryPoints.length).toBeGreaterThan(0);
+    expect(ctx.entryPoints.some((e) => e.qualified.includes("login"))).toBe(true);
     expect(ctx.blocks.length).toBeGreaterThan(0);
     expect(formatCodeContext(ctx)).toContain("AuthService");
   });
@@ -77,12 +101,14 @@ describe("syms context", () => {
     const ctx = buildCodeContext("run dup", [...a, ...b, ...main], (f) => (f === "main.ts" ? "x\ndup();\ndup();\n" : "x"), {
       maxNodes: 5,
     });
-    expect(ctx.related.length + ctx.entryPoints.length).toBeGreaterThan(0);
+    expect(ctx.ambiguous).toContainEqual({ ref: "dup", candidates: ["dup", "dup"] });
   });
   it("merges overlapping blocks without negative gaps", () => {
     const syms = extractFileSymbols("src/auth.ts", TS_SAMPLE);
     const ctx = buildCodeContext("login", syms, () => TS_SAMPLE, { maxNodes: 10, maxCodeBlocks: 5 });
     const formatted = formatCodeContext(ctx);
+    expect(ctx.blocks.length).toBeGreaterThan(0);
+    expect(ctx.blocks.every((b) => b.startLine <= b.endLine)).toBe(true);
     expect(formatted).not.toMatch(/-\d+ lines/);
   });
   it("does not expand ambiguous refs into related", () => {
@@ -90,8 +116,33 @@ describe("syms context", () => {
     const b = extractFileSymbols("b.ts", "export function dup() { return 2; }\n");
     const main = extractFileSymbols("main.ts", "export function run() {\n  dup();\n}\n");
     const ctx = buildCodeContext("run", [...a, ...b, ...main], () => "x", { maxNodes: 5 });
-    expect(ctx.ambiguous.length).toBeGreaterThan(0);
-    expect(ctx.related.filter((r) => r.qualified === "dup").length).toBe(0);
+    expect(ctx.ambiguous.some((r) => r.ref === "dup")).toBe(true);
+    expect(ctx.related.filter((r) => r.qualified === "dup")).toEqual([]);
+  });
+  it("reports omitted blocks instead of dropping them silently", () => {
+    const syms = extractFileSymbols("src/auth.ts", TS_SAMPLE);
+    const ctx = buildCodeContext("login validateToken AuthService", syms, () => TS_SAMPLE, { maxNodes: 10, maxCodeBlocks: 1 });
+    expect(ctx.blocks.length).toBeLessThanOrEqual(1);
+    expect(ctx.omittedBlocks.length).toBeGreaterThan(0);
+    expect(formatCodeContext(ctx)).toContain("code omitted for");
+  });
+  it("annotates entries with matched terms", () => {
+    const syms = extractFileSymbols("src/auth.ts", TS_SAMPLE);
+    const ctx = buildCodeContext("validateToken", syms, () => TS_SAMPLE, { maxNodes: 5 });
+    const top = ctx.entryPoints[0];
+    expect(top.qualified).toBe("validateToken");
+    expect(top.matched).toContain("validateToken");
+  });
+  it("sanitizes the echoed query", () => {
+    expect(sanitizeQueryEcho("line1\nline2 ``` injected")).not.toContain("```");
+    expect(sanitizeQueryEcho("<span>per")).toContain("&lt;");
+    expect(sanitizeQueryEcho("  spaced\tout  ")).toBe("  spaced out  ");
+  });
+  it("hints at grep when nothing matches", () => {
+    const syms = extractFileSymbols("src/auth.ts", TS_SAMPLE);
+    const ctx = buildCodeContext("zzz_fake_function_xyz", syms, () => TS_SAMPLE, { maxNodes: 5 });
+    expect(ctx.entryPoints.length).toBe(0);
+    expect(formatCodeContext(ctx)).toContain("file.grep");
   });
 });
 describe("syms health", () => {
@@ -132,57 +183,5 @@ describe("syms health", () => {
     expect(assertUniqueAnchor("aaa", "zzz").ok).toBe(false);
     expect(countOccurrences("a a a a a", "a")).toBe(5);
     expect(countOccurrences("aaa", "")).toBe(0);
-  });
-});
-describe("syms report fixes", () => {
-  it("clamps ranges to the real end of file", () => {
-    const text = "line1\nline2\nline3\nline4\n";
-    const syms = extractFileSymbols("a.ts", `export function last() {\n${text}}`);
-    const last = syms[syms.length - 1];
-    expect(last.endLine).toBeLessThanOrEqual(6);
-    const one = extractFileSymbols("b.ts", "const status = compute();\nconst other = 1;\n");
-    expect(one[0].endLine).toBe(1);
-  });
-  it("records calls on braceless declaration lines", () => {
-    const syms = extractFileSymbols("a.ts", "const result = helper();\n");
-    expect(syms[0].calls.map((c) => c.name)).toContain("helper");
-  });
-  it("matches stopword-only keyword queries", () => {
-    const syms = extractFileSymbols("src/auth.ts", TS_SAMPLE);
-    const ranked = rankSymbols("function", syms, 5);
-    expect(ranked.length).toBeGreaterThan(0);
-  });
-  it("reports omitted blocks instead of dropping them silently", () => {
-    const syms = extractFileSymbols("src/auth.ts", TS_SAMPLE);
-    const ctx = buildCodeContext("login validateToken AuthService", syms, () => TS_SAMPLE, { maxNodes: 10, maxCodeBlocks: 1 });
-    expect(ctx.blocks.length).toBeLessThanOrEqual(1);
-    expect(ctx.omittedBlocks.length).toBeGreaterThan(0);
-    expect(formatCodeContext(ctx)).toContain("code omitted for");
-  });
-  it("annotates entries with matched terms", () => {
-    const syms = extractFileSymbols("src/auth.ts", TS_SAMPLE);
-    const ctx = buildCodeContext("validateToken", syms, () => TS_SAMPLE, { maxNodes: 5 });
-    const top = ctx.entryPoints[0];
-    expect(top.qualified).toBeTruthy();
-    expect(top.matched.length).toBeGreaterThan(0);
-    expect(formatCodeContext(ctx)).toContain("[");
-  });
-  it("sanitizes the echoed query", () => {
-    expect(sanitizeQueryEcho("line1\nline2 ``` injected")).not.toContain("```");
-    expect(sanitizeQueryEcho("<span>per")).toContain("&lt;");
-    expect(sanitizeQueryEcho("  spaced\tout  ")).not.toMatch(/[\r\n\t]/);
-  });
-  it("models test-wrapper callbacks so nested calls resolve", () => {
-    const syms = extractFileSymbols("t/example.test.ts", "import { it, expect } from 'vitest';\nimport { helper } from './u';\nit('works', () => {\n  expect(helper()).toBe(1);\n});\n");
-    const names = syms.map((s) => s.name);
-    expect(names).toContain("it");
-    const itSym = syms.find((s) => s.name === "it")!;
-    expect(itSym.calls.map((c) => c.name)).toContain("helper");
-  });
-  it("hints at grep when nothing matches", () => {
-    const syms = extractFileSymbols("src/auth.ts", TS_SAMPLE);
-    const ctx = buildCodeContext("zzz_fake_function_xyz", syms, () => TS_SAMPLE, { maxNodes: 5 });
-    expect(ctx.entryPoints.length).toBe(0);
-    expect(formatCodeContext(ctx)).toContain("file.grep");
   });
 });

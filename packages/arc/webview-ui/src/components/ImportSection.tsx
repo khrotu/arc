@@ -125,10 +125,10 @@ function ImportSection({ client }: { client: RpcClient }) {
     });
   };
   return (
-    <Section title="Import data" description="Copy chats, credentials, and settings from other agentic extensions.">
-      {status.kind === "scanning" && <p className="arc-section-desc">Scanning for other agentic extensions...</p>}
+    <Section title="Import data" description="Copy chats, credentials and settings from other coding tools.">
+      {status.kind === "scanning" && <p className="arc-section-desc" role="status">Looking for local data...</p>}
       {status.kind === "error" && <p className="arc-section-desc" style={{ color: "var(--vscode-errorForeground)" }}>{status.text}</p>}
-      {agents?.length === 0 && <p className="arc-section-desc">No other agentic extension data found on this machine.</p>}
+      {agents?.length === 0 && <p className="arc-section-desc">No local data found to import.</p>}
       {agents !== undefined && agents.length > 0 && (
         <>
           <div className="arc-row-main" style={{ marginBottom: 8 }}>
@@ -142,7 +142,7 @@ function ImportSection({ client }: { client: RpcClient }) {
           {agent && pending.length > 0 && (
             <>
               <div style={{ display: "flex", justifyContent: "flex-end", marginBottom: 4 }}>
-                <button className="arc-btn" style={{ fontSize: 11, padding: "2px 10px" }} onClick={toggleAll} disabled={importing}>{allSelected ? "Deselect all" : "Select all"}</button>
+                <button className="arc-link" onClick={toggleAll} disabled={importing}>{allSelected ? "Deselect all" : "Select all"}</button>
               </div>
               <ul className="arc-rows">
                 {pending.map((i) => (

@@ -210,7 +210,7 @@ export async function compressForContext(text: string, toolName: string, workspa
   const cached = cacheGet(key);
   if (cached) {
     const live = await loadBlob(workspaceRoot, cached.id).catch(() => undefined);
-    if (live && !live.truncated) {
+    if (live) {
       const out = withRetrievalNote(cached.compressed, cached.id);
       return { output: out, id: cached.id, kind: cached.kind, originalLength: text.length, saved: estimateSavedTokens(text, out) };
     }
@@ -362,7 +362,10 @@ function assembleJsonRows(text: string, rows: unknown[], kept: Set<number>): str
       prev = i;
     }
   }
-  if (rows.length - 1 > prev) omittedRun += rows.length - 1 - prev;
+  if (rows.length - 1 > prev) {
+    omittedRun += rows.length - 1 - prev;
+    parts.push(`... (${omittedRun} rows omitted)`);
+  }
   const body = parts.join(" ");
   const summary = `[... ${omitted} of ${rows.length} rows omitted]`;
   const crushed = `${summary}\n${body}`;
@@ -424,11 +427,16 @@ function sliceHeadLines(text: string, n: number): string[] {
 }
 function sliceTailLines(text: string, n: number): string[] {
   if (n <= 0) return [];
+  let body = text;
+  if (body.endsWith("\n")) {
+    body = body.slice(0, -1);
+    if (body.endsWith("\r")) body = body.slice(0, -1);
+  }
   let start = 0;
   let count = 0;
-  let idx = text.length;
+  let idx = body.length;
   while (count < n) {
-    const nl = text.lastIndexOf("\n", idx - 1);
+    const nl = body.lastIndexOf("\n", idx - 1);
     if (nl === -1) {
       start = 0;
       break;
@@ -437,9 +445,7 @@ function sliceTailLines(text: string, n: number): string[] {
     idx = nl;
     count++;
   }
-  const pieces = text.slice(start).split("\n");
-  for (let i = 0; i + 1 < pieces.length; i++) pieces[i] = chompSeparatorCr(pieces[i]);
-  return pieces;
+  return body.slice(start).split(/\r?\n/);
 }
 function chompSeparatorCr(line: string): string {
   return line.endsWith("\r") ? line.slice(0, -1) : line;

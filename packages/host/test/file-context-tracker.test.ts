@@ -66,4 +66,32 @@ describe("FileContextTracker", () => {
     const recent = tracker.recent(2);
     expect(recent.map((e) => e.file)).toEqual(["c.ts", "b.ts"]);
   });
+  it("enforces maxEntries when loading a persisted file context", async () => {
+    await fs.writeFile(dbPath, JSON.stringify({
+      entries: [
+        { file: "a.ts", reads: 1, edits: 0 },
+        { file: "b.ts", reads: 1, edits: 0 },
+        { file: "c.ts", reads: 1, edits: 0 },
+      ],
+    }), "utf-8");
+    const tracker = new FileContextTracker({ dbPath, maxEntries: 2 });
+    await tracker.load();
+    expect(tracker.size()).toBe(2);
+    expect(tracker.get("a.ts")).toBeUndefined();
+    expect(tracker.get("b.ts")).toBeDefined();
+    expect(tracker.get("c.ts")).toBeDefined();
+  });
+  it("quarantines corrupt persisted JSON and starts empty", async () => {
+    await fs.writeFile(dbPath, "{ not json", "utf-8");
+    const tracker = new FileContextTracker({ dbPath });
+    await tracker.load();
+    expect(tracker.size()).toBe(0);
+    expect(await fs.readFile(`${dbPath}.corrupt`, "utf-8")).toBe("{ not json");
+  });
+  it("ignores touches before load and refuses save before load", async () => {
+    const tracker = new FileContextTracker({ dbPath });
+    tracker.touch("a.ts", "read");
+    expect(tracker.size()).toBe(0);
+    await expect(tracker.save()).rejects.toThrow(/load\(\) must be called/);
+  });
 });

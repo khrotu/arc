@@ -43,12 +43,15 @@ export function loadCapabilityModel(json: CapabilityModel): CapabilityModel {
   for (const [name, dom] of Object.entries(json.bars)) {
     check(dom && Array.isArray(dom.edges) && dom.edges.length > 0 && dom.edges.every(Number.isFinite), "capability", `edges for '${name}'`);
     check(dom.bars_by_q && typeof dom.bars_by_q === "object", "capability", `bars for '${name}'`);
+    for (const [q, bars] of Object.entries(dom.bars_by_q)) {
+      check(Array.isArray(bars) && bars.length === dom.edges.length && bars.every(Number.isFinite), "capability", `bars '${q}' for '${name}'`);
+    }
   }
   check(finite(json.default_q), "capability", "default_q");
   return json;
 }
 function interp(x: number, xs: number[], ys: number[]): number {
-  if (xs.length === 0 || ys.length === 0) return 0;
+  if (xs.length === 0 || ys.length === 0 || xs.length !== ys.length) return 0;
   if (x <= xs[0]) return ys[0];
   if (x >= xs[xs.length - 1]) return ys[ys.length - 1];
   let lo = 0;

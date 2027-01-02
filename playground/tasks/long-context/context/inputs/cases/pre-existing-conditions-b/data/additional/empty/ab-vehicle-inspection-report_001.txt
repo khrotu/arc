@@ -1,0 +1,75 @@
+FSRP11463  Rev. 2018-07
+Automobile Insurance Motor Vehicle 
+Inspection Report
+This report is for insurance underwriting purposes only.
+The Alberta Superintendent of Insurance has approved this form pursuant to section 803 of the Insurance Act.
+This report is required only if the vehicle is 12 years or older and must be completed by a Certified Automotive Technician.
+Vehicle Owner's Name
+Insurance Company
+Insurance Broker
+Policy Number
+Vehicle Year
+Make
+Model
+VIN
+This section is to be completed by a Certified Automotive Technician.
+Steering
+Roadworthy
+Reject
+Comments
+Steering Box/Rack
+Struts/Shocks
+Front Suspension
+Tie Rod Ends
+Electrical System
+Roadworthy
+Reject
+Comments
+Head Lamp/Tail Lamps
+Stop Lamps
+Signal Lamps
+Windshield Wipers
+Tires
+Roadworthy
+Reject
+Comments
+Front
+Rear
+Brakes
+Roadworthy
+Reject
+Comments
+Front Lining or Drums
+Rear Lining or Drums
+Park
+Brake Hoses
+Brake Lines
+General Conditions
+Roadworthy
+Reject
+Comments
+Body Condition
+Muffler/Exhaust
+Motor
+Windshield
+Seat Belts
+Is this vehicle roadworthy?
+Yes
+No
+Has the vehicle been altered for speed or performance?
+Yes
+No
+Other Comments
+Certified Automotive Technician Statement:
+I certify that I have inspected and tested the motor vehicle described above and found it to be in the condition stated above.
+Name of Automobile Repair Shop
+Address
+City
+Province/Territory
+AB
+Postal Code
+Telephone Number 
+Certified Automotive Technician's Name
+Certified Automotive Technician's Certificate Number
+Date (yyyy-mm-dd)
+Certified Automotive Technician's Signature

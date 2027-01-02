@@ -80,7 +80,7 @@
       "runtimeExecutable": "pnpm",
       "runtimeArgs": [
         "--filter",
-        "arc",
+        "arc-code",
         "package"
       ],
       "cwd": "${workspaceFolder}",

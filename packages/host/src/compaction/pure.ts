@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import type { ChatMessage, ModelDescriptor } from "../protocol/protocol.js";
 export const CHARS_PER_TOKEN = 4;
 export const FACTOR = 1.3;
@@ -273,7 +273,7 @@ function fastJsonLengthInner(value: unknown, seen: Set<object>): number | undefi
       const v = (obj as Record<string, unknown>)[k];
       if (v === undefined || typeof v === "function" || typeof v === "symbol") continue;
       const vl = fastJsonLengthInner(v, seen);
-      if (vl === undefined) return;
+      if (vl === undefined) continue;
       if (!first) len += 1;
       first = false;
       len += 2 + jsonEscapedLength(k) + 1 + vl;
@@ -411,48 +411,138 @@ export function summarizeInProcess(msgs: ChatMessage[]): string {
   return lines.join("\n");
 }
 const ESTIMATE_CACHE_MAX = 200;
-const estimateCache = new Map<string, { toolsKey: string; value: number }>();
+const estimateCache = new Map<string, number>();
 export function clearEstimateTokensCache(): void {
   estimateCache.clear();
 }
-function estimateCacheKey(messages: ChatMessage[]): string {
-  const parts: string[] = [String(messages.length)];
-  for (const m of messages) {
-    const contentLen = typeof m.content === "string" ? m.content.length : contentLength(m.content);
-    const thinkingLen = typeof m.thinking === "string" ? m.thinking.length : 0;
-    parts.push(`${m.id}:${m.role}:${contentLen}:${thinkingLen}:${m.toolCallId?.length ?? 0}:${m.images?.length ?? 0}`);
-    if (m.toolCalls?.length) {
-      for (const t of m.toolCalls) {
-        const argsUnknown = t.args as unknown;
-        const argLen = typeof argsUnknown === "string" ? argsUnknown.length : stringifyLength(t.args);
-        parts.push(`${t.id}:${t.name.length}:${argLen}`);
+function feedKeyPart(hash: ReturnType<typeof createHash>, tag: string, value: string): void {
+  hash.update(tag);
+  hash.update(String(value.length));
+  hash.update(":");
+  hash.update(value);
+  hash.update(";");
+}
+function feedKeyValue(hash: ReturnType<typeof createHash>, value: unknown, seen: Set<object>): void {
+  if (value === null) {
+    feedKeyPart(hash, "null:", "");
+    return;
+  }
+  switch (typeof value) {
+    case "string":
+      feedKeyPart(hash, "s:", value);
+      return;
+    case "number":
+      feedKeyPart(hash, "n:", Object.is(value, -0) ? "-0" : String(value));
+      return;
+    case "boolean":
+      feedKeyPart(hash, "b:", value ? "1" : "0");
+      return;
+    case "undefined":
+      feedKeyPart(hash, "u:", "");
+      return;
+    case "bigint":
+      feedKeyPart(hash, "i:", value.toString());
+      return;
+    case "symbol":
+      feedKeyPart(hash, "y:", String(value));
+      return;
+    case "function":
+      feedKeyPart(hash, "f:", String(value));
+      return;
+    case "object": {
+      const obj = value as Record<string, unknown>;
+      if (seen.has(obj)) {
+        feedKeyPart(hash, "cycle:", "");
+        return;
       }
-    } else {
-      parts.push("-");
+      seen.add(obj);
+      try {
+        if (typeof obj.toJSON === "function") {
+          feedKeyPart(hash, "toJSON:", "");
+          let converted: unknown;
+          let convertedOk = false;
+          try {
+            converted = (obj.toJSON as (key?: string) => unknown)();
+            convertedOk = true;
+          } catch {
+            feedKeyPart(hash, "toJSON-error:", "");
+          }
+          if (convertedOk) feedKeyValue(hash, converted, seen);
+          return;
+        }
+        if (Array.isArray(obj)) {
+          feedKeyPart(hash, "arr:", String(obj.length));
+          for (let i = 0; i < obj.length; i++) feedKeyValue(hash, obj[i], seen);
+          return;
+        }
+        feedKeyPart(hash, "obj:", "");
+        for (const k of Object.keys(obj)) {
+          feedKeyPart(hash, "k:", k);
+          feedKeyValue(hash, obj[k], seen);
+        }
+      } finally {
+        seen.delete(obj);
+      }
     }
   }
-  return parts.join("|");
 }
-function estimateToolsKey(tools?: { description?: string; inputSchema?: unknown }[]): string {
-  if (!tools?.length) return "";
-  const parts: string[] = [String(tools.length)];
-  for (const t of tools) {
-    const name = "name" in t ? contentLength((t as { name: unknown }).name) : 0;
-    parts.push(`${name}:${contentLength(t.description)}:${stringifyLength(t.inputSchema)}`);
+function estimateCacheKey(messages: ChatMessage[], tools?: { description?: string; inputSchema?: unknown }[]): string {
+  const hash = createHash("sha256");
+  const seen = new Set<object>();
+  feedKeyPart(hash, "m:", String(messages.length));
+  for (const m of messages) {
+    feedKeyPart(hash, "id:", "");
+    feedKeyValue(hash, m.id, seen);
+    feedKeyPart(hash, "role:", "");
+    feedKeyValue(hash, m.role, seen);
+    feedKeyPart(hash, "content:", "");
+    feedKeyValue(hash, m.content, seen);
+    feedKeyPart(hash, "thinking:", "");
+    feedKeyValue(hash, m.thinking, seen);
+    feedKeyPart(hash, "toolCallId:", "");
+    feedKeyValue(hash, m.toolCallId, seen);
+    const images = Array.isArray(m.images) ? m.images : [];
+    feedKeyPart(hash, "images:", String(images.length));
+    for (const img of images) {
+      const typed = img as { type?: unknown; image_url?: { url?: unknown } };
+      feedKeyPart(hash, "img-type:", "");
+      feedKeyValue(hash, typed?.type, seen);
+      feedKeyPart(hash, "img-url:", "");
+      feedKeyValue(hash, typed?.image_url?.url, seen);
+    }
+    const toolCalls = Array.isArray(m.toolCalls) ? m.toolCalls : [];
+    feedKeyPart(hash, "toolCalls:", String(toolCalls.length));
+    for (const t of toolCalls) {
+      feedKeyPart(hash, "tc-id:", "");
+      feedKeyValue(hash, t?.id, seen);
+      feedKeyPart(hash, "tc-name:", "");
+      feedKeyValue(hash, t?.name, seen);
+      feedKeyPart(hash, "tc-args:", "");
+      feedKeyValue(hash, t?.args, seen);
+    }
   }
-  return parts.join("|");
+  const toolList = Array.isArray(tools) ? tools : [];
+  feedKeyPart(hash, "t:", String(toolList.length));
+  for (const t of toolList) {
+    feedKeyPart(hash, "tool-name:", "");
+    feedKeyValue(hash, "name" in t ? (t as { name?: unknown }).name : undefined, seen);
+    feedKeyPart(hash, "tool-desc:", "");
+    feedKeyValue(hash, t.description, seen);
+    feedKeyPart(hash, "tool-schema:", "");
+    feedKeyValue(hash, t.inputSchema, seen);
+  }
+  return hash.digest("hex");
 }
 export function estimateTokens(messages: ChatMessage[], tools?: { description?: string; inputSchema?: unknown }[]): number {
-  const key = estimateCacheKey(messages);
-  const toolsKey = estimateToolsKey(tools);
+  const key = estimateCacheKey(messages, tools);
   const hit = estimateCache.get(key);
-  if (hit && hit.toolsKey === toolsKey) {
+  if (hit !== undefined) {
     estimateCache.delete(key);
     estimateCache.set(key, hit);
-    return hit.value;
+    return hit;
   }
   const value = estimateTokensUncached(messages, tools);
-  estimateCache.set(key, { toolsKey, value });
+  estimateCache.set(key, value);
   while (estimateCache.size > ESTIMATE_CACHE_MAX) {
     const oldest = estimateCache.keys().next().value as string | undefined;
     if (oldest === undefined) break;

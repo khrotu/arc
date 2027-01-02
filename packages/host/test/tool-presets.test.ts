@@ -32,11 +32,11 @@ describe("tool presets", () => {
       "file.read", "file.write", "file.edit", "file.grep", "file.glob", "shell.run",
     ]));
   });
-  it("balanced is the fifteen-tool driver", () => {
+  it("balanced is the twenty-tool driver", () => {
     expect(new Set(TOOL_PRESETS[1].enabled)).toEqual(new Set([
       "file.read", "file.write", "file.edit", "file.grep", "file.glob", "shell.run",
-      "shell.backgroundRun", "skill", "todo.write", "web.fetch", "web.search",
-      "subagent.spawn", "clarification.askUser", "handoff", "syms.context", "lsp",
+      "shell.backgroundRun", "shell.check", "shell.write", "shell.kill", "skill", "todo.write", "web.fetch", "web.search",
+      "subagent.spawn", "clarification.askUser", "handoff", "syms.context", "lsp", "context.retrieve",
     ]));
   });
   it("full covers every known tool", () => {

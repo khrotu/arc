@@ -1,8 +1,10 @@
-import { describe, it, expect } from "vitest";
-import * as os from "node:os";
-import * as path from "node:path";
-import * as fs from "node:fs/promises";
+import { describe, it, expect, afterEach } from "vitest";
 import { detectKind, crushSearch, crushDiff, compressForContext } from "../src/compress/compress";
+import { createTempDirs } from "./util/helpers";
+const temp = createTempDirs();
+afterEach(async () => {
+  await temp.cleanup();
+});
 describe("compress router", () => {
   it("detects search output", () => {
     const text = Array.from({ length: 30 }, (_, i) => `src/file${i % 3}.ts:${i}:match here`).join("\n");
@@ -27,7 +29,7 @@ describe("compress router", () => {
     expect(out!).toContain("+added 0");
   });
   it("compressForContext compresses search output end to end", async () => {
-    const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "arc-router-"));
+    const tmp = await temp.dir("arc-router-");
     const text = Array.from({ length: 400 }, (_, i) => `src/mod${i % 5}.ts:${i}:result payload value=${i}`).join("\n");
     const r = await compressForContext(text, "file.grep", tmp);
     expect(r.kind).toBe("search");

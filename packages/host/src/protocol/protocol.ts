@@ -7,7 +7,7 @@ const LEGACY_MODEL_TIER_MAP: Record<string, ModelTier> = { free: "low", light: "
 export function parseModelTier(value: unknown): ModelTier | undefined {
   if (typeof value !== "string") return;
   if ((MODEL_TIERS as readonly string[]).includes(value)) return value as ModelTier;
-  return LEGACY_MODEL_TIER_MAP[value];
+  return Object.prototype.hasOwnProperty.call(LEGACY_MODEL_TIER_MAP, value) ? LEGACY_MODEL_TIER_MAP[value] : undefined;
 }
 export function normalizeModelTier(value: unknown): ModelTier {
   return parseModelTier(value) ?? "high";
@@ -582,21 +582,46 @@ export type ExecutionEvent =
   | { type: "error"; turnId: string; message: string; ts: number }
   | { type: "retry"; turnId: string; toolName: string; attempt: number; reason: string; ts: number };
 export type AutoApproveMode = "off" | "safe" | "allowlist" | "all";
+export type ChatPrompt = { text: string; attachments?: { uri: string; preview?: string }[]; images?: string[]; modelId?: string; autoRouted?: boolean };
+export type QueuedPrompt = ChatPrompt & { id: string; mode: "queued" | "now" };
+export type ComposerDraft = {
+  text: string;
+  attachments: { uri: string; preview?: string }[];
+  images: string[];
+  pastes: { id: number; name: string; text: string; expanded: boolean }[];
+};
+export type ApprovalRequest = { type: "approval/request"; id: string; description: string; kind: "shell" | "destructive"; command?: string; silent?: boolean };
+export type LiveChat = {
+  preparing?: string;
+  turnId?: string;
+  partial?: { id: string; text: string; ts: number };
+  todos?: { id: string; text: string; state: TodoState }[];
+  question?: { id: string; question: string; options: string[] };
+  approvals: ApprovalRequest[];
+  queued?: QueuedPrompt;
+  draft?: Partial<ComposerDraft>;
+  stopped?: boolean;
+  error?: { message: string; code?: string };
+};
+export type SettingsTarget = "models" | "providers";
 export type HostMsg =
   | { type: "session/init"; sessionId: string; chatId?: string; models: ModelDescriptor[]; currentModelId: string; modes?: { slug: string; description: string }[]; currentMode?: string; reasoningEffort?: string }
   | { type: "session/message"; message: ChatMessage; sessionId?: string }
-  | { type: "session/assistantText"; id: string; text: string; sessionId?: string }
+  | { type: "session/assistantText"; id: string; text: string; ts?: number; sessionId?: string }
   | { type: "session/steps"; steps: ProcessStep[]; sessionId?: string }
   | { type: "session/stepUpdate"; step: ProcessStep; sessionId?: string }
   | { type: "session/usage"; usage: TurnUsage; perModel: Record<string, TurnUsage> }
   | { type: "session/turnStats"; userMsgId: string; stats: TurnStatRecord; sessionId?: string }
   | { type: "session/turnStart"; turnId: string; sessionId?: string }
-  | { type: "session/turnEnd"; turnId: string; ok: boolean; error?: string; sessionId?: string }
-  | { type: "session/done" }
+  | { type: "session/turnEnd"; turnId: string; ok: boolean; error?: string; stopped?: boolean; silent?: boolean; sessionId?: string }
+  | { type: "session/queue"; queued?: QueuedPrompt }
+  | { type: "session/preparing"; text?: string }
+  | { type: "session/draft"; sessionId: string; patch: Partial<ComposerDraft> }
+  | { type: "session/answered"; id: string }
+  | { type: "mode/current"; mode: string }
   | { type: "session/clarification"; id: string; question: string; options: string[]; fromModel?: string }
   | { type: "session/handoff"; fromModel: string; toModel: string; reason: string }
   | { type: "todo/update"; items: { id: string; text: string; state: TodoState }[] }
-  | { type: "session/compaction"; before: number; after: number; reason: string }
   | { type: "session/attachment"; uri: string; preview: string }
   | { type: "chat/list"; chats: { id: string; title: string; updatedAt: number; cost: number; isActive: boolean }[] }
   | { type: "chat/current"; chatId: string }
@@ -610,10 +635,11 @@ export type HostMsg =
   | { type: "model/catalogResult"; entries: ModelCatalogEntry[]; reloadError?: string }
   | { type: "mode/list"; modes: { slug: string; roleDefinition: string; allowedTools: string[]; writeGlob?: string; description: string; whenToUse: string; model?: string; source: "builtin" | "workspace" | "global" }[] }
   | { type: "chat/searchResults"; results: { id: string; title: string; matches: string[] }[]; query?: string }
-  | { type: "ui/showSettings" }
+  | { type: "ui/showSettings"; tab?: SettingsTarget }
   | { type: "ui/showSearch" }
   | { type: "ui/showUpdate"; version: string; url: string }
-  | { type: "approval/request"; id: string; description: string; kind: "shell" | "destructive"; command?: string }
+  | ApprovalRequest
+  | { type: "approval/resolved"; id: string }
   | { type: "autoApproveState"; active: boolean; mode?: AutoApproveMode }
   | { type: "search/indexProgress"; filesScanned: number; filesIndexed: number; chunksEmbedded: number; errors: number }
   | { type: "search/indexUpdated"; updated: string[]; removed: string[] }
@@ -621,9 +647,8 @@ export type HostMsg =
   | { type: "mcp/traffic"; line: string }
   | { type: "memory/list"; memories: { index: number; category: string; content: string; createdAt: string }[] }
   | { type: "hooks/list"; hooks: { event: string; command?: string; command_windows?: string; timeout_sec?: number; matchers?: { tool?: string; mode?: string; modelTier?: string } }[] }
-  | { type: "session/replaceState"; messages: ChatMessage[]; steps: ProcessStep[]; loadComposer?: string; turnStats?: Record<string, TurnStatRecord> }
-  | { type: "session/guidance"; text: string }
-  | { type: "error"; message: string; code?: "timeout" | "rate_limit" | "auth" | "provider" | "malformed" | "network" | "aborted"; inReplyTo?: string }
+  | { type: "session/replaceState"; messages: ChatMessage[]; steps: ProcessStep[]; loadComposer?: string; turnStats?: Record<string, TurnStatRecord>; sessionId?: string; live?: LiveChat }
+  | { type: "error"; message: string; code?: "timeout" | "rate_limit" | "auth" | "provider" | "malformed" | "network" | "aborted"; inReplyTo?: string; silent?: boolean }
   | { type: "provider/serverState"; providerId: string; running: boolean; pid?: number; error?: string }
   | { type: "chat/polishResult"; original: string; polished: string }
   | { type: "chat/toolsSummary"; id: string; text: string }
@@ -639,7 +664,11 @@ export type HostMsg =
   | { type: "prefs/state"; prefs: ArcPrefs }
   | { type: "data/deleteResult"; deleted: string[]; error?: string };
 export type WebviewMsg =
-  | { type: "chat/send"; text: string; attachments?: { uri: string; preview?: string }[]; images?: string[]; modelId?: string; autoRouted?: boolean }
+  | ({ type: "chat/send"; chatId?: string } & ChatPrompt)
+  | ({ type: "chat/queue"; chatId: string } & ChatPrompt)
+  | { type: "chat/queueAction"; id: string; action: "edit" | "cancel" | "now"; text?: string }
+  | { type: "chat/sync"; chatId: string }
+  | { type: "chat/draft"; chatId: string; patch: Partial<ComposerDraft> }
   | { type: "chat/route"; text: string; attachments?: { uri: string; preview?: string }[]; images?: string[] }
   | { type: "chat/polish"; text: string }
   | { type: "chat/summarizeTools"; id: string; titles: string[] }
@@ -679,7 +708,7 @@ export type WebviewMsg =
   | { type: "ui/showProblems" }
   | { type: "ui/openFullscreen"; show?: "settings" | "search" }
   | { type: "ui/openExternal"; url: string }
-  | { type: "ui/openSettings" }
+  | { type: "ui/openSettings"; tab?: SettingsTarget }
   | { type: "ui/openFile"; path: string; line?: number; endLine?: number }
   | { type: "ui/openFileDiff"; path: string; hunks: DiffHunk[]; streamId?: string; afterHunks?: DiffHunk[] }
   | { type: "ui/openTurnDiff"; startTs: number; endTs: number }

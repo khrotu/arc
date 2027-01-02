@@ -107,7 +107,20 @@ class MathParser {
     return this.base();
   }
   private rawGroup(): string {
-    if (this.peek() !== "{") return this.arg();
+    while (!this.done() && /\s/.test(this.peek())) this.i++;
+    if (this.done()) return "";
+    if (this.peek() !== "{") {
+      if (this.peek() === "\\") {
+        this.i++;
+        let name = "";
+        while (!this.done() && /[A-Za-z]/.test(this.peek())) { name += this.peek(); this.i++; }
+        if (name) return `\\${name}`;
+        const c = this.peek();
+        if (c !== undefined) { this.i++; return c; }
+        return "\\";
+      }
+      return this.s[this.i++];
+    }
     this.i++;
     let out = "";
     let depth = 1;
@@ -169,11 +182,11 @@ class MathParser {
       case "texttt": case "mathtt":
         return atom(`${MORD} mathtt`, esc(this.rawGroup()));
       case "mathbb": {
-        const inner = this.arg();
+        const inner = this.rawGroup();
         return atom(`${MORD} mathbb`, inner.split("").map((ch) => BB[ch] ?? esc(ch)).join(""));
       }
       case "mathcal": case "mathscr": {
-        const inner = this.arg();
+        const inner = this.rawGroup();
         return atom(`${MORD} mathcal`, inner.split("").map((ch) => CAL[ch] ?? esc(ch)).join(""));
       }
       case "left": case "right": {

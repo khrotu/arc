@@ -1,0 +1,16 @@
+{
+  "cases": [
+    {
+      "slug": "lumbar-mri"
+    },
+    {
+      "slug": "mmi-status"
+    },
+    {
+      "slug": "pre-existing-conditions"
+    },
+    {
+      "slug": "pre-existing-conditions-b"
+    }
+  ]
+}

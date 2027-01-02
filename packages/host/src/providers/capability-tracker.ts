@@ -3,7 +3,14 @@ export class CapsTracker {
   ttlMs = 30 * 60 * 1000;
   markUnsupported(modelKey: string, feature: string): void {
     let s = this.unsupported.get(modelKey);
-    if (!s) { s = { features: new Set(), at: Date.now() }; this.unsupported.set(modelKey, s); }
+    if (!s) {
+      if (this.unsupported.size >= 500) {
+        const oldest = this.unsupported.keys().next().value as string | undefined;
+        if (oldest !== undefined) this.unsupported.delete(oldest);
+      }
+      s = { features: new Set(), at: Date.now() };
+      this.unsupported.set(modelKey, s);
+    }
     s.features.add(feature);
     s.at = Date.now();
   }

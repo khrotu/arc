@@ -9,15 +9,15 @@ const BASIC_TOOLS: readonly string[] = [
   "shell.run",
 ];
 const BALANCED_ADDS: readonly string[] = [
-  "shell.backgroundRun",
+  "shell.backgroundRun", "shell.check", "shell.write", "shell.kill",
   "skill",
   "todo.write",
   "web.fetch", "web.search",
   "subagent.spawn", "clarification.askUser", "handoff",
   "syms.context", "lsp",
+  "context.retrieve",
 ];
 const FULL_ADDS: readonly string[] = [
-  "shell.check", "shell.write", "shell.kill",
   "browser.navigate", "browser.click", "browser.type", "browser.screenshot",
   "browser.evaluate", "browser.readDom", "browser.close", "browser.hover", "browser.scroll", "browser.waitFor",
   "browser.console", "browser.network", "browser.domSnapshot",
@@ -27,7 +27,7 @@ const FULL_ADDS: readonly string[] = [
   "hooks.list", "hooks.create", "hooks.update", "hooks.delete",
   "memory",
   "checkpoint.revert", "checkpoint.list", "checkpoint.compare",
-  "context.retrieve", "session.exportTrace", "mode.switch",
+  "session.exportTrace", "mode.switch",
   "notebook.read", "notebook.editCell", "notebook.addCell", "notebook.deleteCell", "notebook.execute",
   "tool.search",
 ];

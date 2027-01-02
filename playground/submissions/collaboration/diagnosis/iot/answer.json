@@ -1,0 +1,3 @@
+{
+  "root_causes": ["VACUUM", "LOCK_CONTENTION", "REDUNDANT_INDEX"]
+}

@@ -106,14 +106,14 @@ export function applyDiff(input: ApplyDiffInput): ApplyDiffResult {
   const results: ApplyDiffBlockResult[] = [];
   const errors: string[] = [];
   for (const block of parsed.blocks) {
-    const before = files[block.file] ?? "";
+    const before = Object.prototype.hasOwnProperty.call(files, block.file) ? (files[block.file] ?? "") : "";
     const r = applyEdit({ before, search: block.search, replace: block.replace });
     if (!r.ok) {
       results.push({ file: block.file, ok: false, matches: 0, error: r.error });
       errors.push(`Failed to apply block to ${block.file}: ${r.error}`);
       continue;
     }
-    files[block.file] = r.after;
+    Object.defineProperty(files, block.file, { value: r.after, enumerable: true, writable: true, configurable: true });
     results.push({
       file: block.file,
       ok: true,

@@ -38,12 +38,12 @@ function ExperimentalSection({ client }: { client: RpcClient }) {
     return () => window.removeEventListener("keydown", onKey);
   }, [modalOpen]);
   return (
-    <Section title="Experimental" description="Experimental toggles that may change or break without notice.">
+    <Section title="Experimental">
       <ul className="arc-rows">
         <li className="arc-row"><div className="arc-row-main">
-          <span className="arc-row-label">Enable OpenCode Zen backend debugging override</span>
+          <span className="arc-row-label">OpenCode Zen debugging override</span>
           <span className="arc-spacer" />
-          <Toggle checked={enabled} onChange={flip} />
+          <Toggle label="OpenCode Zen debugging override" checked={enabled} onChange={flip} />
         </div></li>
       </ul>
       {modalOpen && (
